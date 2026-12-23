@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { type FormatAction, type FormatState, readFormatState, runFormat } from "./formatCommands";
 import { renderMermaidPreview } from "./mermaidPreview";
 import { configureMarkdownStyle } from "./milkdownStyle";
+import { createPlaceholderPlugin } from "./placeholder";
 
 export interface CrepeEditorProps {
   /** Markdown the editor opens with. Read once on mount (remount to reseed). */
@@ -30,6 +31,8 @@ export interface CrepeEditorProps {
   onChange: (readMarkdown: () => string) => void;
   /** Resolve an image file to a URL stored in the Markdown. */
   onImageUpload?: (file: File) => Promise<string>;
+  /** Resolve a display URL without changing the Markdown source. */
+  imageUrl?: (src: string) => string;
   /** Fires once the document is rendered. */
   onReady?: (api: CrepeHandle) => void;
   ariaLabel?: string;
@@ -89,6 +92,7 @@ export function CrepeEditor({
   readOnly,
   onChange,
   onImageUpload,
+  imageUrl,
   onReady,
   ariaLabel = "Markdown editor",
 }: CrepeEditorProps) {
@@ -98,8 +102,8 @@ export function CrepeEditor({
   const [seed] = useState(initialValue);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
-  const cb = useRef({ onChange, onImageUpload, onReady });
-  cb.current = { onChange, onImageUpload, onReady };
+  const cb = useRef({ onChange, onImageUpload, imageUrl, onReady });
+  cb.current = { onChange, onImageUpload, imageUrl, onReady };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -108,9 +112,12 @@ export function CrepeEditor({
     const crepe = new Crepe({
       root: host,
       defaultValue: seed,
-      features: { [CrepeFeature.AI]: false, [CrepeFeature.TopBar]: false },
+      features: {
+        [CrepeFeature.AI]: false,
+        [CrepeFeature.TopBar]: false,
+        [CrepeFeature.Placeholder]: false,
+      },
       featureConfigs: {
-        [CrepeFeature.Placeholder]: { text: "Write something, or press / for commands…" },
         [CrepeFeature.CodeMirror]: {
           languages,
           theme: codeTheme,
@@ -123,6 +130,7 @@ export function CrepeEditor({
           },
         },
         [CrepeFeature.ImageBlock]: {
+          proxyDomURL: (src) => cb.current.imageUrl?.(src) ?? src,
           onUpload: (file: File) => {
             const upload = cb.current.onImageUpload;
             return upload ? upload(file) : fileToDataUrl(file);
@@ -160,7 +168,8 @@ export function CrepeEditor({
           },
         }),
       });
-      ctx.update(prosePluginsCtx, (plugins) => [...plugins, changes]);
+      const placeholder = createPlaceholderPlugin(() => readOnlyRef.current);
+      ctx.update(prosePluginsCtx, (plugins) => [...plugins, changes, placeholder]);
     });
     crepe.on((api) => {
       api.focus(notify);

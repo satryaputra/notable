@@ -16,6 +16,7 @@ import {
   collectDrop,
   DropOverlay,
   dragHasFiles,
+  dragHasOnlyImages,
   UploadTray,
   uploadEntries,
 } from "@/features/upload";
@@ -25,9 +26,16 @@ export interface EditorDropZoneProps {
   folderId: string | null;
   /** Open that folder (guarded by the editor's leave-confirm). */
   onOpenFolder: () => void;
+  /** When true, OS drags containing only images pass through to the editor
+   *  (e.g. Milkdown Crepe inserts dropped images as note attachments). */
+  ignoreImageDrops?: boolean;
 }
 
-export function EditorDropZone({ folderId, onOpenFolder }: EditorDropZoneProps) {
+export function EditorDropZone({
+  folderId,
+  onOpenFolder,
+  ignoreImageDrops = false,
+}: EditorDropZoneProps) {
   const [active, setActive] = useState(false);
   const folders = useFolders();
   const folderName = folderId
@@ -39,10 +47,14 @@ export function EditorDropZone({ folderId, onOpenFolder }: EditorDropZoneProps) 
   openRef.current = onOpenFolder;
   const folderRef = useRef(folderId);
   folderRef.current = folderId;
+  const ignoreImagesRef = useRef(ignoreImageDrops);
+  ignoreImagesRef.current = ignoreImageDrops;
 
   useEffect(() => {
     const onEnter = (e: DragEvent) => {
-      if (dragHasFiles(e.dataTransfer)) setActive(true);
+      if (!dragHasFiles(e.dataTransfer)) return;
+      if (ignoreImagesRef.current && dragHasOnlyImages(e.dataTransfer)) return;
+      setActive(true);
     };
     // Never let the browser navigate to a dropped file, wherever it lands.
     const swallow = (e: DragEvent) => {

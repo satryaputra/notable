@@ -15,6 +15,7 @@ import { chunk } from "../db/filters";
 import * as filesRepo from "../db/repos/files";
 import { r2FileKey, r2ThumbKey } from "../lib/responses";
 import type { Env, FileKind } from "../types";
+import { deleteAllNoteAttachments } from "./note-attachments";
 import { deleteAllStaticSiteAssets } from "./static-site";
 
 // R2's multi-key delete accepts up to 1000 keys per call.
@@ -22,14 +23,15 @@ const R2_DELETE_BATCH = 1000;
 
 /**
  * Best-effort removal of every R2 object owned by the given files: the
- * blob (`scenes/{id}.json`), the thumbnail and — for static sites — the
- * whole `static-sites/{id}/` prefix. When `kind` is unknown the prefix is
- * listed anyway (a no-op for non-sites) so callers can't under-clean.
+ * blob (`scenes/{id}.json`), the thumbnail, note attachment prefixes and
+ * — for static sites — the whole `static-sites/{id}/` prefix. When
+ * `kind` is unknown the prefixes are listed anyway (a no-op for
+ * non-sites/non-notes) so callers can't under-clean.
  *
  * Blob + thumb keys go out in multi-key deletes so a large purge stays
- * well under the Worker subrequest budget; only static sites need the
- * per-file list call. Failures are swallowed: D1 is the source of truth
- * and a leftover object is merely wasted storage.
+ * well under the Worker subrequest budget; only prefix-owned objects
+ * need the per-file list call. Failures are swallowed: D1 is the source
+ * of truth and a leftover object is merely wasted storage.
  */
 export async function deleteFileObjects(
   env: Env,
@@ -43,6 +45,9 @@ export async function deleteFileObjects(
   for (const f of files) {
     if (f.kind === undefined || f.kind === "static-site") {
       tasks.push(deleteAllStaticSiteAssets(env, f.id));
+    }
+    if (f.kind === undefined || f.kind === "notes") {
+      tasks.push(deleteAllNoteAttachments(env, f.id));
     }
   }
   await Promise.allSettled(tasks);

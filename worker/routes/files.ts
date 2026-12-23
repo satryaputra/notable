@@ -44,6 +44,12 @@ import {
   putFileBlob,
 } from "../services/file-blob";
 import {
+  getNoteAttachment,
+  listNoteAttachments,
+  streamNoteAttachmentResponse,
+  uploadNoteAttachmentResponse,
+} from "../services/note-attachments";
+import {
   applyDelete,
   applyReplaceAll,
   applySetEntry,
@@ -309,6 +315,62 @@ r.get("/:id/download", async (c) => {
   const row = await filesRepo.findById(c.env, owner, id);
   if (!row) return errorResponse(404, "file not found");
   return await streamFileResponse(c.env, row, { download: true, includeFolderId: true });
+});
+
+// ─── Note-owned image attachments ───────────────────────────────────
+//
+// Stored under `note-attachments/<noteId>/` in R2 (not as `files`
+// rows), so explorer lists/counts never include them. Owner-only and
+// live-only: trashed notes 404 here while retaining their attachments
+// through restore and until permanent deletion.
+async function loadLiveNote(
+  env: AppEnv["Bindings"],
+  owner: string,
+  id: string,
+): Promise<FileRow | Response> {
+  const row = await filesRepo.findById(env, owner, id);
+  if (!row) return errorResponse(404, "file not found");
+  if (row.kind !== "notes") return errorResponse(400, "file is not a note");
+  return row;
+}
+
+r.post("/:id/attachments", async (c) => {
+  const owner = c.get("session").userId;
+  const loaded = await loadLiveNote(c.env, owner, c.req.param("id"));
+  if (loaded instanceof Response) return loaded;
+  return await uploadNoteAttachmentResponse(c.env, loaded.id, c.req.raw);
+});
+
+r.post("/:id/attachments/:attachmentId/save", async (c) => {
+  const owner = c.get("session").userId;
+  const note = await loadLiveNote(c.env, owner, c.req.param("id"));
+  if (note instanceof Response) return note;
+  const attachment = await getNoteAttachment(c.env, note.id, c.req.param("attachmentId"));
+  if (!attachment) return errorResponse(404, "attachment not found");
+  const { obj, meta } = attachment;
+  const copy = await createUploadedFile(c.env, owner, note.folder_id, meta.name, {
+    body: obj.body,
+    size: obj.size,
+    mime: meta.mime,
+  });
+  return jsonResponse(copy);
+});
+
+r.get("/:id/attachments", async (c) => {
+  const owner = c.get("session").userId;
+  const loaded = await loadLiveNote(c.env, owner, c.req.param("id"));
+  if (loaded instanceof Response) return loaded;
+  const attachments = await listNoteAttachments(c.env, loaded.id);
+  return jsonResponse({ attachments });
+});
+
+r.get("/:id/attachments/:attachmentId", async (c) => {
+  const owner = c.get("session").userId;
+  const loaded = await loadLiveNote(c.env, owner, c.req.param("id"));
+  if (loaded instanceof Response) return loaded;
+  return await streamNoteAttachmentResponse(c.env, loaded.id, c.req.param("attachmentId"), {
+    request: c.req.raw,
+  });
 });
 
 // ─── Update (full body) ──────────────────────────────────────────────

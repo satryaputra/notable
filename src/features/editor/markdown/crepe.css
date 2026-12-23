@@ -372,8 +372,23 @@
   border: 1px solid var(--border);
 }
 
-/* placeholder on the empty line */
-.inkwell-crepe .milkdown .crepe-placeholder::before {
+/* Contextual placeholder on the active empty block. It is a ProseMirror node
+   decoration (never document content), kept out of flow so empty blocks do
+   not shift, and clipped to one line so narrow editors never wrap it into the
+   next block. */
+.inkwell-crepe .milkdown .ProseMirror .inkwell-placeholder {
+  position: relative;
+}
+.inkwell-crepe .milkdown .ProseMirror .inkwell-placeholder::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  inset-inline: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
   color: var(--faint);
   font-style: normal;
 }

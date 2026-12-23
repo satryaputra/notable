@@ -26,6 +26,10 @@ import { parseJsonOrEmpty } from "../middleware/body";
 import { requireShareToken } from "../middleware/share-token";
 import type { AppEnv } from "../middleware/types";
 import { createFile, putFileBlob } from "../services/file-blob";
+import {
+  streamNoteAttachmentResponse,
+  uploadNoteAttachmentResponse,
+} from "../services/note-attachments";
 import { trashItems } from "../services/trash";
 import type { FilePreview, FolderRow, ShareRow } from "../types";
 import { normalizeFileKind, rowToFolderMeta, rowToMeta } from "../types";
@@ -219,6 +223,30 @@ async function ensureFolderShareCoversFile(
   if (tk.target_type !== "folder") return false;
   return await foldersRepo.fileInSubtree(env, tk.owner, fileId, tk.target_id);
 }
+
+// Shared editors resolve only the current note's attachment URLs. Listing
+// attachments and making standalone copies remain owner actions.
+async function coversNote(env: AppEnv["Bindings"], tk: ShareRow, id: string) {
+  const covered =
+    tk.target_type === "file"
+      ? tk.target_id === id
+      : await ensureFolderShareCoversFile(env, tk, id);
+  return covered && (await filesRepo.findById(env, tk.owner, id))?.kind === "notes";
+}
+
+r.get("/:token/files/:fileId/attachments/:attachmentId", requireShareToken(), async (c) => {
+  const { fileId, attachmentId } = c.req.param();
+  if (!(await coversNote(c.env, c.get("share"), fileId)))
+    return errorResponse(404, "note not found");
+  return streamNoteAttachmentResponse(c.env, fileId, attachmentId, { request: c.req.raw });
+});
+
+r.post("/:token/files/:fileId/attachments", requireShareToken({ needsWrite: true }), async (c) => {
+  const fileId = c.req.param("fileId");
+  if (!(await coversNote(c.env, c.get("share"), fileId)))
+    return errorResponse(404, "note not found");
+  return uploadNoteAttachmentResponse(c.env, fileId, c.req.raw);
+});
 
 r.get("/:token/files/:fileId", requireShareToken(), async (c) => {
   const tk = c.get("share");

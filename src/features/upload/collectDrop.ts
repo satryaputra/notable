@@ -29,6 +29,31 @@ export function dragHasFiles(dt: DataTransfer | null | undefined): boolean {
   return false;
 }
 
+/** True when a drag carries OS files and every file item is an image.
+ *  Used so dragging images into a Markdown note inserts them as note
+ *  attachments instead of triggering the full-page folder upload overlay. */
+export function dragHasOnlyImages(dt: DataTransfer | null | undefined): boolean {
+  if (!dragHasFiles(dt) || !dt) return false;
+  const items = dt.items;
+  if (items && items.length > 0) {
+    let fileItems = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].kind !== "file") continue;
+      fileItems++;
+      if (!items[i].type.startsWith("image/")) return false;
+    }
+    if (fileItems > 0) return true;
+  }
+  const files = dt.files;
+  if (files && files.length > 0) {
+    for (let i = 0; i < files.length; i++) {
+      if (!files[i].type.startsWith("image/")) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 export async function collectDrop(dt: DataTransfer): Promise<DroppedEntry[]> {
   // Synchronous snapshot — see the header comment.
   const roots: FsEntry[] = [];

@@ -1,3 +1,5 @@
+import { Image02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   lazy,
   Suspense,
@@ -13,10 +15,10 @@ import { Button } from "@/components/ui/button";
 import {
   ApiError,
   type FileBlob,
-  files,
   type LoadedFile,
   type MarkdownNotesFileBlob,
   type NotesFileBlob,
+  noteAttachments,
 } from "@/lib/api/client";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useTheme } from "@/lib/theme";
@@ -31,6 +33,7 @@ import { MarkdownFormatBar } from "./MarkdownFormatBar";
 import { CodeMirrorEditor } from "./markdown/CodeMirrorEditor";
 import type { CrepeHandle } from "./markdown/CrepeEditor";
 import { isCanonicalMarkdownBlob, notesBlobToMarkdown } from "./markdown/compat";
+import { NoteAttachmentsDialog } from "./markdown/NoteAttachmentsDialog";
 import { markdownToThumbSvg } from "./markdown/thumb";
 import { noteDraft } from "./notes/draft";
 import { loadNotesFont } from "./notes/fontLoader";
@@ -51,6 +54,7 @@ type ThumbFn = ((svg: string) => Promise<void>) | null;
 export interface MarkdownEditorProps {
   loaded: LoadedFile;
   draftFileId?: string;
+  shareToken?: string;
   save: SaveFn;
   saveThumb: ThumbFn;
   onThumbSaved?: () => void;
@@ -66,6 +70,7 @@ function initialSource(blob: NotesFileBlob): string | null {
 export default function MarkdownEditor({
   loaded,
   draftFileId,
+  shareToken,
   save,
   saveThumb,
   onThumbSaved,
@@ -74,6 +79,8 @@ export default function MarkdownEditor({
   renderHeader,
 }: MarkdownEditorProps) {
   const readOnly = loaded.permission !== "write";
+  const noteId = loaded.meta.id;
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   // A session starts when the route changes or the user accepts a reload.
   // Acknowledgements also replace loaded.blob, but must never replace the
   // live document, selection or undo history.
@@ -299,6 +306,17 @@ export default function MarkdownEditor({
       discard: discardPendingLocalWork,
       requestLeave,
       toolbar: <MarkdownEditorChrome />,
+      menuExtras:
+        shareToken || readOnly
+          ? undefined
+          : [
+              {
+                id: "attachments",
+                label: "Attachments",
+                icon: <HugeiconsIcon icon={Image02Icon} strokeWidth={1.8} />,
+                onSelect: () => setAttachmentsOpen(true),
+              },
+            ],
       subbar:
         mode === "write" && !readOnly && ready ? (
           <MarkdownFormatBar handle={crepeHandle} />
@@ -308,6 +326,7 @@ export default function MarkdownEditor({
     }),
     [
       mode,
+      shareToken,
       crepeHandle,
       exporters,
       ready,
@@ -361,21 +380,19 @@ export default function MarkdownEditor({
     restoreScroll();
   }, [restoreScroll]);
 
-  const folderId = loaded.meta.folderId ?? null;
   const uploadImage = useCallback(
     async (file: File) => {
       try {
         const ext = file.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
         const name =
           file.name && file.name !== "image.png" ? file.name : `image-${Date.now()}.${ext}`;
-        const meta = await files.uploadRaw(file, { name, folderId });
-        return files.rawUrl(meta.id);
+        return await noteAttachments.upload(noteId, file, name, shareToken);
       } catch (reason) {
         toast.error(reason instanceof Error ? reason.message : "Image upload failed");
         throw reason;
       }
     },
-    [folderId],
+    [noteId, shareToken],
   );
 
   const headingFamily = useMemo(() => {
@@ -392,6 +409,9 @@ export default function MarkdownEditor({
   return (
     <div className="flex h-full w-full flex-col">
       {renderHeader?.(bridge)}
+      {attachmentsOpen && (
+        <NoteAttachmentsDialog noteId={noteId} onClose={() => setAttachmentsOpen(false)} />
+      )}
       {conflict ? (
         <div
           role="alert"
@@ -449,6 +469,11 @@ export default function MarkdownEditor({
                   readOnly={readOnly}
                   onChange={handleChange}
                   onImageUpload={uploadImage}
+                  imageUrl={
+                    shareToken
+                      ? (url) => noteAttachments.sharedImageUrl(noteId, shareToken, url)
+                      : undefined
+                  }
                   onReady={(api) => {
                     setCrepeHandle(api);
                     if (

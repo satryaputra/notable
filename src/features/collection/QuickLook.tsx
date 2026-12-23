@@ -14,7 +14,13 @@ import { Button } from "@/components/ui/button";
 import { files } from "@/lib/api/client";
 import { quickLookStore, useQuickLookRequest } from "@/lib/commands/signals";
 import { relTime } from "@/lib/format";
-import { CollectionPreview, isImageFile, KindIcon, markdownExcerpt } from "./CollectionPreview";
+import {
+  CollectionPreview,
+  isImageFile,
+  KindIcon,
+  markdownExcerpt,
+  notePreview,
+} from "./CollectionPreview";
 import { type CollectionItem, formatBytes, kindLabel } from "./model";
 
 function NoteBody({ item }: { item: CollectionItem }) {
@@ -25,11 +31,22 @@ function NoteBody({ item }: { item: CollectionItem }) {
     queryFn: async () => {
       const loaded = await files.load(item.id);
       const blob = loaded.blob;
-      return blob.kind === "notes" && "source" in blob ? blob.source : "";
+      const source = blob.kind === "notes" && "source" in blob ? blob.source : "";
+      const { image } = await notePreview(source);
+      return { image, text: markdownExcerpt(source, 1800) };
     },
   });
   if (q.isPending) return <p className="text-sm text-muted-foreground">Loading…</p>;
-  const text = markdownExcerpt(q.data ?? "", 1800);
+  const { image, text } = q.data ?? {};
+  if (image)
+    return (
+      <img
+        src={image}
+        referrerPolicy="no-referrer"
+        alt={item.name}
+        className="mx-auto max-h-full max-w-full object-contain"
+      />
+    );
   return text ? (
     <p className="mx-auto max-w-prose text-[15px] leading-relaxed text-foreground">{text}</p>
   ) : (

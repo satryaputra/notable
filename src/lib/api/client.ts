@@ -520,6 +520,40 @@ function buildUploadUrl(opts: { name: string; folderId?: string | null }): strin
   return url.pathname + url.search;
 }
 
+export interface NoteAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  sizeBytes: number;
+}
+
+function attachmentPath(noteId: string, shareToken?: string) {
+  const prefix = shareToken ? `/api/share/${encodeURIComponent(shareToken)}` : "/api";
+  return `${prefix}/files/${noteId}/attachments`;
+}
+
+export const noteAttachments = {
+  list: (noteId: string) =>
+    request<{ attachments: NoteAttachment[] }>(attachmentPath(noteId)).then((r) => r.attachments),
+  async upload(noteId: string, file: File, name: string, shareToken?: string) {
+    const { id } = await request<NoteAttachment>(
+      `${attachmentPath(noteId, shareToken)}?name=${encodeURIComponent(name)}`,
+      { method: "POST", headers: { "content-type": file.type }, body: file },
+    );
+    // A share token belongs only in the request, never in the Markdown.
+    return `${attachmentPath(noteId)}/${id}`;
+  },
+  url: (noteId: string, id: string) => `${attachmentPath(noteId)}/${id}`,
+  sharedImageUrl(noteId: string, token: string, src: string) {
+    const prefix = `${attachmentPath(noteId)}/`;
+    if (!src.startsWith(prefix)) return src;
+    const id = src.slice(prefix.length);
+    return /^[a-zA-Z0-9_-]+$/.test(id) ? `${attachmentPath(noteId, token)}/${id}` : src;
+  },
+  saveToFiles: (noteId: string, id: string) =>
+    postJson<FileMeta>(`${attachmentPath(noteId)}/${id}/save`, {}),
+};
+
 // ─── Files ────────────────────────────────────────────────────────────
 export const files = {
   list: (query: FilesQuery = {}) =>

@@ -219,32 +219,27 @@ function contentDisposition(kind: "inline" | "attachment", name: string): string
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name.slice(0, 200))}`;
 }
 
-/** Serve a `kind = "file"` blob. `download` → attachment; otherwise inline
- *  with the stored Content-Type. Supports a single `Range` (video/audio
- *  seeking, PDF streaming). Hardening: `nosniff` always, and `sandbox` CSP
- *  for active content (HTML/SVG/XML). */
-export async function streamRawFile(
-  env: { R2: R2Bucket },
-  row: FileRow,
-  opts: { download?: boolean; request?: Request } = {},
-): Promise<Response> {
+export interface RawObjectResponseOptions {
+  name: string;
+  mime?: string;
+  download?: boolean;
+  request?: Request;
+  headers?: Record<string, string> | ((mime: string) => Record<string, string>);
+}
+
+/** Build a hardened raw-bytes response from an already-fetched R2 object. */
+export function rawObjectResponse(obj: R2ObjectBody, opts: RawObjectResponseOptions): Response {
   const wantsRange = opts.request?.headers.has("range") ?? false;
-  const obj = await env.R2.get(
-    r2FileKey(row.id),
-    wantsRange && opts.request ? { range: opts.request.headers } : undefined,
-  );
-  if (!obj) return errorResponse(404, "file blob missing in R2");
-  const mime = safeMime(row.mime ?? obj.httpMetadata?.contentType);
+  const mime = safeMime(opts.mime ?? obj.httpMetadata?.contentType);
+  const extra = typeof opts.headers === "function" ? opts.headers(mime) : (opts.headers ?? {});
   const headers: Record<string, string> = {
     "content-type": mime,
-    "content-disposition": contentDisposition(opts.download ? "attachment" : "inline", row.name),
+    "content-disposition": contentDisposition(opts.download ? "attachment" : "inline", opts.name),
     "x-content-type-options": "nosniff",
     "accept-ranges": "bytes",
     etag: obj.httpEtag,
     "cache-control": "private, no-cache",
-    "x-file-id": row.id,
-    "x-file-kind": row.kind,
-    "x-file-mime": mime,
+    ...extra,
   };
   if (isActiveMime(mime)) headers["content-security-policy"] = "sandbox";
 
@@ -265,6 +260,46 @@ export async function streamRawFile(
   }
   headers["content-length"] = String(total);
   return new Response(obj.body, { headers });
+}
+
+/** Serve raw bytes from R2 inline or as a download. Shared by uploaded
+ *  files and note attachments so hardening headers stay identical:
+ *  `nosniff` always, `sandbox` CSP for active content (HTML/SVG/XML),
+ *  plus single-Range support (video/audio seeking, PDF streaming). */
+export async function streamRawObject(
+  env: { R2: R2Bucket },
+  key: string,
+  opts: RawObjectResponseOptions,
+): Promise<Response> {
+  const wantsRange = opts.request?.headers.has("range") ?? false;
+  const obj = await env.R2.get(
+    key,
+    wantsRange && opts.request ? { range: opts.request.headers } : undefined,
+  );
+  if (!obj) return errorResponse(404, "file blob missing in R2");
+  return rawObjectResponse(obj, opts);
+}
+
+/** Serve a `kind = "file"` blob. `download` → attachment; otherwise inline
+ *  with the stored Content-Type. Supports a single `Range` (video/audio
+ *  seeking, PDF streaming). Hardening: `nosniff` always, and `sandbox` CSP
+ *  for active content (HTML/SVG/XML). */
+export async function streamRawFile(
+  env: { R2: R2Bucket },
+  row: FileRow,
+  opts: { download?: boolean; request?: Request } = {},
+): Promise<Response> {
+  return await streamRawObject(env, r2FileKey(row.id), {
+    name: row.name,
+    mime: row.mime ?? undefined,
+    download: opts.download,
+    request: opts.request,
+    headers: (mime) => ({
+      "x-file-id": row.id,
+      "x-file-kind": row.kind,
+      "x-file-mime": mime,
+    }),
+  });
 }
 
 // `scenes/` here is a historical R2 key prefix kept to avoid a blob copy

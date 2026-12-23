@@ -58,6 +58,7 @@ import { EditorHeader } from "./EditorHeader";
 import { EditorOverlays } from "./EditorOverlays";
 import type { EditorHeaderBridge, RenderEditorHeader } from "./editorHeaderBridge";
 import { FileViewerPage } from "./FileViewerPage";
+import { useNotesPreferences } from "./notes/preferences";
 import { EditorDropZone } from "./shared/EditorDropZone";
 import { notifySaved } from "./shared/saveFeedback";
 
@@ -87,6 +88,7 @@ function FileSession({ id }: { id: string }) {
   const fileQuery = useFile(id);
   const navigate = useNavigate();
   const [loaded, setLoaded] = useState<LoadedFile | null>(null);
+  const { mode: notesMode } = useNotesPreferences();
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
   // Set when the save lifecycle hit a 409 and re-fetched: shows the
@@ -380,6 +382,7 @@ function FileSession({ id }: { id: string }) {
       {loaded ? (
         <EditorDropZone
           folderId={loaded.meta.folderId}
+          ignoreImageDrops={loaded.meta.kind === "notes" && notesMode === "write"}
           onOpenFolder={() => {
             const go = () => navigate(folderUrl(loadedRef.current?.meta.folderId ?? null));
             bridgeRef.current ? bridgeRef.current.requestLeave(go) : go();

@@ -7,6 +7,8 @@ interface MarkdownNode {
   type?: string;
   value?: string;
   lang?: string | null;
+  url?: string;
+  identifier?: string;
   children?: MarkdownNode[];
 }
 
@@ -15,12 +17,35 @@ interface ExtractedLine {
   text: string;
 }
 
+const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath);
+
+/** Crepe persists empty lines as <br /> and image widths as alt text.
+ * Neither should take priority over a real image in the card. */
+export function imageOnlyPreview(source: string): string | null {
+  const tree = parser.parse(source) as MarkdownNode;
+  let first: MarkdownNode | undefined;
+  const definitions = new Map<string, string>();
+  function hasText(node: MarkdownNode): boolean {
+    if (node.type === "image" || node.type === "imageReference") first ??= node;
+    if (node.type === "definition" && node.identifier && node.url) {
+      definitions.set(node.identifier, node.url);
+    }
+    if (node.type === "html" && /^<br\s*\/?\s*>$/i.test(node.value ?? "")) return false;
+    return Boolean(node.value?.trim()) || Boolean(node.children?.some(hasText));
+  }
+  if (hasText(tree) || !first) return null;
+  const url = first.url ?? definitions.get(first.identifier ?? "");
+  if (!url) return null;
+  // Only fetch local image endpoints, never arbitrary authenticated API URLs.
+  return /^\/api\/files\/[\w-]+\/(raw|attachments\/[\w-]+)$/.test(url) ||
+    /^https:\/\//i.test(url) ||
+    /^data:image\/(png|jpeg|gif|webp|avif);base64,/i.test(url)
+    ? url
+    : null;
+}
+
 export function markdownToThumbSvg(source: string): string | null {
-  const tree = unified()
-    .use(remarkParse)
-    .use(remarkGfm)
-    .use(remarkMath)
-    .parse(source) as MarkdownNode;
+  const tree = parser.parse(source) as MarkdownNode;
   const lines: ExtractedLine[] = [];
   collectLines(tree, lines);
   if (lines.length === 0) return null;
@@ -83,6 +108,7 @@ function pushLine(output: ExtractedLine[], kind: ExtractedLine["kind"], raw: str
 }
 
 function textOf(node: MarkdownNode): string {
+  if (node.type === "html" && /^<br\s*\/?\s*>$/i.test(node.value ?? "")) return "";
   if (node.type === "math" || node.type === "inlineMath") return "";
   if (typeof node.value === "string") return node.value;
   return (node.children ?? []).map(textOf).join("");

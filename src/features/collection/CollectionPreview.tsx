@@ -43,7 +43,7 @@ export function markdownExcerpt(source: string, max = 260): string {
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "")
+    .replace(/^[ \t]{0,3}(#{1,6}|>|[-*+]|\d+\.)(?:[ \t]+|$)/gm, "")
     .replace(/[*_`~]/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -53,7 +53,7 @@ export function markdownExcerpt(source: string, max = 260): string {
 /** Split a note into its first heading (if any) and a plain excerpt of the rest. */
 export function noteParts(source: string): { title: string | null; body: string } {
   const stripped = source.replace(/^---[\s\S]*?\n---\s*/, "");
-  const m = /^\s{0,3}#{1,3}\s+(.+)$/m.exec(stripped);
+  const m = /^[ \t]{0,3}#{1,3}[ \t]+(.+)$/m.exec(stripped);
   if (!m) return { title: null, body: markdownExcerpt(stripped, 220) };
   const title = m[1].replace(/[*_`~]/g, "").trim();
   const rest = stripped.slice(0, m.index) + stripped.slice(m.index + m[0].length);
@@ -73,6 +73,15 @@ export function isImageFile(item: CollectionItem): boolean {
   );
 }
 
+export async function notePreview(source: string) {
+  if (source.includes("![")) {
+    const { imageOnlyPreview } = await import("@/features/editor/markdown/thumb");
+    const image = imageOnlyPreview(source);
+    if (image) return { image, title: null, body: "" };
+  }
+  return { image: null, ...noteParts(source) };
+}
+
 function useNoteParts(item: CollectionItem, enabled: boolean) {
   const q = useQuery({
     queryKey: ["collection", "note-parts", item.id, item.updatedAt],
@@ -82,12 +91,12 @@ function useNoteParts(item: CollectionItem, enabled: boolean) {
     queryFn: async () => {
       const loaded = await files.load(item.id);
       const blob = loaded.blob;
-      if (blob.kind === "notes" && "source" in blob) return noteParts(blob.source);
+      if (blob.kind === "notes" && "source" in blob) return notePreview(blob.source);
       return null;
     },
   });
   const d = q.data;
-  return d && (d.title || d.body) ? d : null;
+  return d && (d.title || d.body || d.image) ? d : null;
 }
 
 export function KindIcon({ item, className }: { item: CollectionItem; className?: string }) {
@@ -111,14 +120,18 @@ export function CollectionPreview({
   className?: string;
 }) {
   const [ref, inView] = useInView<HTMLDivElement>();
-  const [broken, setBroken] = useState(false);
+  const [failedImage, setFailedImage] = useState<string | null>(null);
   const [failedThumb, setFailedThumb] = useState<string | null>(null);
   const note = useNoteParts(item, inView && !item.visitor);
-  const image = isImageFile(item);
+  const image = isImageFile(item)
+    ? item.visitor
+      ? item.visitor.rawUrl
+      : files.rawUrl(item.id)
+    : note?.image;
   const thumb = item.thumbUrl !== failedThumb ? item.thumbUrl : null;
 
   let body: ReactNode;
-  if (note) {
+  if (note && !image) {
     // Preview the note on an inset sheet, with a fade for longer excerpts.
     body = (
       <div className="absolute inset-x-[8%] top-[11%] bottom-0 overflow-hidden rounded-t-lg bg-card px-[7%] pt-[6%] shadow-[0_1px_6px_#0000000d] ring-1 ring-border/70 dark:bg-muted">
@@ -132,18 +145,19 @@ export function CollectionPreview({
         ) : null}
       </div>
     );
-  } else if (image && inView && !broken && (!item.visitor || item.visitor.rawUrl)) {
+  } else if (image && inView && image !== failedImage) {
     body = (
       <img
-        src={item.visitor?.rawUrl ?? files.rawUrl(item.id)}
+        src={image}
+        referrerPolicy="no-referrer"
         alt=""
         loading="lazy"
         draggable={false}
-        onError={() => setBroken(true)}
+        onError={() => setFailedImage(image)}
         className="size-full object-cover"
       />
     );
-  } else if (thumb && item.kind !== "file") {
+  } else if (thumb && item.kind !== "file" && !image) {
     body = (
       <img
         src={thumb}
@@ -195,6 +209,7 @@ export function CollectionPreview({
       className={cn(
         "relative overflow-hidden bg-surface-2",
         note &&
+          !image &&
           "after:absolute after:inset-x-0 after:bottom-0 after:h-1/4 after:bg-linear-to-t after:from-surface-2 after:to-transparent",
         className,
       )}
