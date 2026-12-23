@@ -77,6 +77,12 @@ function folderUrl(folderId: string | null): string {
 
 export function EditorPage() {
   const { id = "" } = useParams<{ id: string }>();
+  // Pending saves must finish against the file that started them, even
+  // when the router reuses this page for the next file.
+  return <FileSession key={id} id={id} />;
+}
+
+function FileSession({ id }: { id: string }) {
   const qc = useQueryClient();
   const fileQuery = useFile(id);
   const navigate = useNavigate();
@@ -136,24 +142,6 @@ export function EditorPage() {
     );
   }, [fileQuery.data, qc]);
 
-  // When navigating to a *different* file, reset the working copy so the
-  // seed effect above re-runs against the new query data.
-  //
-  // Gated on a real id transition via a ref: on the initial mount React
-  // would otherwise fire this effect alongside the seed effect in the same
-  // commit, and `setLoaded(null)` would clobber `setLoaded(data)` whenever
-  // the query cache is already warm (e.g. user opens a file, goes back,
-  // opens it again).
-  const prevIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (prevIdRef.current !== null && prevIdRef.current !== id) {
-      setLoaded(null);
-      setConflict(false);
-      setStarOverride(null);
-    }
-    prevIdRef.current = id;
-  }, [id]);
-
   // Keep the folder listing warm: the shared item actions resolve names,
   // tags and parents from list caches (otherwise they fetch the whole
   // account's file list once).
@@ -176,7 +164,7 @@ export function EditorPage() {
       staleTime: 0,
     });
     setLoaded(ls);
-    setConflict(true);
+    setConflict(ls.meta.kind !== "notes");
     return ls;
   }, [qc, id]);
 
@@ -258,13 +246,13 @@ export function EditorPage() {
   }, [flush, ref]);
 
   const download = useCallback(async () => {
-    await flush();
+    if (!(await flush())) return;
     await itemActions.download([ref]);
   }, [flush, ref]);
 
   const trash = useCallback(async () => {
     // Persist pending edits first so a restore brings them back.
-    await flush();
+    if (!(await flush())) return;
     const folder = loadedRef.current?.meta.folderId ?? null;
     await itemActions.trash([ref]);
     // `trash` resolves the same way whether it trashed, was cancelled
@@ -369,7 +357,10 @@ export function EditorPage() {
         keys: ["mod+["],
         group: "navigate",
         palette: true,
-        run: () => bridgeRef.current?.requestLeave(handleBack) ?? handleBack(),
+        run: () => {
+          if (bridgeRef.current) bridgeRef.current.requestLeave(handleBack);
+          else handleBack();
+        },
       },
       {
         id: "app.shortcuts",
@@ -511,7 +502,12 @@ export function EditorPage() {
     return (
       <EditorSuspense>
         <div className="h-dvh w-full overflow-hidden bg-background">
-          <MarkdownEditor key={editorKey} {...common} />
+          <MarkdownEditor
+            key={editorKey}
+            {...common}
+            draftFileId={id}
+            onReload={() => setEditorKey((k) => k + 1)}
+          />
           {overlays}
         </div>
       </EditorSuspense>

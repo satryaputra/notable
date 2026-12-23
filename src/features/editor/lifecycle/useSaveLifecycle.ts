@@ -4,7 +4,7 @@
 // historically reimplemented:
 //
 //   * `versionRef` (the optimistic-concurrency token sent as `If-Match`)
-//   * `inflightRef` / `savePromiseRef` / `saveQueuedRef` — concurrency
+//   * `inflightRef` / `savePromiseRef` — concurrency
 //     model so a save in flight coalesces with newer changes rather
 //     than racing
 //   * `savedFpRef` — fingerprint of the last successfully persisted
@@ -78,7 +78,7 @@ export interface UseSaveLifecycleResult {
   /** Tell the lifecycle that the editor pushed a fresh snapshot.
    *  Triggers dedup against `savedFp` and schedules the debounced
    *  save when content differs. */
-  notifyChange: () => void;
+  notifyChange: (options?: { deferSnapshot: boolean }) => void;
   /** Cancel the debounce and force-save the current latest. Returns
    *  `true` on success (or read-only no-op), `false` if the save
    *  errored or hit a 409. */
@@ -117,9 +117,6 @@ export function useSaveLifecycle<TBlob, TLoaded>(
   const savedFpRef = useRef(initialFingerprint);
   const inflightRef = useRef(false);
   const savePromiseRef = useRef<Promise<boolean> | null>(null);
-  // Tells the loop to take another lap after the in-flight save
-  // resolves (a newer snapshot was pushed during the save).
-  const saveQueuedRef = useRef(false);
 
   // Capture the latest closures via refs so the inner loop's
   // dependency list stays small and the saveLatest callback is stable.
@@ -138,13 +135,9 @@ export function useSaveLifecycle<TBlob, TLoaded>(
   const saveLatest = useCallback(async (): Promise<boolean> => {
     if (readOnlyRef.current) return true;
 
-    // Coalesce: if a save is already in flight, mark that we want
-    // another lap and return the in-flight promise. The running loop
-    // will read `latest` again on its next iteration.
-    if (inflightRef.current) {
-      saveQueuedRef.current = true;
-      return savePromiseRef.current ?? Promise.resolve(false);
-    }
+    // Everyone awaiting a flush shares the entire loop, including edits
+    // that arrive before the current request finishes.
+    if (inflightRef.current) return savePromiseRef.current ?? false;
 
     const task = (async (): Promise<boolean> => {
       inflightRef.current = true;
@@ -152,7 +145,6 @@ export function useSaveLifecycle<TBlob, TLoaded>(
         while (true) {
           const snapshot = getLatestRef.current();
           if (!snapshot || snapshot.fp === savedFpRef.current) {
-            saveQueuedRef.current = false;
             setStatus("saved");
             setErrorMsg(null);
             return true;
@@ -191,22 +183,17 @@ export function useSaveLifecycle<TBlob, TLoaded>(
               setStatus("error");
               setErrorMsg(errorMessage(e, "save failed"));
             }
-            saveQueuedRef.current = false;
             return false;
           }
 
-          // Lap done. If the latest snapshot already matches what we
-          // just wrote, exit cleanly. Otherwise loop and persist the
-          // newer snapshot too (a change came in mid-flight).
-          const next = getLatestRef.current();
-          if (!next || next.fp === savedFpRef.current) {
-            saveQueuedRef.current = false;
-            setStatus("saved");
-            setErrorMsg(null);
-            return true;
-          }
-          saveQueuedRef.current = false;
+          // Read the latest snapshot at the top of the loop. Only the
+          // acknowledged content can end the loop as saved.
         }
+      } catch (error) {
+        // Lazy snapshots can fail to serialize before a request is sent.
+        setStatus("error");
+        setErrorMsg(errorMessage(error, "Could not prepare the document for saving."));
+        return false;
       } finally {
         inflightRef.current = false;
         savePromiseRef.current = null;
@@ -223,37 +210,33 @@ export function useSaveLifecycle<TBlob, TLoaded>(
     },
     debounceMs,
     maxWaitMs,
+    "flush",
   );
 
   // ─── Public API ────────────────────────────────────────────────────
-  const notifyChange = useCallback(() => {
-    if (readOnlyRef.current) return;
-    const snapshot = getLatestRef.current();
-    if (!snapshot) return;
-
-    // Cheap dedup: if the current snapshot matches the last persisted
-    // content, drop the change. Without this, the editor's onChange
-    // (which fires on cursor / selection / zoom / pan ticks for
-    // Excalidraw, or on every drawio autosave reply) would queue a
-    // save every few seconds of canvas activity even when the user isn't
-    // editing.
-    if (snapshot.fp === savedFpRef.current) {
-      if (inflightRef.current) {
-        saveQueuedRef.current = true;
-      } else {
-        saveQueuedRef.current = false;
-        debouncedSave.cancel();
-        setStatus("saved");
-        setErrorMsg(null);
+  const notifyChange = useCallback(
+    (options?: { deferSnapshot: boolean }) => {
+      if (readOnlyRef.current) return;
+      // The running loop always reads the latest snapshot after the PUT.
+      if (inflightRef.current) return;
+      // Rich text defers serialization to the save loop. Canvas updates
+      // also fire for selection and pan, so deduplicate those immediately.
+      if (!options?.deferSnapshot) {
+        const snapshot = getLatestRef.current();
+        if (!snapshot) return;
+        if (snapshot.fp === savedFpRef.current) {
+          debouncedSave.cancel();
+          setStatus("saved");
+          setErrorMsg(null);
+          return;
+        }
       }
-      return;
-    }
-
-    if (inflightRef.current) saveQueuedRef.current = true;
-    setStatus((s) => (s === "saving" ? s : "dirty"));
-    setErrorMsg(null);
-    debouncedSave();
-  }, [debouncedSave]);
+      setStatus("dirty");
+      setErrorMsg(null);
+      debouncedSave();
+    },
+    [debouncedSave],
+  );
 
   const saveNow = useCallback(async (): Promise<boolean> => {
     if (readOnlyRef.current) return true;
@@ -263,7 +246,6 @@ export function useSaveLifecycle<TBlob, TLoaded>(
 
   const discardPendingLocalWork = useCallback(() => {
     debouncedSave.cancel();
-    saveQueuedRef.current = false;
     if (!inflightRef.current) {
       setStatus("saved");
       setErrorMsg(null);
@@ -274,7 +256,6 @@ export function useSaveLifecycle<TBlob, TLoaded>(
     (newVersion: number, newFingerprint: string) => {
       versionRef.current = newVersion;
       savedFpRef.current = newFingerprint;
-      saveQueuedRef.current = false;
       savePromiseRef.current = null;
       debouncedSave.cancel();
       setStatus("saved");
@@ -318,7 +299,6 @@ export function useSaveLifecycle<TBlob, TLoaded>(
     return () => {
       window.removeEventListener("beforeunload", onBeforeUnload);
       document.removeEventListener("visibilitychange", onVisibility);
-      debouncedSave.flush();
     };
   }, [debouncedSave]);
 

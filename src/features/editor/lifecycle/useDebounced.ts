@@ -22,6 +22,7 @@ export function useDebounced<A extends unknown[]>(
   fn: (...args: A) => void,
   delay: number,
   maxWait?: number,
+  onUnmount: "cancel" | "flush" = "cancel",
 ): { (...args: A): void; flush(): void; cancel(): void } {
   const fnRef = useRef(fn);
   fnRef.current = fn;
@@ -76,8 +77,9 @@ export function useDebounced<A extends unknown[]>(
     return Object.assign(debounced, { flush, cancel });
   }, [delay, maxWait]);
 
-  // Cancel on unmount so we don't fire stale saves.
-  useEffect(() => () => wrapped.cancel(), [wrapped]);
+  // The timer owner must flush before clearing its pending arguments.
+  // A later effect cleanup in the caller would find them already gone.
+  useEffect(() => () => wrapped[onUnmount](), [wrapped, onUnmount]);
 
   return wrapped;
 }

@@ -38,12 +38,20 @@ interface SharedEditorProps {
   preloaded?: LoadedFile;
 }
 
-export function SharedEditorPage({ preloaded }: SharedEditorProps = {}) {
-  const params = useParams<{ token: string; fileId?: string }>();
+export function SharedEditorPage(props: SharedEditorProps) {
+  const { token = "", fileId } = useParams<{ token: string; fileId?: string }>();
+  return (
+    <SharedFileSession key={`${token}/${fileId ?? ""}`} token={token} fileId={fileId} {...props} />
+  );
+}
+
+function SharedFileSession({
+  token,
+  fileId,
+  preloaded,
+}: SharedEditorProps & { token: string; fileId?: string }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const token = params.token || "";
-  const fileId = params.fileId; // present only on folder-share routes
 
   // Skip the network when the parent page already resolved the file.
   const fileQuery = useSharedFile(preloaded ? "" : token, fileId);
@@ -60,17 +68,25 @@ export function SharedEditorPage({ preloaded }: SharedEditorProps = {}) {
     if (fileQuery.data) setLoaded(fileQuery.data);
   }, [fileQuery.data, loaded]);
 
-  // Force-fresh reload after a 409 conflict.
+  // The landing page caches a tagged peek result. Folder children use
+  // the bare file. Mixing those shapes crashes the page on the first PUT.
+  const updateFile = useCallback(
+    (file: LoadedFile) => {
+      setLoaded(file);
+      qc.setQueryData(
+        keys.publicShare.token(token, fileId),
+        fileId ? file : { type: "file", file },
+      );
+    },
+    [qc, token, fileId],
+  );
+
   const reload = useCallback(async () => {
-    const ls = await qc.fetchQuery({
-      queryKey: keys.publicShare.token(token, fileId),
-      queryFn: () => (fileId ? shares.loadFolderFile(token, fileId) : shares.load(token)),
-      staleTime: 0,
-    });
-    setLoaded(ls);
-    setConflict(true);
+    const ls = fileId ? await shares.loadFolderFile(token, fileId) : await shares.load(token);
+    updateFile(ls);
+    setConflict(ls.meta.kind !== "notes");
     return ls;
-  }, [qc, token, fileId]);
+  }, [updateFile, token, fileId]);
 
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
@@ -97,14 +113,13 @@ export function SharedEditorPage({ preloaded }: SharedEditorProps = {}) {
         sharedBy: prev?.sharedBy ?? null,
         shareExpiresAt: prev?.shareExpiresAt ?? null,
       };
-      setLoaded(nextLoaded);
-      qc.setQueryData(keys.publicShare.token(token, fileId), nextLoaded);
+      updateFile(nextLoaded);
       return { version: m.version };
     },
-    [qc, token, fileId],
+    [updateFile, token, fileId],
   );
 
-  if (fileQuery.isError) {
+  if (fileQuery.isError && !loaded) {
     return (
       <EditorErrorState message={errorMessage(fileQuery.error, "could not load shared file")} />
     );
@@ -191,8 +206,8 @@ export function SharedEditorPage({ preloaded }: SharedEditorProps = {}) {
         permission: loaded.permission,
         allowDownload: loaded.allowDownload,
         onDownload: () => {
-          void bridge.flush().then(() => {
-            window.location.href = downloadHref;
+          void bridge.flush().then((ok) => {
+            if (ok) window.location.href = downloadHref;
           });
         },
       }}
@@ -236,7 +251,7 @@ export function SharedEditorPage({ preloaded }: SharedEditorProps = {}) {
     return (
       <EditorSuspense>
         <div className="h-dvh w-full overflow-hidden bg-background">
-          <MarkdownEditor key={editorKey} {...common} />
+          <MarkdownEditor key={editorKey} {...common} onReload={() => setEditorKey((k) => k + 1)} />
         </div>
       </EditorSuspense>
     );

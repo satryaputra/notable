@@ -188,12 +188,59 @@ try {
     "loose file has no folder prefix",
     (await header.getByTestId("editor-crumb").count()) === 0,
   );
+  const writingSurface = page.locator('.inkwell-crepe[data-ready="true"] .ProseMirror').first();
+  await writingSurface.waitFor();
+  const original = await writingSurface.elementHandle();
+  await writingSurface.focus();
+  const noteUrl = `/api/files/${saved.id}`;
+  const saving = page.waitForRequest(
+    (r) => new URL(r.url()).pathname === noteUrl && r.method() === "PUT",
+  );
+  // Hold the first response while typing so a stale acknowledgement
+  // cannot silently pass by arriving before the second edit.
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    `**${noteUrl}`,
+    async (route) => {
+      await gate;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await page.keyboard.insertText("Morning");
+    await page.keyboard.press("Control+s");
+    await saving;
+    await page.keyboard.insertText(" walk");
+  } finally {
+    release();
+  }
+  await page.locator('[data-testid="editor-save-state"][data-status="saved"]').waitFor();
+  check(
+    "saving keeps the writing surface focused",
+    await original.evaluate((el) => document.activeElement === el),
+  );
+  check(
+    "edits typed during save reach storage",
+    (await api(noteUrl)).j?.source?.trim() === "Morning walk",
+  );
+  await page.keyboard.insertText(" by the lake");
   await tools.getByRole("button", { name: "Source", exact: true }).click();
+  check(
+    "switching mode preserves the last keystroke",
+    (await page.locator(".markdown-source-surface .cm-content").innerText()).includes(
+      "Morning walk by the lake",
+    ),
+  );
   check(
     "note source mode",
     await tools.getByRole("button", { name: "Source", pressed: true }).isVisible(),
   );
   await tools.getByRole("button", { name: "Write", exact: true }).click();
+  await page.locator('[data-testid="editor-save-state"][data-status="saved"]').waitFor();
   await page.goto(`${BASE}/recents`);
   await page.locator(`[data-item-key="file:${saved.id}"]`).waitFor();
   check("recents lists created note", true);

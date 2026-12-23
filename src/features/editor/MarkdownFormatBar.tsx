@@ -74,10 +74,6 @@ const EMPTY: FormatState = { heading: 0, active: {} };
 const btn =
   "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-text";
 
-function Sep() {
-  return <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border" />;
-}
-
 export function MarkdownFormatBar({ handle }: { handle: CrepeHandle | null }) {
   const [state, setState] = useState<FormatState>(EMPTY);
 
@@ -88,7 +84,15 @@ export function MarkdownFormatBar({ handle }: { handle: CrepeHandle | null }) {
     }
     const sync = () => {
       try {
-        setState(handle.getFormatState());
+        const next = handle.getFormatState();
+        setState((previous) =>
+          previous.heading === next.heading &&
+          Object.entries(next.active).every(
+            ([action, active]) => previous.active[action as FormatAction] === active,
+          )
+            ? previous
+            : next,
+        );
       } catch {
         setState(EMPTY);
       }
@@ -134,7 +138,7 @@ export function MarkdownFormatBar({ handle }: { handle: CrepeHandle | null }) {
       role="toolbar"
       aria-label="Formatting"
       data-testid="markdown-format-bar"
-      className="flex w-full items-center gap-0.5 py-1"
+      className="mx-auto flex w-full items-center gap-0.5 py-1 sm:w-auto"
     >
       <DropdownMenu>
         <DropdownMenuTrigger
@@ -166,13 +170,13 @@ export function MarkdownFormatBar({ handle }: { handle: CrepeHandle | null }) {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Sep />
+      <span aria-hidden className="w-2 shrink-0" />
       {INLINE.map((t) =>
         tool(t, t.action === "strike" || t.action === "code" ? "max-sm:hidden" : undefined),
       )}
-      <Sep />
+      <span aria-hidden className="w-2 shrink-0" />
       {LISTS.map((t) => tool(t, t.action !== "bullet" ? "max-sm:hidden" : undefined))}
-      <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border max-sm:hidden" />
+      <span aria-hidden className="w-2 shrink-0 max-sm:hidden" />
       {BLOCKS.map((t) => tool(t, "max-sm:hidden"))}
 
       <DropdownMenu>
