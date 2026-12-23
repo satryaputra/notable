@@ -21,7 +21,7 @@ interface LeaveConfirmDialogProps {
   busy: LeaveBusyState;
   onOpenChange: (open: boolean) => void;
   onDiscard: () => void;
-  onSaveAndLeave: () => void;
+  onSaveAndLeave?: () => void;
 }
 
 export function LeaveConfirmDialog({
@@ -45,9 +45,11 @@ export function LeaveConfirmDialog({
           <Button variant="destructive" onClick={onDiscard} disabled={!!busy}>
             Discard
           </Button>
-          <Button onClick={onSaveAndLeave} disabled={!!busy}>
-            {busy ? "Saving…" : "Save & Leave"}
-          </Button>
+          {onSaveAndLeave ? (
+            <Button onClick={onSaveAndLeave} disabled={!!busy}>
+              {busy ? "Saving…" : "Save & Leave"}
+            </Button>
+          ) : null}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

@@ -15,8 +15,9 @@ import { languages } from "@codemirror/language-data";
 import { EditorView } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { Crepe, CrepeFeature } from "@milkdown/crepe";
-import { editorViewCtx } from "@milkdown/kit/core";
+import { editorViewCtx, prosePluginsCtx, serializerCtx } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
+import { Plugin } from "@milkdown/kit/prose/state";
 import { useEffect, useRef, useState } from "react";
 import { type FormatAction, type FormatState, readFormatState, runFormat } from "./formatCommands";
 import { renderMermaidPreview } from "./mermaidPreview";
@@ -24,9 +25,9 @@ import { configureMarkdownStyle } from "./milkdownStyle";
 
 export interface CrepeEditorProps {
   /** Markdown the editor opens with. Read once on mount (remount to reseed). */
-  initialValue: string;
+  initialValue: () => string;
   readOnly: boolean;
-  onChange: (markdown: string) => void;
+  onChange: (readMarkdown: () => string) => void;
   /** Resolve an image file to a URL stored in the Markdown. */
   onImageUpload?: (file: File) => Promise<string>;
   /** Fires once the document is rendered. */
@@ -94,7 +95,7 @@ export function CrepeEditor({
   const hostRef = useRef<HTMLDivElement>(null);
   const crepeRef = useRef<Crepe | null>(null);
   const [ready, setReady] = useState(false);
-  const seed = useRef(initialValue).current;
+  const [seed] = useState(initialValue);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const cb = useRef({ onChange, onImageUpload, onReady });
@@ -138,16 +139,32 @@ export function CrepeEditor({
     };
     const withCtx = <T,>(fn: (ctx: Ctx) => T): T => crepe.editor.action(fn);
 
-    let baseline = "";
+    let baseline: string | undefined;
+    // Milkdown's markdownUpdated waits 200ms and cancels on teardown.
+    // Capture the immutable document immediately, including undo/redo,
+    // but only serialize it if a save, export or mode change needs it.
+    crepe.editor.config((ctx) => {
+      const changes = new Plugin({
+        view: () => ({
+          update(view, previous) {
+            if (disposed || baseline === undefined) return;
+            notify();
+            const doc = view.state.doc;
+            if (readOnlyRef.current || doc === previous.doc) return;
+            const serialize = ctx.get(serializerCtx);
+            let cached: string | undefined;
+            cb.current.onChange(() => {
+              cached ??= serialize(doc);
+              return cached === baseline ? seed : cached;
+            });
+          },
+        }),
+      });
+      ctx.update(prosePluginsCtx, (plugins) => [...plugins, changes]);
+    });
     crepe.on((api) => {
-      api.selectionUpdated(notify);
-      api.updated(notify);
       api.focus(notify);
       api.blur(notify);
-      api.markdownUpdated((_ctx, markdown) => {
-        if (disposed || readOnlyRef.current) return;
-        cb.current.onChange(markdown === baseline ? seed : markdown);
-      });
     });
 
     void crepe
