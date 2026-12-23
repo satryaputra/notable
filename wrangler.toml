@@ -1,13 +1,13 @@
-name = "inkwell"
+name = "notable"
 main = "worker/index.ts"
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 
-# Bind the Worker to inkwell.tlmtech.dev.
-# `custom_domain = true` tells Cloudflare to manage the DNS record and TLS
-# cert automatically in the tlmtech.dev zone — no manual DNS work needed.
+workers_dev = false
+preview_urls = false
+
 [[routes]]
-pattern = "inkwell.tlmtech.dev"
+pattern = "notable.satryaputra.com"
 custom_domain = true
 
 # Serve the built React SPA from ./dist.
@@ -17,21 +17,22 @@ custom_domain = true
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/sites/*", "/shared/*"]
 
 # R2 bucket holding scene JSON blobs and SVG thumbnails.
-# Create with:  wrangler r2 bucket create inkwell
+# Create with:  wrangler r2 bucket create notable
 [[r2_buckets]]
 binding = "R2"
-bucket_name = "inkwell"
-preview_bucket_name = "inkwell"
+bucket_name = "notable"
+preview_bucket_name = "notable"
 
 # D1 database holding the metadata index (scenes, share_tokens).
-# Create with:  wrangler d1 create inkwell
+# Create with:  wrangler d1 create notable
 # Then put the returned database_id in here.
 [[d1_databases]]
 binding = "DB"
-database_name = "inkwell"
-database_id = "0f23be25-c480-42a6-981f-2cc13c2d7758"
+database_name = "notable"
+database_id = "0488cecf-9f79-4338-b01b-0df1821cdb05"
 # Drizzle generates SQL into ./drizzle; wrangler tracks applied files in
 # the d1_migrations table inside D1.
 migrations_dir = "drizzle"
@@ -39,8 +40,7 @@ migrations_dir = "drizzle"
 # Non-secret config. Override per-env in [env.production.vars].
 [vars]
 # Comma-separated list of allowed origins for CORS (leave empty = same-origin only).
-# The SPA and API are served from the same Worker on inkwell.tlmtech.dev,
-# so same-origin (empty) is correct unless we add a separate frontend host.
+# The Worker serves the SPA and API from the same origin.
 ALLOWED_ORIGINS = ""
 
 # Secrets to set via:

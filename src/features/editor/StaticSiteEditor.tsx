@@ -54,7 +54,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Segmented } from "@/components/ui/segmented";
 import {
   ApiError,
   type FileMeta,
@@ -69,6 +68,7 @@ import { errorMessage } from "@/lib/errors";
 import { useTheme } from "@/lib/theme";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { cn } from "@/lib/utils";
+import { EditorTool } from "./EditorTool";
 import type { EditorExporter, EditorHeaderBridge, RenderEditorHeader } from "./editorHeaderBridge";
 import { LeaveConfirmDialog } from "./lifecycle/LeaveConfirmDialog";
 import type { EditorSaveStatus } from "./lifecycle/types";
@@ -649,63 +649,44 @@ export default function StaticSiteEditor({
 
   const toolbar = useMemo(
     () => (
-      <Segmented<Mode>
-        ariaLabel="Site view"
-        value={effMode}
-        onChange={changeMode}
-        options={[
-          {
-            value: "preview",
-            disabled: isEmpty,
-            title: "Preview the site",
-            label: (
-              <span className="inline-flex items-center gap-1.5" data-testid="site-mode-preview">
-                <HugeiconsIcon icon={ViewIcon} strokeWidth={1.8} className="size-3.5" />
-                <span className="sr-only sm:not-sr-only">Preview</span>
-              </span>
-            ),
-          },
-          ...(wide
-            ? [
-                {
-                  value: "split" as const,
-                  disabled: isEmpty,
-                  title: "Code and live preview side by side",
-                  label: (
-                    <span
-                      className="inline-flex items-center gap-1.5"
-                      data-testid="site-mode-split"
-                    >
-                      <HugeiconsIcon
-                        icon={Layout2ColumnIcon}
-                        strokeWidth={1.8}
-                        className="size-3.5"
-                      />
-                      <span className="sr-only sm:not-sr-only">Split</span>
-                    </span>
-                  ),
-                },
-              ]
-            : []),
-          {
-            value: "code",
-            title: "Files and code",
-            label: (
-              <span className="inline-flex items-center gap-1.5" data-testid="site-mode-files">
-                <HugeiconsIcon icon={CodeIcon} strokeWidth={1.8} className="size-3.5" />
-                <span className="sr-only sm:not-sr-only">Code</span>
-                {dirty ? (
-                  <span
-                    role="img"
-                    aria-label="Unsaved changes"
-                    className="size-1.5 rounded-full bg-primary"
-                  />
-                ) : null}
-              </span>
-            ),
-          },
-        ]}
-      />
+      <>
+        <EditorTool
+          icon={ViewIcon}
+          label="Preview"
+          title="Preview the site"
+          aria-pressed={effMode === "preview"}
+          onClick={() => changeMode("preview")}
+          disabled={isEmpty}
+          data-testid="site-mode-preview"
+        />
+        {wide && (
+          <EditorTool
+            icon={Layout2ColumnIcon}
+            label="Split"
+            title="Code and live preview side by side"
+            aria-pressed={effMode === "split"}
+            onClick={() => changeMode("split")}
+            disabled={isEmpty}
+            data-testid="site-mode-split"
+          />
+        )}
+        <EditorTool
+          icon={CodeIcon}
+          label="Code"
+          title="Files and code"
+          aria-pressed={effMode === "code"}
+          onClick={() => changeMode("code")}
+          data-testid="site-mode-files"
+        >
+          {dirty && (
+            <span
+              role="img"
+              aria-label="Unsaved changes"
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-primary"
+            />
+          )}
+        </EditorTool>
+      </>
     ),
     [effMode, changeMode, wide, isEmpty, dirty],
   );

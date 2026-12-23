@@ -1,7 +1,7 @@
 // SharedFolderPage — public folder share (`/share/:token`).
 //
 // Light visitor view of a shared folder tree: wordmark bar (Sign in /
-// Open Inkwell), then a header with the folder name, a
+// Open Notable), then a header with the folder name, a
 // "Shared · View only / Can edit" chip and — when the link allows it —
 // "Download all" (client-side zip). Items render through the shared
 // `<ItemCollection readOnly>` (cards / list) so the page looks like the
@@ -24,7 +24,7 @@ import { useCallback, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/EmptyState";
-import { InkwellLogo } from "@/components/InkwellLogo";
+import { NotableLogo } from "@/components/NotableLogo";
 import { ProjectIcon } from "@/components/project/ProjectIcon";
 import { SkeletonGrid } from "@/components/SkeletonGrid";
 import { Surface } from "@/components/Surface";
@@ -171,13 +171,13 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4">
-        <Link to="/" className="flex items-center text-foreground" aria-label="Inkwell">
-          <InkwellLogo />
+        <Link to="/" className="flex items-center text-foreground" aria-label="Notable">
+          <NotableLogo />
         </Link>
         <span className="min-w-0 flex-1" />
         {me.data ? (
           <Button variant="ghost" size="sm" nativeButton={false} render={<Link to="/" />}>
-            Open Inkwell
+            Open Notable
           </Button>
         ) : me.data === null ? (
           <Button variant="ghost" size="sm" nativeButton={false} render={<Link to="/login" />}>

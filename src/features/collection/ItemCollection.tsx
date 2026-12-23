@@ -106,6 +106,7 @@ export interface ItemCollectionProps {
 }
 
 const FOLDER_GRID = "grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3";
+const COMPACT_GRID = "grid grid-cols-2 gap-3 @[710px]:grid-cols-4 @[840px]:gap-4";
 const FILE_GRID =
   "grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] sm:gap-4";
 
@@ -431,7 +432,7 @@ export function ItemCollection({
 
       <ScrollRegion scroll={scroll} header={scrollHeader} padTop={layout !== "list"}>
         {loading ? (
-          <CollectionSkeleton layout={layout} />
+          <CollectionSkeleton layout={layout} compact={compact} />
         ) : ordered.length === 0 ? (
           <div className="py-10">
             {empty ?? (
@@ -466,9 +467,10 @@ export function ItemCollection({
                 <div
                   aria-hidden
                   className={cn(
-                    "hidden items-center gap-3 border-b border-border bg-surface-2 px-3 py-2 text-[11px] font-semibold tracking-wide text-faint uppercase md:grid",
+                    "hidden items-center gap-3 border-b border-border bg-surface-2 px-3 py-2.5 text-[13px] font-medium text-muted-foreground md:grid",
                     scroll && "sticky top-0 z-10",
                     showLocation ? LIST_COLS.withLocation : LIST_COLS.plain,
+                    !readOnly && "touch:pr-14",
                   )}
                 >
                   <span>Name</span>
@@ -497,7 +499,7 @@ export function ItemCollection({
                   </div>
                 ) : null}
                 {fileItems.length ? (
-                  <div ref={filesGrid} className={FILE_GRID}>
+                  <div ref={filesGrid} className={compact ? COMPACT_GRID : FILE_GRID}>
                     {fileItems.map((i) => (
                       <FileCard
                         key={i.key}
@@ -584,7 +586,7 @@ function CollectionRoot({
   );
 }
 
-function CollectionSkeleton({ layout }: { layout: CollectionLayout }) {
+function CollectionSkeleton({ layout, compact }: { layout: CollectionLayout; compact: boolean }) {
   if (layout === "list") {
     return (
       <div aria-hidden className="overflow-hidden rounded-xl border border-border bg-card">
@@ -598,8 +600,8 @@ function CollectionSkeleton({ layout }: { layout: CollectionLayout }) {
     );
   }
   return (
-    <div aria-hidden className={FILE_GRID}>
-      {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+    <div aria-hidden className={compact ? COMPACT_GRID : FILE_GRID}>
+      {Array.from({ length: compact ? 4 : 8 }, (_, i) => i).map((i) => (
         <div key={i} className="overflow-hidden rounded-xl border border-border bg-card">
           <Skeleton className="aspect-[16/10] rounded-none" />
           <div className="space-y-2 p-3">

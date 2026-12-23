@@ -1,9 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" stroke-linecap="round" stroke-linejoin="round">
-  <title>Inkwell</title>
-  <rect width="512" height="512" rx="112" fill="#1c1814"/>
-  <g transform="translate(87.0 87.0) scale(5.2800)">
-  <path fill="#f5893a" d="M9 43 C16 37 23 37 30 42 C37 47 46 47 55 40 V48 Q55 56 47 56 H17 Q9 56 9 48 Z"/>
-  <path stroke="#efe9dc" stroke-width="4.5" d="M23 17 H41 M27 17 V21 C27 25 9 26 9 36 V48 Q9 56 17 56 H47 Q55 56 55 48 V36 C55 26 37 25 37 21 V17"/>
-  <path stroke="#efe9dc" stroke-width="4.5" d="M50 3 L35 22"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Notable</title>
+  <rect width="512" height="512" rx="118" fill="#151515"/>
+  <g transform="translate(69 69) scale(3.74)"><rect x="12" y="20" width="80" height="53" rx="8" fill="#fff"/>
+  <rect x="16" y="5" width="68" height="58" rx="7.5" fill="#c7aff8"/>
+  <path fill="#fff" d="M2 32A9 9 0 0 1 11 23H33C42 23 41 33.5 50 33.5H89A9 9 0 0 1 98 43L94 86A10 10 0 0 1 84 95H16A10 10 0 0 1 6 86Z"/>
+  <path d="M25 57 C29 51 39 36 41 45 C42 49 39 63 37 70 C44 54 58 34 62 42 C66 50 51 81 76 61" fill="none" stroke="#161616" stroke-width="5.9" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 10)"/></g>
 </svg>

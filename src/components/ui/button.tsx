@@ -3,24 +3,17 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
-// Paper-language button. Variants are expressed entirely through shadcn
-// semantic tokens (primary / secondary / accent / destructive / ring) so
-// the editor chrome and the rest of the app share one palette. The press
-// microshift (translateY 1px) is preserved from shadcn — feels tactile
-// against the paper background.
-
 const buttonVariants = cva(
   "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding font-sans font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:ring-2 focus-visible:ring-ring/30 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        // Vermillion ink stamp — primary CTA.
         default:
-          "bg-primary text-primary-foreground hover:bg-primary-hover focus-visible:ring-ring/40",
+          "button-ink focus-visible:ring-ring/40",
         // Paper card with ink hairline border. Hover is a neutral surface
         // tint; aria-expanded (popup is open) becomes the brand accent.
         outline:
-          "border-input text-foreground hover:bg-accent hover:border-foreground/30 aria-expanded:bg-accent aria-expanded:text-accent-foreground",
+          "border-input bg-popover text-foreground shadow-xs/5 hover:bg-accent/50 data-pressed:bg-accent/50 aria-expanded:bg-accent aria-expanded:text-accent-foreground",
         // Neutral fill secondary action; brand only when its popup is open.
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/70 aria-expanded:bg-accent aria-expanded:text-accent-foreground",
@@ -38,7 +31,7 @@ const buttonVariants = cva(
           "h-8 gap-1.5 px-3 text-xs/relaxed has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
         xs: "h-5 gap-1 rounded-sm px-2 text-[0.625rem] has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-2.5",
         sm: "h-7 gap-1 px-2.5 text-xs/relaxed has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3",
-        lg: "h-10 gap-2 px-4 text-sm has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3 [&_svg:not([class*='size-'])]:size-4",
+        lg: "h-10 gap-2 px-[calc(--spacing(3.5)-1px)] text-sm sm:h-9 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3 [&_svg:not([class*='size-'])]:size-4",
         icon: "size-8 [&_svg:not([class*='size-'])]:size-3.5",
         "icon-xs": "size-5 rounded-sm [&_svg:not([class*='size-'])]:size-2.5",
         "icon-sm": "size-7 [&_svg:not([class*='size-'])]:size-3",

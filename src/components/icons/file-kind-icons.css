@@ -1,0 +1,32 @@
+/* The tiles and small icons share one 2×2 sprite and its paper colours. */
+.file-art[data-type="notes"] {
+  --paper: #ffedbe;
+  --position: 0% 0%;
+}
+.file-art[data-type="excalidraw"] {
+  --paper: #e9d8fa;
+  --position: 100% 0%;
+}
+.file-art[data-type="drawio"] {
+  --paper: #ffdfc9;
+  --position: 0% 100%;
+}
+.file-art[data-type="static-site"] {
+  --paper: #c5e6fd;
+  --position: 100% 100%;
+}
+
+.file-art {
+  background-color: var(--paper);
+}
+.file-art::before {
+  content: "";
+  position: absolute;
+  background: url("/create.webp") var(--position) / 200% 200%;
+}
+.file-glyph::before {
+  inset: -24%;
+}
+.dark .file-art {
+  filter: brightness(0.86);
+}

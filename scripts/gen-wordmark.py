@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the "inkwell" wordmark outline from Fraunces Variable.
-
-Dev-only helper (not run in CI). Instantiates the variable font at the
-brand axes, shapes the word with its kerning, and prints the SVG path
-plus a tight viewBox. Paste the output into
-`src/components/InkwellWordmark.tsx` (WORDMARK_PATH / WORDMARK_VIEWBOX)
-and the static splash in `index.html`.
+"""Print the Notable wordmark outline and viewBox for the brand SVGs.
 
 Requires: pip install fonttools brotli
 Usage:    python3 scripts/gen-wordmark.py [--weight 600]
@@ -21,8 +15,8 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-FONT = ROOT / "node_modules/@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2"
-TEXT = "inkwell"
+FONT = ROOT / "node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2"
+TEXT = "Notable"
 
 
 def kerning(font, left, right):
@@ -58,15 +52,11 @@ def kerning(font, left, right):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weight", type=float, default=600)
-    ap.add_argument("--soft", type=float, default=50)
-    ap.add_argument("--opsz", type=float, default=72)
-    ap.add_argument("--tracking", type=float, default=-10, help="extra advance per glyph, font units")
+    ap.add_argument("--tracking", type=float, default=-0.055, help="extra advance in em")
     args = ap.parse_args()
 
     font = TTFont(FONT)
-    axes = {a.axisTag for a in font["fvar"].axes}
-    loc = {"wght": args.weight, "opsz": args.opsz, "SOFT": args.soft, "WONK": 0}
-    font = instantiateVariableFont(font, {k: v for k, v in loc.items() if k in axes})
+    font = instantiateVariableFont(font, {"wght": args.weight})
 
     cmap = font.getBestCmap()
     glyphs = font.getGlyphSet()
@@ -83,14 +73,14 @@ def main():
         t = (1, 0, 0, -1, x, ascent)
         glyphs[name].draw(TransformPen(svg, t))
         glyphs[name].draw(TransformPen(bounds, t))
-        x += hmtx[name][0] + args.tracking
+        x += hmtx[name][0] + args.tracking * upm
         if i + 1 < len(names):
             x += kerning(font, name, names[i + 1])
 
     xmin, ymin, xmax, ymax = bounds.bounds
     pad = round(upm * 0.01)
     vb = f"{round(xmin) - pad} {round(ymin) - pad} {round(xmax - xmin) + 2 * pad} {round(ymax - ymin) + 2 * pad}"
-    print(f"// Fraunces wght={args.weight} opsz={args.opsz} SOFT={args.soft} WONK=0, upm={upm}")
+    print(f"// Inter wght={args.weight}, tracking={args.tracking}em, upm={upm}")
     print(f'export const WORDMARK_VIEWBOX = "{vb}";')
     print(f'export const WORDMARK_PATH =\n  "{svg.getCommands()}";')
 

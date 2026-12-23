@@ -14,8 +14,8 @@
 //   SMOKE_HEADED=1   show the browser
 //
 // Every action has a timeout and the whole run is killed after 180 s.
-// All fixtures live in a fresh "Smoke <timestamp>" project (plus an inbox
-// capture, a palette file and an invite) and are purged at the end.
+// All fixtures live in a fresh "Smoke <timestamp>" project (plus a loose
+// note, a palette file and an invite) and are purged at the end.
 // Exit code 0 when every check passes.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -102,9 +102,25 @@ const cleanup = { folders: [], files: [], invites: [] };
 try {
   // ─── Login ──────────────────────────────────────────────────────────
   await page.goto(`${BASE}/login`);
+  await page.locator("input[type=email]").waitFor();
+  const manifest = await page.evaluate(async () => {
+    const response = await fetch(document.querySelector('link[rel="manifest"]').href);
+    return response.json();
+  });
+  check(
+    "Notable branding",
+    (await page.title()) === "Notable" &&
+      manifest.name === "Notable" &&
+      manifest.short_name === "Notable" &&
+      (await page.getByText("Notable", { exact: true }).isVisible()),
+  );
   await page.fill("input[type=email]", EMAIL);
   await page.fill("input[type=password]", PASSWORD);
-  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Show password" }).click();
+  check("reveal password", (await page.locator("#password").getAttribute("type")) === "text");
+  await page.getByRole("button", { name: "Hide password" }).click();
+  check("hide password", (await page.locator("#password").getAttribute("type")) === "password");
+  await page.locator("#password").press("Enter");
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
   check("login", true);
 
@@ -126,31 +142,63 @@ try {
   // ─── Shell & Home ───────────────────────────────────────────────────
   await page.goto(`${BASE}/`);
   await page.waitForSelector('nav[aria-label="Sidebar"]');
-  check(
-    "home: capture box + sidebar",
-    (await page.getByLabel("Capture a thought").count()) > 0 &&
-      (await page.locator('nav[aria-label="Sidebar"] [data-drop-folder="root"]').count()) > 0,
-  );
+  const create = page.getByRole("region", { name: "Create new" });
+  const artwork = (element) => {
+    const style = getComputedStyle(element, "::before");
+    return style.backgroundImage === "none"
+      ? null
+      : `${style.backgroundImage} ${style.backgroundPosition}`;
+  };
+  const noteArt = await create.getByRole("button", { name: "Note", exact: true }).evaluate(artwork);
+  const checkCreationTools = async (route) => {
+    check(
+      `${route} creation tools`,
+      (await create.getByRole("button").allTextContents()).join(",") ===
+        "Note,Whiteboard,Diagram,HTML site",
+    );
+    const upload = page.locator("main header").getByRole("button", { name: "Upload files" });
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), upload.click()]);
+    check(`${route} header opens file picker`, picker.isMultiple());
+    await picker.setFiles([]);
+  };
+  await checkCreationTools("home");
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await page.getByRole("button", { name: "Open sidebar" }).click();
+  check("sidebar restored", await page.getByRole("navigation", { name: "Sidebar" }).isVisible());
   await shot(page, "01-home");
 
-  // ─── Capture: type + Enter lands a note in the Inbox ────────────────
-  const thought = `Smoke thought ${stamp}`;
-  await page.getByLabel("Capture a thought").first().fill(thought);
-  await page.keyboard.press("Enter");
-  await page.waitForTimeout(1500);
-  const inbox = (await api("/api/files?folderId=root")).j?.files ?? [];
-  const captured = (
-    (await api(`/api/files?q=${encodeURIComponent(String(stamp))}`)).j?.files ?? []
-  ).filter((f) => f.kind === "notes" && f.folderId == null);
-  check("capture → note in Inbox", captured.length > 0, `${inbox.length} root files`);
-
-  await page.goto(`${BASE}/inbox`);
-  await page.waitForSelector("[data-item-key]");
+  const [createdNote] = await Promise.all([
+    page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/files" && r.request().method() === "POST",
+    ),
+    create.getByRole("button", { name: "Note", exact: true }).click(),
+  ]);
+  const saved = await createdNote.json();
+  cleanup.files.push(saved.id);
+  await page.waitForURL((u) => u.pathname === `/f/${saved.id}`);
+  check("note opens in editor", saved.kind === "notes" && saved.folderId == null);
+  const header = page.getByRole("toolbar", { name: "File", exact: true });
+  const badge = header.getByRole("img", { name: "Note", exact: true });
   check(
-    "inbox lists captured note",
-    (await page.locator("[data-item-key]", { hasText: "Smoke thought" }).count()) > 0,
+    "editor shows the same Note illustration as Home",
+    !!noteArt && (await badge.evaluate(artwork)) === noteArt,
   );
-  await shot(page, "02-inbox");
+  const tools = header.getByRole("group", { name: "Editor tools" });
+  check(
+    "loose file has no folder prefix",
+    (await header.getByTestId("editor-crumb").count()) === 0,
+  );
+  await tools.getByRole("button", { name: "Source", exact: true }).click();
+  check(
+    "note source mode",
+    await tools.getByRole("button", { name: "Source", pressed: true }).isVisible(),
+  );
+  await tools.getByRole("button", { name: "Write", exact: true }).click();
+  await page.goto(`${BASE}/recents`);
+  await page.locator(`[data-item-key="file:${saved.id}"]`).waitFor();
+  check("recents lists created note", true);
+  await checkCreationTools("recents");
+  await shot(page, "02-recents");
 
   // ─── Projects ───────────────────────────────────────────────────────
   await page.goto(`${BASE}/projects`);
@@ -334,7 +382,11 @@ try {
     .allTextContents();
   check(
     "files hub tabs",
-    ["All", "Recent", "Starred", "Shared", "Trash"].every((t) => tabs.includes(t)),
+    ["All", "Starred", "Shared", "Trash"].every((t) => tabs.includes(t)) &&
+      (await page
+        .getByRole("navigation", { name: "Sidebar" })
+        .getByRole("link", { name: "Recents" })
+        .isVisible()),
     tabs.join(","),
   );
   await shot(page, "06-files");
@@ -383,7 +435,7 @@ try {
       ...cleanup.folders.map((id) => ({ type: "folder", id })),
       ...cleanup.files.map((id) => ({ type: "file", id })),
     ];
-    // Anything else named like our fixtures (inbox capture, palette, drops).
+    // Anything else named like our fixtures (loose notes, palette, drops).
     const strays = ((await api(`/api/files?q=${encodeURIComponent(String(stamp))}`)).j?.files ?? [])
       .filter((f) => !cleanup.files.includes(f.id))
       .map((f) => ({ type: "file", id: f.id }));

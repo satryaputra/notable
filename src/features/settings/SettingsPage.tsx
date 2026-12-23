@@ -51,7 +51,7 @@ export function SettingsPage() {
 
   return (
     <PageContainer className="relative max-w-[760px]">
-      <PageHeader title="Settings" subtitle="Your account and how Inkwell looks on this device." />
+      <PageHeader title="Settings" subtitle="Your account and how Notable looks on this device." />
       <nav aria-label="Settings sections" className="-mt-2 mb-5 flex flex-wrap gap-1.5">
         {nav.map((s) => (
           <Link

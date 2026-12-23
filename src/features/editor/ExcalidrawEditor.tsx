@@ -25,12 +25,11 @@ import {
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { BookOpen01Icon, PlayIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
 import type { ExcalidrawFileBlob, FileBlob, LoadedFile } from "@/lib/api/client";
 import { useTheme } from "@/lib/theme";
 import "./excalidrawChrome.css";
+import { EditorTool } from "./EditorTool";
 import { usePresentation } from "./ExcalidrawPresent";
 import type { EditorExporter, EditorHeaderBridge, RenderEditorHeader } from "./editorHeaderBridge";
 import { fingerprintScene, pickPersistableAppState } from "./excalidrawScene";
@@ -237,7 +236,7 @@ export default function ExcalidrawEditor({
   };
 
   const toggleLibrary = useCallback(() => {
-    apiRef.current?.toggleSidebar({ name: "default" });
+    apiRef.current?.toggleSidebar({ name: "default", tab: "library" });
   }, []);
 
   const { saveNow, discardPendingLocalWork } = lifecycle;
@@ -267,7 +266,7 @@ export default function ExcalidrawEditor({
       {
         id: "excalidraw",
         label: ".excalidraw",
-        hint: "Editable scene — reopen it in Excalidraw or re-upload to Inkwell.",
+        hint: "Editable scene — reopen it in Excalidraw or re-upload to Notable.",
         run: () => {
           const { api, appState, files } = scene();
           downloadText(
@@ -324,28 +323,23 @@ export default function ExcalidrawEditor({
       present: presentation.start,
       toolbar: (
         <>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="max-sm:hidden aria-pressed:bg-muted"
+          {/* Let the click toggle Library before Excalidraw dismisses it on pointerdown. */}
+          <EditorTool
+            icon={BookOpen01Icon}
+            label="Library"
+            data-prevent-outside-click
             aria-pressed={libraryOpen}
             onClick={toggleLibrary}
             title="Shape library"
             data-testid="editor-library"
-          >
-            <HugeiconsIcon icon={BookOpen01Icon} strokeWidth={1.8} />
-            <span className="hidden lg:inline">Library</span>
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
+          />
+          <EditorTool
+            icon={PlayIcon}
+            label="Present"
             onClick={presentation.start}
             title={`Present (${IS_MAC ? "⌘⇧P" : "Ctrl+Shift+P"})`}
             data-testid="editor-present"
-          >
-            <HugeiconsIcon icon={PlayIcon} strokeWidth={1.8} />
-            <span className="hidden sm:inline">Present</span>
-          </Button>
+          />
         </>
       ),
     }),
@@ -367,7 +361,11 @@ export default function ExcalidrawEditor({
     <div className="flex h-full w-full flex-col">
       {presentation.presenting ? null : renderHeader?.(bridge)}
       <div className="relative min-h-0 w-full flex-1">
-        <div className="absolute inset-0" data-presenting={presentation.presenting}>
+        <div
+          className="absolute inset-0"
+          data-presenting={presentation.presenting}
+          data-header-library={!!renderHeader}
+        >
           <Excalidraw
             excalidrawAPI={receiveApi}
             initialData={initial}

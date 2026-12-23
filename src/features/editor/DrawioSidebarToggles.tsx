@@ -9,7 +9,7 @@
 // touch user to expand them again, which is the audit's blocker B2 /
 // B3. This component injects two toggle buttons into the menubar
 // trailing slot that call drawio's own `toggleShapes` / `format`
-// actions. State (`aria-pressed`) is driven by a MutationObserver
+// actions. State (`aria-pressed`) is driven by a ResizeObserver
 // watching the actual panel widths, so drawio's keyboard shortcuts
 // (Ctrl+Shift+K / Ctrl+Shift+P) keep the toggles in sync.
 //
@@ -17,9 +17,8 @@
 // rendering this component entirely.
 
 import { LayoutLeftIcon, Settings02Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { EditorTool } from "./EditorTool";
 
 interface DrawioSidebarTogglesProps {
   iframe: HTMLIFrameElement | null;
@@ -58,7 +57,7 @@ function isPanelVisible(iframe: HTMLIFrameElement | null, selector: string): boo
 
 export function DrawioSidebarToggles({ iframe }: DrawioSidebarTogglesProps) {
   // Local mirror of drawio's panel state. Driven by the
-  // MutationObserver below, not by our own click handlers — this
+  // ResizeObserver below, not by our own click handlers — this
   // way Ctrl+Shift+K / Ctrl+Shift+P keep the toggle visuals correct.
   const [shapesOpen, setShapesOpen] = useState(false);
   const [formatOpen, setFormatOpen] = useState(false);
@@ -73,64 +72,41 @@ export function DrawioSidebarToggles({ iframe }: DrawioSidebarTogglesProps) {
     if (!doc) return;
     refresh();
 
-    // Observe both sidebar containers for style/attribute changes
-    // (drawio resizes them via inline width). attributes-only is
-    // enough; we don't need subtree.
-    const observer = new MutationObserver(refresh);
-    const containers = doc.querySelectorAll(".geSidebarContainer");
-    for (const c of containers) {
-      observer.observe(c, { attributes: true, attributeFilter: ["style", "class"] });
-    }
-    // Also re-check on window resize — drawio re-flows panels on resize.
-    const w = iframe.contentWindow;
-    w?.addEventListener("resize", refresh);
-    return () => {
-      observer.disconnect();
-      w?.removeEventListener("resize", refresh);
-    };
+    const observer = new ResizeObserver(refresh);
+    for (const panel of doc.querySelectorAll(".geSidebarContainer")) observer.observe(panel);
+    return () => observer.disconnect();
   }, [iframe, refresh]);
 
   const toggleShapes = useCallback(() => {
     const action = getActions(iframe)?.get("toggleShapes");
     action?.funct();
-    // Optimistic flip; observer will reconcile with the actual state.
-    setShapesOpen((v) => !v);
   }, [iframe]);
 
   const toggleFormat = useCallback(() => {
     const action = getActions(iframe)?.get("format");
     action?.funct();
-    setFormatOpen((v) => !v);
   }, [iframe]);
 
   return (
     <>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="aria-pressed:bg-muted"
+      <EditorTool
+        icon={LayoutLeftIcon}
+        label="Shapes"
         aria-pressed={shapesOpen}
         title="Shapes (Ctrl+Shift+K)"
         data-testid="drawio-toggle-shapes"
         disabled={!iframe}
         onClick={toggleShapes}
-      >
-        <HugeiconsIcon icon={LayoutLeftIcon} strokeWidth={1.8} />
-        <span className="hidden lg:inline">Shapes</span>
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="aria-pressed:bg-muted"
+      />
+      <EditorTool
+        icon={Settings02Icon}
+        label="Format"
         aria-pressed={formatOpen}
         title="Format panel (Ctrl+Shift+P)"
         data-testid="drawio-toggle-format"
         disabled={!iframe}
         onClick={toggleFormat}
-      >
-        <HugeiconsIcon icon={Settings02Icon} strokeWidth={1.8} />
-        <span className="hidden lg:inline">Format</span>
-      </Button>
+      />
     </>
   );
 }

@@ -149,7 +149,7 @@ const MENUBAR_STYLE_ID = "inkwell-drawio-menubar-style";
 const MENUBAR_CSS = `
 /* Kennedy (classic) theme: drawio's native compact 30px menubar is
    kept as-is — the file name, save state and host actions live in
-   Inkwell's EditorHeader above the iframe. */
+   Notable's EditorHeader above the iframe. */
 /* Drawio renders the filename in two places (.geStatusDiv in the
    menubar container, .geStatus at the end of .geMenubar); the
    EditorHeader already shows it, so both are hidden. */
@@ -201,14 +201,14 @@ const MENUBAR_CSS = `
 }
 
 /* draw.io's "fork me" GitHub logo in the page-tab bar is not part of
-   Inkwell's chrome. */
+   Notable's chrome. */
 .geTabContainer a[href*="github.com"] { display: none !important; }
 
 /* Quiet, warm scrollbars. */
 * { scrollbar-color: color-mix(in srgb, currentColor 22%, transparent) transparent; }
 
 /* Sketch theme (body.geSketch, ui=sketch): the file name lives in
-   Inkwell's EditorHeader, so drawio's own filename status is hidden. */
+   Notable's EditorHeader, so drawio's own filename status is hidden. */
 /* .geStatusDiv inside .geButtonContainer is where sketch renders
    the file name. The whole sketchMenubarElt becomes empty in
    embed mode (no comments / share / format buttons appended) so
@@ -223,9 +223,9 @@ body.geSketch .geToolbarContainer[style*="position: absolute"][style*="right: 12
 }
 `;
 
-// Inkwell palette → draw.io's own CSS custom properties. Both the
+// Notable palette → draw.io's own CSS custom properties. Both the
 // light and dark variable families are bound to the *currently
-// resolved* Inkwell tokens (read from the host document), so the
+// resolved* Notable tokens (read from the host document), so the
 // embedded UI reads as the same warm charcoal / paper surface as the
 // rest of the app. The iframe remounts on theme flips, so reading the
 // tokens once per boot is enough.
@@ -478,7 +478,7 @@ export default function DrawioEditor({
 
       if (msg.event === "init") {
         setReady(true);
-        // Apply the Inkwell palette + overrides once drawio has built
+        // Apply the Notable palette + overrides once drawio has built
         // its UI (`init` fires after the DOM exists). Also done on the
         // iframe `load` event to minimise the flash of stock colours.
         const initDoc = iframeRef.current?.contentDocument;
@@ -683,7 +683,7 @@ export default function DrawioEditor({
       {
         id: "drawio",
         label: ".drawio",
-        hint: "Editable diagram — open it in draw.io or re-upload to Inkwell.",
+        hint: "Editable diagram — open it in draw.io or re-upload to Notable.",
         run: () => {
           const xml = latestXmlRef.current;
           if (!xml) throw new Error("The diagram is not loaded yet");
@@ -783,7 +783,7 @@ export default function DrawioEditor({
 // Documents (one per iframe load) that already carry the chord forwarder.
 const forwardedDocs = new WeakSet<Document>();
 
-/** Re-dispatches Inkwell's editor chords from the iframe onto the host window. */
+/** Re-dispatches Notable's editor chords from the iframe onto the host window. */
 function forwardEditorChord(e: KeyboardEvent): void {
   if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
   const forward =

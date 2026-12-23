@@ -1,0 +1,5 @@
+# Keep development source maps and the draw.io server bundle out of public assets.
+**/*.map
+/drawio/WEB-INF/
+/drawio/META-INF/
+/drawio/INKWELL_DRAWIO_VERSION.txt

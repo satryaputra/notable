@@ -1,16 +1,10 @@
-// AuthShell — centered single-card layout for unauthenticated routes
-// (Login, InviteAccept). A clean elevated card with the brand lockup
-// above it and a display-serif title, centered on the paper background.
-
 import type { ReactNode } from "react";
-import { InkwellLogo } from "@/components/InkwellLogo";
+import { NotableLogo } from "@/components/NotableLogo";
 import { Surface } from "@/components/Surface";
-import { cn } from "@/lib/utils";
 
 interface AuthShellProps {
   title?: ReactNode;
   description?: ReactNode;
-  /** Small print under the card. */
   footer?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -18,32 +12,38 @@ interface AuthShellProps {
 
 export function AuthShell({ title, description, footer, children, className }: AuthShellProps) {
   return (
-    <Surface variant="page" className="grid place-items-center overflow-hidden px-4 py-10">
-      <main className="relative z-10 flex w-full max-w-[26rem] flex-col items-center gap-6">
-        <InkwellLogo size="md" className="text-foreground" />
-        <div
-          className={cn(
-            "w-full rounded-2xl border border-border bg-card p-7 text-card-foreground shadow-card sm:p-8",
-            className,
-          )}
-        >
+    <Surface variant="page" className="grid md:grid-cols-2 md:p-4">
+      <div className="flex flex-col items-center px-6 py-7 md:px-8 md:py-5">
+        <NotableLogo className="self-start" />
+        <main className="my-auto w-full max-w-[352px] py-12">
           {(title || description) && (
-            <div className="mb-6 flex flex-col gap-1">
+            <header className="mb-8">
               {title && (
-                <h1 className="font-display text-[30px] leading-tight font-medium tracking-tight text-foreground">
+                <h1 className="text-[32px] leading-tight font-semibold tracking-[-0.045em]">
                   {title}
                 </h1>
               )}
-              {description && <p className="text-sm text-muted-foreground">{description}</p>}
+              {description && (
+                <p className="mt-2 text-[15px] text-muted-foreground">{description}</p>
+              )}
+            </header>
+          )}
+          <div className={className}>{children}</div>
+          {footer && (
+            <div className="mt-6 text-center text-[13px] leading-5 text-muted-foreground">
+              {footer}
             </div>
           )}
-
-          {children}
-        </div>
-        {footer && (
-          <p className="max-w-[22rem] text-center text-xs text-muted-foreground">{footer}</p>
-        )}
-      </main>
+        </main>
+        <div className="h-7" aria-hidden />
+      </div>
+      <div className="relative hidden overflow-hidden rounded-[22px] bg-[#eddafb] [container-type:size] md:block dark:brightness-[.82]">
+        <img
+          src="/sign-in.webp"
+          alt=""
+          className="absolute top-1/2 left-1/2 size-[min(124cqmin,100cqmax)] max-w-none -translate-1/2 [mask-image:radial-gradient(closest-side,black_80%,transparent)]"
+        />
+      </div>
     </Surface>
   );
 }

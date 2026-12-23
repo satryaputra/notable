@@ -12,7 +12,7 @@
 import { Alert02Icon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Link } from "react-router-dom";
-import { InkwellMark } from "@/components/InkwellMark";
+import { NotableMark } from "@/components/NotableLogo";
 import { Surface } from "@/components/Surface";
 import { Button } from "@/components/ui/button";
 
@@ -20,7 +20,7 @@ export function EditorLoadingState({ label }: { label: string }) {
   return (
     <Surface variant="page" className="grid place-items-center text-muted-foreground">
       <div className="flex flex-col items-center gap-3 text-sm">
-        <InkwellMark animate className="size-12 text-foreground" />
+        <NotableMark animate className="size-12" />
         {label}
       </div>
     </Surface>

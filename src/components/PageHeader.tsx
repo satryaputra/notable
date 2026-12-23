@@ -1,4 +1,4 @@
-// Page header for the redesigned shell (no top bar): Fraunces title,
+// Page header for the redesigned shell (no top bar): page title,
 // optional leading icon tile, subtitle, right-side actions and an
 // optional breadcrumb above the title.
 //
@@ -15,7 +15,7 @@
 //        – the single scroll region inside a `fixed` PageContainer, for
 //          content that is not an ItemCollection (Shared, Trash).
 //   <PageHeader
-//      title            ReactNode   – rendered in an <h1> (Fraunces)
+//      title            ReactNode   – rendered in an <h1>
 //      icon?            ReactNode   – leading tile, e.g. <ProjectIcon size="lg" />
 //      subtitle?        ReactNode   – muted line under the title
 //      actions?         ReactNode   – right-aligned (wraps below on narrow screens)

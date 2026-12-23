@@ -38,6 +38,7 @@ function useInView<T extends Element>(): [React.RefObject<T | null>, boolean] {
 /** Strip the most common Markdown syntax for a plain-text excerpt. */
 export function markdownExcerpt(source: string, max = 260): string {
   const text = source
+    .replace(/<br\s*\/?>/gi, " ")
     .replace(/^---[\s\S]*?\n---\s*/, "")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
@@ -99,7 +100,7 @@ export function KindIcon({ item, className }: { item: CollectionItem; className?
       />
     );
   }
-  return <FileKindGlyph kind={item.kind} variant="mark" className={className} />;
+  return <FileKindGlyph kind={item.kind} className={className} />;
 }
 
 export function CollectionPreview({
@@ -111,22 +112,23 @@ export function CollectionPreview({
 }) {
   const [ref, inView] = useInView<HTMLDivElement>();
   const [broken, setBroken] = useState(false);
+  const [failedThumb, setFailedThumb] = useState<string | null>(null);
   const note = useNoteParts(item, inView && !item.visitor);
   const image = isImageFile(item);
-  const thumb = item.thumbUrl && !broken ? item.thumbUrl : null;
+  const thumb = item.thumbUrl !== failedThumb ? item.thumbUrl : null;
 
   let body: ReactNode;
   if (note) {
-    // Paper-style excerpt: serif heading, quiet body, fades out at the bottom.
+    // Preview the note on an inset sheet, with a fade for longer excerpts.
     body = (
-      <div className="size-full overflow-hidden bg-card px-4 pt-3.5 [mask-image:linear-gradient(to_bottom,black_62%,transparent)]">
+      <div className="absolute inset-x-[8%] top-[11%] bottom-0 overflow-hidden rounded-t-lg bg-card px-[7%] pt-[6%] shadow-[0_1px_6px_#0000000d] ring-1 ring-border/70 dark:bg-muted">
         {note.title ? (
-          <h4 className="mb-1 line-clamp-2 font-display text-[15px] leading-snug font-medium text-foreground">
+          <h4 className="mb-1.5 line-clamp-1 text-sm leading-snug font-semibold text-foreground">
             {note.title}
           </h4>
         ) : null}
         {note.body ? (
-          <p className="text-[11.5px] leading-[1.55] text-muted-foreground">{note.body}</p>
+          <p className="text-xs leading-[1.55] text-muted-foreground">{note.body}</p>
         ) : null}
       </div>
     );
@@ -148,7 +150,16 @@ export function CollectionPreview({
         alt=""
         loading="lazy"
         draggable={false}
-        onError={() => setBroken(true)}
+        onLoad={({ currentTarget }) => {
+          // draw.io exports a 1×1 thumbnail for an empty canvas.
+          if (
+            item.kind === "drawio" &&
+            currentTarget.naturalWidth === 1 &&
+            currentTarget.naturalHeight === 1
+          )
+            setFailedThumb(thumb);
+        }}
+        onError={() => setFailedThumb(thumb)}
         className="ink-thumb-img size-full object-contain p-2"
       />
     );
@@ -173,7 +184,7 @@ export function CollectionPreview({
   } else {
     body = (
       <div className="grid size-full place-items-center">
-        <KindIcon item={item} className="size-9 opacity-70" />
+        <KindIcon item={item} className="size-12" />
       </div>
     );
   }
@@ -181,7 +192,12 @@ export function CollectionPreview({
   return (
     <div
       ref={ref}
-      className={cn("relative overflow-hidden bg-surface-2", className)}
+      className={cn(
+        "relative overflow-hidden bg-surface-2",
+        note &&
+          "after:absolute after:inset-x-0 after:bottom-0 after:h-1/4 after:bg-linear-to-t after:from-surface-2 after:to-transparent",
+        className,
+      )}
       aria-hidden="true"
     >
       {body}

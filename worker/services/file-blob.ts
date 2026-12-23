@@ -64,7 +64,7 @@ export function seedManifestForKind(kind: FileKind, name: string): FileBlob {
 
 function emptyDrawioXml(name: string): string {
   const safeName = escapeXml(name || "Page-1");
-  return `<mxfile host="Inkwell" version="1.0"><diagram id="${newId()}" name="${safeName}"><mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>`;
+  return `<mxfile host="Notable" version="1.0"><diagram id="${newId()}" name="${safeName}"><mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>`;
 }
 
 function escapeXml(s: string): string {
@@ -135,7 +135,7 @@ export function validateBlobForKind(kind: FileKind, parsed: FileBlob): string | 
 // rendering) needs an import-specific branch.
 //
 // Both shapes are accepted, because `GET /api/files/:id/download`
-// hands the user back Inkwell's own envelope-free form.
+// hands the user back Notable's own envelope-free form.
 //
 // Returns the canonical blob, or an error message string (mirroring
 // `validateBlobForKind`).
@@ -147,7 +147,7 @@ export function normalizeImportedExcalidraw(
     return "expected a .excalidraw JSON object";
   }
   const raw = parsed as Record<string, unknown>;
-  // `type` is absent from Inkwell's own downloads, so only a *present*
+  // `type` is absent from Notable's own downloads, so only a *present*
   // and *conflicting* value is a rejection.
   if (raw.type !== undefined && raw.type !== "excalidraw") {
     return "not an Excalidraw file";

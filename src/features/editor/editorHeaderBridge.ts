@@ -19,7 +19,7 @@
 //     Source|Split|Preview) that would crowd the main bar. Omit = no row.
 //   • `toolbar` is still the right-hand cluster; the header measures its
 //     width and collapses the breadcrumb to make room, so keep it
-//     compact. The header draws the divider after it.
+//     compact. The header groups the controls on a shared surface.
 //   • Save UI: `status === "dirty"` renders a primary "Save ⌘S" button
 //     (needs `saveNow`), "saved" a calm check, error → retry button.
 //

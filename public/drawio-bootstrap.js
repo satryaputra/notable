@@ -1,8 +1,8 @@
-// Inkwell-side bootstrap that runs INSIDE the drawio iframe.
+// Notable-side bootstrap that runs INSIDE the drawio iframe.
 //
 // Drawio's embed protocol exposes no global handle to the live
 // `EditorUi` / `App` instance — `App.main()` keeps it as a local. We
-// need that instance from the parent (Inkwell) so we can register
+// need that instance from the parent (Notable) so we can register
 // custom File-menu items via `editorUi.menus.addPluginMenuItems`
 // (Tier 1.4 of the responsive plan).
 //

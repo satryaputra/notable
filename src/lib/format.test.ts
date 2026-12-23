@@ -15,7 +15,12 @@ describe("relTime", () => {
   it("uses weekday under a week, then dates", () => {
     const three = new Date(NOW - 3 * D).toLocaleDateString(undefined, { weekday: "long" });
     expect(relTime(NOW - 3 * D, NOW)).toBe(three);
-    expect(relTime(new Date(2026, 2, 4).getTime(), NOW)).toMatch(/^Mar 4$/);
-    expect(relTime(new Date(2025, 2, 4).getTime(), NOW)).toMatch(/^Mar 4, 2025$/);
+    const thisYear = new Date(2026, 2, 4);
+    const lastYear = new Date(2025, 2, 4);
+    const short = { month: "short", day: "numeric" } as const;
+    expect(relTime(thisYear.getTime(), NOW)).toBe(thisYear.toLocaleDateString(undefined, short));
+    expect(relTime(lastYear.getTime(), NOW)).toBe(
+      lastYear.toLocaleDateString(undefined, { ...short, year: "numeric" }),
+    );
   });
 });

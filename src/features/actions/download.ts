@@ -128,7 +128,7 @@ export async function downloadAsZip(
   const zipName =
     infos.length === 1 && infos[0].ref.type === "folder"
       ? `${safeSegment(infos[0].name)}.zip`
-      : `inkwell-${new Date().toISOString().slice(0, 10)}.zip`;
+      : `notable-${new Date().toISOString().slice(0, 10)}.zip`;
   const url = URL.createObjectURL(new Blob([data as BlobPart], { type: "application/zip" }));
   triggerUrlDownload(url, zipName);
   setTimeout(() => URL.revokeObjectURL(url), 60_000);

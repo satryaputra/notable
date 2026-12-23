@@ -2,8 +2,7 @@
 //
 //   [←] Project / Folder / name   ✓ Saved   ···kind slot   [Share] ⋯
 //
-// Light by design: it shares the page background with the canvas
-// (Excalidraw / draw.io / Markdown) and carries only a hairline.
+// Shares the page background with the canvas in both themes.
 // Left: back, muted breadcrumb, inline-editable display-font title and
 // the save state. Right: the kind-specific `bridge.toolbar` slot,
 // Share and the ⋯ menu (Export as…, Duplicate, Move to…, Rename, Tags…,
@@ -130,6 +129,8 @@ export interface EditorHeaderProps {
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = IS_MAC ? "⌘" : "Ctrl+";
 const SHIFT = IS_MAC ? "⇧" : "Shift+";
+const fileTitle =
+  "min-w-0 max-w-[30rem] font-display text-[15px] leading-6 font-semibold text-foreground";
 
 function isTypingTarget(t: EventTarget | null): boolean {
   if (!(t instanceof HTMLElement)) return false;
@@ -255,7 +256,7 @@ export function EditorHeader(props: EditorHeaderProps) {
         role="toolbar"
         aria-label="File"
         onKeyDown={onHeaderKeyDown}
-        className="flex min-h-13 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border/60 bg-background px-2 py-1.5 sm:flex-nowrap sm:gap-2 sm:px-3 sm:py-0"
+        className="flex min-h-14 flex-wrap items-center gap-1 border-b border-border bg-background p-2 sm:flex-nowrap sm:gap-2 sm:px-3"
       >
         {onBack ? (
           <Button
@@ -264,82 +265,79 @@ export function EditorHeader(props: EditorHeaderProps) {
             onClick={goBack}
             aria-label={backLabel}
             title={`${backLabel} (${MOD}[)`}
-            className="shrink-0"
+            className="size-9 text-muted-foreground hover:text-foreground sm:size-8"
           >
-            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
+            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-[18px]" />
           </Button>
         ) : null}
 
-        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-[13px]">
-          {isVisitor ? null : (
-            <OwnerCrumbs folderId={file.folderId} level={level} onNavigate={navigateFolder} />
-          )}
-          <span className="flex min-w-0 shrink-[0.2] items-center gap-2" aria-current="page">
-            {file.kind === "file" ? (
-              <HugeiconsIcon
-                icon={File01Icon}
-                strokeWidth={1.8}
-                className="size-[18px] shrink-0 text-muted-foreground"
-              />
-            ) : (
-              <FileKindGlyph kind={file.kind} className="size-[18px] shrink-0" />
-            )}
-            {renaming && canRename ? (
-              <InlineRename
-                initial={file.name}
-                onCommit={async (next) => {
-                  const ok = next === file.name || !onRename ? true : await onRename(next);
-                  if (ok) setRenaming(false);
-                  return ok;
-                }}
-                onCancel={() => setRenaming(false)}
-              />
-            ) : canRename ? (
-              <button
-                type="button"
-                onClick={() => setRenaming(true)}
-                title="Rename (F2)"
-                aria-label={`File name: ${file.name}. Rename (F2)`}
-                data-testid="editor-file-name"
-                className={cn(
-                  "group/name -mx-1 flex min-w-0 max-w-[30rem] cursor-text items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5",
-                  "transition-colors hover:border-border hover:bg-accent/60 focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
-                )}
-              >
-                <span className="min-w-0 truncate font-display text-[17px] leading-6 font-medium text-foreground">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+          <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-[13px]">
+            {!isVisitor && file.folderId ? (
+              <OwnerCrumbs folderId={file.folderId} level={level} onNavigate={navigateFolder} />
+            ) : null}
+            <span className="flex min-w-0 items-center gap-2" aria-current="page">
+              {file.kind === "file" ? (
+                <HugeiconsIcon
+                  icon={File01Icon}
+                  strokeWidth={1.8}
+                  className="size-[18px] shrink-0 text-muted-foreground"
+                />
+              ) : (
+                <FileKindGlyph kind={file.kind} labelled className="size-6" />
+              )}
+              {renaming && canRename ? (
+                <InlineRename
+                  initial={file.name}
+                  onCommit={async (next) => {
+                    const ok = next === file.name || !onRename ? true : await onRename(next);
+                    if (ok) setRenaming(false);
+                    return ok;
+                  }}
+                  onCancel={() => setRenaming(false)}
+                />
+              ) : canRename ? (
+                <button
+                  type="button"
+                  onClick={() => setRenaming(true)}
+                  title={`${file.name} — Rename (F2)`}
+                  aria-label={`File name: ${file.name}. Rename (F2)`}
+                  data-testid="editor-file-name"
+                  className={cn(
+                    fileTitle,
+                    "-mx-1.5 h-8 cursor-text truncate rounded-md px-1.5 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  )}
+                >
+                  {file.name}
+                </button>
+              ) : (
+                <span
+                  title={file.name}
+                  data-testid="editor-file-name"
+                  className={cn(fileTitle, "truncate")}
+                >
                   {file.name}
                 </span>
-                <HugeiconsIcon
-                  icon={PencilEdit02Icon}
-                  strokeWidth={1.8}
-                  className="size-3.5 shrink-0 text-faint opacity-0 transition-opacity group-hover/name:opacity-100 group-focus-visible/name:opacity-100"
-                />
-              </button>
-            ) : (
-              <span
-                title={file.name}
-                data-testid="editor-file-name"
-                className="min-w-0 max-w-[30rem] truncate px-1 font-display text-[17px] leading-6 font-medium text-foreground"
-              >
-                {file.name}
-              </span>
-            )}
-          </span>
-        </nav>
+              )}
+            </span>
+          </nav>
 
-        {readOnly ? null : <SaveControl bridge={bridge} version={file.version} />}
+          {readOnly ? null : <SaveControl bridge={bridge} version={file.version} />}
 
-        {isVisitor ? <VisitorChip visitor={visitor} /> : null}
-
-        <div className="min-w-0 flex-1" />
+          {isVisitor ? <VisitorChip visitor={visitor} /> : null}
+        </div>
 
         {bridge.toolbar ? (
           <div
             ref={toolbarRef}
-            className="order-last flex basis-full items-center gap-0.5 overflow-x-auto sm:order-none sm:basis-auto sm:shrink-0 sm:overflow-visible"
+            className="order-last flex basis-full justify-center pt-1 sm:order-none sm:mr-1 sm:shrink-0 sm:basis-auto sm:pt-0"
           >
-            {bridge.toolbar}
-            <span aria-hidden className="mx-1.5 hidden h-5 w-px bg-border sm:block" />
+            <fieldset
+              aria-label="Editor tools"
+              className="inline-flex items-center gap-0.5 rounded-[10px] bg-muted p-0.5"
+            >
+              {bridge.toolbar}
+            </fieldset>
           </div>
         ) : null}
 
@@ -405,7 +403,7 @@ function useElementWidth(ref: React.RefObject<HTMLElement | null>): number {
 
 type CrumbLevel = 0 | 1 | 2 | 3;
 interface Seg {
-  id: string | null;
+  id: string;
   name: string;
 }
 
@@ -416,38 +414,25 @@ function OwnerCrumbs({
   level,
   onNavigate,
 }: {
-  folderId: string | null;
+  folderId: string;
   level: CrumbLevel;
-  onNavigate: (folderId: string | null) => void;
+  onNavigate: (folderId: string) => void;
 }) {
   const foldersQuery = useFolders();
-  const path = folderId && foldersQuery.data ? folderPath(foldersQuery.data, folderId) : [];
-  const segs: Seg[] =
-    folderId === null
-      ? [{ id: null, name: "Files" }]
-      : path.map((f) => ({ id: f.id, name: f.name }));
+  const segs: Seg[] = foldersQuery.data ? folderPath(foldersQuery.data, folderId) : [];
   const n = segs.length;
   if (n === 0) return null;
 
   type Item = { seg: Seg } | { menu: Seg[] };
   let items: Item[];
-  if (level === 0 || n <= 2) {
-    items =
-      level === 3 && n > 1
-        ? [{ menu: segs.slice(0, -1) }, { seg: segs[n - 1] }]
-        : segs.map((seg) => ({ seg }));
-    if (level === 3 && n === 1) items = [{ menu: segs }];
-  } else if (level === 1) {
-    items = [
-      { seg: segs[0] },
-      ...(n > 3 ? [{ menu: segs.slice(1, -1) }] : [{ seg: segs[1] }]),
-      { seg: segs[n - 1] },
-    ];
-    if (n === 3) items = segs.map((seg) => ({ seg }));
-  } else if (level === 2) {
-    items = [{ seg: segs[0] }, { menu: segs.slice(1) }];
-  } else {
+  if (level === 3) {
     items = [{ menu: segs }];
+  } else if (level === 2 && n > 1) {
+    items = [{ seg: segs[0] }, { menu: segs.slice(1) }];
+  } else if (n > (level === 1 ? 3 : 4)) {
+    items = [{ seg: segs[0] }, { menu: segs.slice(1, -1) }, { seg: segs[n - 1] }];
+  } else {
+    items = segs.map((seg) => ({ seg }));
   }
 
   const sep = (
@@ -459,11 +444,14 @@ function OwnerCrumbs({
     "min-w-0 max-w-[18rem] truncate rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 
   return (
-    <>
+    <span className="hidden max-w-[45%] shrink-0 items-center gap-2 sm:flex">
       {items.map((it, i) => {
-        const key = "seg" in it ? (it.seg.id ?? "root") : `menu-${i}`;
+        const key = "seg" in it ? it.seg.id : `menu-${i}`;
         return (
-          <span key={key} className="hidden min-w-0 shrink items-center gap-1 sm:flex">
+          <span
+            key={key}
+            className={cn("flex items-center gap-1", "seg" in it ? "min-w-0" : "shrink-0")}
+          >
             {"seg" in it ? (
               <button
                 type="button"
@@ -494,7 +482,7 @@ function OwnerCrumbs({
                 />
                 <DropdownMenuContent align="start" className="w-auto min-w-44">
                   {it.menu.map((s) => (
-                    <DropdownMenuItem key={s.id ?? "root"} onClick={() => onNavigate(s.id)}>
+                    <DropdownMenuItem key={s.id} onClick={() => onNavigate(s.id)}>
                       <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.8} />
                       {s.name}
                     </DropdownMenuItem>
@@ -506,7 +494,7 @@ function OwnerCrumbs({
           </span>
         );
       })}
-    </>
+    </span>
   );
 }
 
@@ -573,7 +561,10 @@ function InlineRename({
       }}
       onBlur={() => void commit()}
       size={Math.min(Math.max(value.length + 1, 8), 40)}
-      className="-mx-1 h-8 min-w-0 rounded-md border border-input bg-background px-1.5 font-display text-[17px] font-medium text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/30"
+      className={cn(
+        fileTitle,
+        "-mx-1.5 h-8 rounded-md bg-background px-1.5 outline-none ring-2 ring-ring/50",
+      )}
     />
   );
 }
@@ -609,7 +600,7 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
 
   // Chip base for the calm / passive states.
   const chip =
-    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs whitespace-nowrap [&_svg]:size-3.5";
+    "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md text-xs whitespace-nowrap [&_svg]:size-3.5";
   const live = { "data-testid": "editor-save-state", "data-status": status } as const;
 
   if (status === "dirty" && autosave) {
@@ -633,7 +624,7 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
       <Button
         size="sm"
         onClick={doSave}
-        title={`Save now — ${MOD}S (autosaves a moment after you stop typing)`}
+        title={`Save now — ${MOD}S`}
         aria-label={`Save now (${MOD}S)`}
         className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px] shadow-sm sm:px-3"
         {...live}
@@ -655,7 +646,7 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
           title={errorMessage ?? "Conflict"}
           aria-label={errorMessage ?? "Conflict"}
           aria-live="polite"
-          className={cn(chip, "bg-destructive/10 text-destructive")}
+          className={cn(chip, "bg-destructive/10 px-2 text-destructive")}
         >
           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
           <span className="hidden sm:inline">Conflict</span>
@@ -707,7 +698,7 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
   }
 
   // saved (or dirty on a read-only session)
-  const title = `All changes saved · version ${version} · autosave is on · ${MOD}S saves now`;
+  const title = `All changes saved · version ${version}${autosave ? " · autosave is on" : ""} · ${MOD}S saves now`;
   return (
     <output
       {...live}
@@ -740,15 +731,19 @@ function VisitorChip({ visitor }: { visitor: EditorHeaderVisitor }) {
         strokeWidth={1.8}
         className="size-3.5"
       />
-      {visitor.sharedBy ? (
-        <>
-          Shared by <b className="font-medium text-foreground">{visitor.sharedBy}</b> ·
-        </>
-      ) : (
-        "Shared ·"
-      )}{" "}
+      <span className="hidden lg:inline">
+        {visitor.sharedBy ? (
+          <>
+            Shared by <b className="font-medium text-foreground">{visitor.sharedBy}</b> ·
+          </>
+        ) : (
+          "Shared ·"
+        )}
+      </span>
       {canEdit ? "Can edit" : "View only"}
-      {visitor.expiresAt ? ` · link ${expiresPhrase(visitor.expiresAt)}` : null}
+      {visitor.expiresAt ? (
+        <span className="hidden lg:inline">· link {expiresPhrase(visitor.expiresAt)}</span>
+      ) : null}
     </span>
   );
 }
@@ -825,8 +820,13 @@ function OwnerActions({
   return (
     <>
       {onShare ? (
-        <Button variant="outline" size="sm" onClick={onShare} title="Share">
-          <HugeiconsIcon icon={Share08Icon} strokeWidth={1.8} />
+        <Button
+          onClick={onShare}
+          title="Share"
+          aria-label="Share"
+          className="gap-1.5 text-[13px] max-sm:size-9 max-sm:px-0"
+        >
+          <HugeiconsIcon icon={Share08Icon} strokeWidth={1.8} className="size-4" />
           <span className="hidden sm:inline">Share</span>
         </Button>
       ) : null}
@@ -839,8 +839,9 @@ function OwnerActions({
               aria-label="File actions"
               title="File actions"
               data-testid="editor-more"
+              className="size-9 sm:size-8"
             >
-              <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.8} />
+              <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.8} className="size-[18px]" />
             </Button>
           }
         />
@@ -932,7 +933,7 @@ function ConflictBanner({ onReload, onDismiss }: { onReload: () => void; onDismi
         className="size-4 shrink-0 text-destructive"
       />
       <span className="min-w-0 flex-1">
-        This file was saved from another tab or device. Inkwell picked up the newer version — reload
+        This file was saved from another tab or device. Notable picked up the newer version — reload
         to see it (edits made since your last save are dropped).
       </span>
       <Button variant="outline" size="xs" onClick={onReload}>

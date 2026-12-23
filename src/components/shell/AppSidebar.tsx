@@ -1,31 +1,22 @@
-// Redesigned app sidebar (paper surface, ~248px).
-//
-//   wordmark · collapse
-//   Search (opens the command palette, shows ⌘K)
-//   Home · Recents · Files
-//   PROJECTS – top-level folders (ProjectIcon, name, item count); each row is a
-//              drop target (data-drop-folder) so items can be dragged in
-//   + New project
-//   footer: uploads indicator · Settings · account menu
-//
-// Drop-target attributes follow lib/dnd/itemDnd.ts:
-//   project  data-drop-folder="<id>"
-
 import {
   Add01Icon,
   Clock01Icon,
+  Delete02Icon,
   Folder01Icon,
   Home01Icon,
+  KeyboardIcon,
   PinIcon,
   Search01Icon,
   Settings02Icon,
+  Share08Icon,
   SidebarLeftIcon,
+  StarIcon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, matchPath, useLocation } from "react-router-dom";
-import { InkwellLogo } from "@/components/InkwellLogo";
+import { NotableLogo } from "@/components/NotableLogo";
 import { ProjectIcon } from "@/components/project/ProjectIcon";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -40,7 +31,7 @@ import { getEffectiveKeys, useRegistryVersion } from "@/lib/commands/registry";
 import { cn } from "@/lib/utils";
 import { CommandKeys } from "./Kbd";
 import { SidebarUserMenu } from "./SidebarUserMenu";
-import { openPalette, toggleSidebar } from "./shellStore";
+import { openPalette, openShortcutSheet, toggleSidebar } from "./shellStore";
 
 const PROJECT_LIMIT = 12;
 
@@ -77,15 +68,18 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
   }, [projects, showAll, activeProjectId]);
 
   return (
-    <nav aria-label="Sidebar" className="flex h-full min-h-0 flex-col px-3 pt-3.5 pb-3">
-      <div className="mb-3.5 flex items-center justify-between pl-1.5">
+    <nav
+      aria-label="Sidebar"
+      className="flex h-full min-h-0 flex-col overflow-y-auto px-3 pt-5 pb-3"
+    >
+      <div className="mb-6 flex shrink-0 items-center justify-between pl-2">
         <Link
           to="/"
-          aria-label="Inkwell home"
+          aria-label="Notable home"
           onClick={onNavigate}
           className="flex items-center rounded text-foreground outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <InkwellLogo />
+          <NotableLogo />
         </Link>
         <Tooltip>
           <TooltipTrigger
@@ -99,7 +93,7 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
               />
             }
           >
-            <HugeiconsIcon icon={SidebarLeftIcon} strokeWidth={1.8} className="size-4" />
+            <HugeiconsIcon icon={SidebarLeftIcon} strokeWidth={1.8} className="size-[18px]" />
           </TooltipTrigger>
           <TooltipContent>
             Collapse sidebar ({formatKeys(getEffectiveKeys("view.sidebar"))})
@@ -114,7 +108,7 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
           openPalette();
         }}
         aria-label="Search files, folders and commands"
-        className="mb-3 flex h-9 items-center gap-2 rounded-[10px] border border-border bg-card px-2.5 text-[13px] text-muted-foreground shadow-card transition-colors hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        className="mb-4 flex h-9 shrink-0 items-center gap-2 rounded-[10px] border border-border bg-card px-2.5 text-sm text-muted-foreground shadow-card transition-colors hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
       >
         <HugeiconsIcon icon={Search01Icon} strokeWidth={1.8} className="size-4 shrink-0" />
         <span className="flex-1 text-left">Search</span>
@@ -139,22 +133,50 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
         <NavItem
           to="/files"
           icon={Folder01Icon}
-          label="Files"
-          active={pathname.startsWith("/files")}
+          label="All files"
+          dropFolder="root"
+          active={pathname === "/files" || pathname === "/files/all"}
+          onNavigate={onNavigate}
+        />
+        <NavItem
+          to="/files/starred"
+          icon={StarIcon}
+          label="Starred"
+          active={pathname === "/files/starred"}
+          onNavigate={onNavigate}
+        />
+        <NavItem
+          to="/files/shared"
+          icon={Share08Icon}
+          label="Shared"
+          active={pathname === "/files/shared"}
           onNavigate={onNavigate}
         />
       </div>
 
-      <div className="mt-5 mb-1 flex items-center justify-between pr-1 pl-2.5">
+      <div className="mt-7 mb-1 flex items-center justify-between pr-1 pl-2.5">
         <Link
           to="/projects"
           onClick={onNavigate}
-          className="rounded text-[10.5px] font-semibold tracking-[0.09em] text-faint uppercase outline-none hover:text-foreground focus-visible:text-foreground"
+          className="rounded text-[13px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground"
         >
           Projects
         </Link>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="New project"
+          title="New project"
+          className="text-muted-foreground"
+          onClick={() => {
+            onNavigate?.();
+            openProjectDialog();
+          }}
+        >
+          <HugeiconsIcon icon={Add01Icon} strokeWidth={1.8} className="size-4" />
+        </Button>
       </div>
-      <div className="-mr-2 min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-2">
+      <div className="flex-1">
         {folders.isPending ? (
           <div aria-hidden className="space-y-1.5 px-2 pt-1">
             {[0, 1, 2].map((i) => (
@@ -179,25 +201,26 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
             {showAll ? "Show fewer" : `Show all ${projects.length}`}
           </button>
         ) : null}
-        <button
-          type="button"
-          onClick={() => {
-            onNavigate?.();
-            openProjectDialog();
-          }}
-          className="mt-0.5 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-        >
-          <HugeiconsIcon icon={Add01Icon} strokeWidth={1.8} className="size-4" />
-          New project
-        </button>
+        {!folders.isPending && !projects.length && (
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate?.();
+              openProjectDialog();
+            }}
+            className="w-full rounded-lg px-2.5 py-2 text-left text-[13px] text-muted-foreground hover:bg-sidebar-accent"
+          >
+            Create your first project
+          </button>
+        )}
       </div>
 
-      <div className="mt-2 flex flex-col gap-px border-t border-sidebar-border pt-2">
+      <div className="mt-4 flex shrink-0 flex-col gap-px pt-2">
         {uploads.total > 0 ? (
           <button
             type="button"
             onClick={() => toggleUploadTray()}
-            className="flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex h-9 items-center gap-2.5 rounded-[9px] px-2.5 text-sm text-foreground/80 outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.8} className="size-4" />
             <span>Uploads</span>
@@ -213,13 +236,28 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
           </button>
         ) : null}
         <NavItem
+          to="/files/trash"
+          icon={Delete02Icon}
+          label="Trash"
+          active={pathname === "/files/trash"}
+          onNavigate={onNavigate}
+        />
+        <button
+          type="button"
+          className={cn(navRowClass, "max-md:hidden")}
+          onClick={openShortcutSheet}
+        >
+          <HugeiconsIcon icon={KeyboardIcon} strokeWidth={1.7} className="size-[18px]" />
+          Shortcuts
+        </button>
+        <NavItem
           to="/settings"
           icon={Settings02Icon}
           label="Settings"
           active={pathname.startsWith("/settings")}
           onNavigate={onNavigate}
         />
-        <div className="mt-1 flex items-center">
+        <div className="mt-3 flex items-center border-t border-sidebar-border pt-3">
           <SidebarUserMenu user={user} onNavigate={onNavigate} />
         </div>
       </div>
@@ -246,7 +284,6 @@ function NavItem({
   to,
   icon,
   label,
-  count,
   active,
   onNavigate,
   dropFolder,
@@ -254,7 +291,6 @@ function NavItem({
   to: string;
   icon: IconSvgElement;
   label: string;
-  count?: number;
   active: boolean;
   onNavigate?: () => void;
   dropFolder?: string;
@@ -266,25 +302,20 @@ function NavItem({
       aria-current={active ? "page" : undefined}
       data-active={active}
       data-drop-folder={dropFolder}
-      data-drop-name={dropFolder ? label : undefined}
+      data-drop-name={dropFolder === "root" ? "Loose files" : dropFolder && label}
       className={navRowClass}
     >
-      <HugeiconsIcon icon={icon} strokeWidth={1.8} className="size-4 shrink-0" />
+      <HugeiconsIcon icon={icon} strokeWidth={1.8} className="size-[18px] shrink-0" />
       <span className="truncate">{label}</span>
-      {count ? <Count>{count}</Count> : null}
     </Link>
   );
 }
 
 const navRowClass = cn(
-  "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
-  "data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-foreground",
+  "flex h-9 items-center gap-2.5 rounded-[9px] px-2.5 text-sm text-foreground/80 outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+  "data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:text-foreground",
   DROP_CLASSES,
 );
-
-function Count({ children }: { children: ReactNode }) {
-  return <span className="ml-auto pl-2 text-[11px] text-faint tabular-nums">{children}</span>;
-}
 
 function ProjectRow({
   folder,
@@ -295,7 +326,6 @@ function ProjectRow({
   active: boolean;
   onNavigate?: () => void;
 }) {
-  const count = (folder.fileCount ?? 0) + (folder.subfolderCount ?? 0);
   return (
     <ContextMenu>
       <ContextMenuTrigger
@@ -312,7 +342,7 @@ function ProjectRow({
           />
         }
       >
-        <ProjectIcon folder={folder} size="sm" />
+        <ProjectIcon folder={folder} size="sm" className="size-[21px]" />
         <span className="truncate">{folder.name}</span>
         {folder.pinnedAt !== null ? (
           <HugeiconsIcon
@@ -321,8 +351,6 @@ function ProjectRow({
             aria-label="Pinned"
             className="ml-auto size-3 shrink-0 text-faint"
           />
-        ) : count ? (
-          <Count>{count}</Count>
         ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent className="w-52">

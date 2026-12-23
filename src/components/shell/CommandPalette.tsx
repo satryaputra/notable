@@ -13,7 +13,7 @@
 // highlighted item (⇧Tab / Esc back) · ⌘/Ctrl+⇧+↵ new note named after the query.
 // ">" as the first character shows commands only.
 
-import { Cancel01Icon, FileAddIcon, HashtagIcon, Search01Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, HashtagIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -42,6 +42,7 @@ import {
   useCommandContext,
   useCommandList,
 } from "@/lib/commands/registry";
+import { CREATE_TYPES } from "@/lib/fileKinds";
 import { relTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Kbd } from "./Kbd";
@@ -168,6 +169,15 @@ export function CommandPalette() {
 const RECENT_QUERY = { limit: 8 } as const;
 const COMMON = ["project.new", "file.newFile", "file.upload", "nav.recents", "app.shortcuts"];
 
+function commandIcon(command: Command) {
+  const kind =
+    command.id === "file.newFile"
+      ? "notes"
+      : CREATE_TYPES.find(({ kind }) => command.id === `file.new.${kind}`)?.kind;
+  if (kind) return <TargetIcon type="file" kind={kind} />;
+  return command.icon ? <Icon icon={command.icon} /> : <span className="size-6" />;
+}
+
 function PaletteBody({ initialQuery }: { initialQuery: string }) {
   const navigate = useNavigate();
   const baseCtx = useCommandContext();
@@ -278,7 +288,7 @@ function PaletteBody({ initialQuery }: { initialQuery: string }) {
     group: actionsFor ? "Actions" : "Commands",
     label: commandLabel(c, ctx),
     positions,
-    icon: c.icon ? <Icon icon={c.icon} /> : <span className="size-6" />,
+    icon: commandIcon(c),
     // App keys aren't active inside editors; only show editor bindings there.
     shortcut:
       ctx.scope === "editor" && !isEditorOnly(c) ? undefined : formatKeys(getEffectiveKeys(c.id)),
@@ -394,7 +404,7 @@ function PaletteBody({ initialQuery }: { initialQuery: string }) {
           key: "create",
           group: "Commands",
           label: `New note named “${freeText}”`,
-          icon: <Icon icon={FileAddIcon} />,
+          icon: <TargetIcon type="file" kind="notes" />,
           shortcut: isMacPlatform ? "⇧⌘↵" : "Ctrl+Shift+Enter",
           run: () =>
             finish(

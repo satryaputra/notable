@@ -66,9 +66,10 @@ import {
 import { openPalette, openShortcutSheet, toggleSidebar } from "@/components/shell/shellStore";
 import { openProjectDialog } from "@/features/projects/projectDialogStore";
 import { openUploadPicker } from "@/features/upload";
-import type { FileKind, ItemRef } from "@/lib/api/client";
+import type { ItemRef } from "@/lib/api/client";
 import { type Command, type CommandContext, registerCommands } from "@/lib/commands/registry";
 import { emitCommandSignal, requestQuickLook } from "@/lib/commands/signals";
+import { CREATE_TYPES, FILE_KIND_LABELS } from "@/lib/fileKinds";
 import { clearSelection } from "@/lib/selection";
 import { undoLast } from "@/lib/undo";
 import { getClipboard } from "./clipboard";
@@ -99,13 +100,6 @@ export function setCommandNavigate(fn: (to: string) => void): void {
 function go(to: string) {
   navigateImpl(to);
 }
-
-const KIND_ITEMS: Array<{ kind: FileKind; label: string }> = [
-  { kind: "excalidraw", label: "New Excalidraw drawing" },
-  { kind: "drawio", label: "New Draw.io diagram" },
-  { kind: "notes", label: "New Markdown file" },
-  { kind: "static-site", label: "New static site" },
-];
 
 /** App commands that also make sense from the editor's palette (they act
  *  on the open file, which EditorOverlays sets as the focused item, or
@@ -194,10 +188,7 @@ export const BACKGROUND_MENU_IDS = [
 ] as const;
 
 export const NEW_MENU_IDS = [
-  "file.new.excalidraw",
-  "file.new.drawio",
-  "file.new.notes",
-  "file.new.static-site",
+  ...CREATE_TYPES.map(({ kind }) => `file.new.${kind}`),
   "-",
   "file.newFolder",
   "-",
@@ -432,10 +423,11 @@ export function registerAppCommands(_opts?: { isAdmin: () => boolean }): () => v
       when: (ctx) => !inTrash(ctx),
       run: (ctx) => void a.newFile(ctx.currentFolderId ?? null, "notes"),
     },
-    ...KIND_ITEMS.map(
-      ({ kind, label }): Command => ({
+    ...CREATE_TYPES.map(
+      ({ kind }): Command => ({
         id: `file.new.${kind}`,
-        label,
+        label: `New ${kind === "static-site" ? FILE_KIND_LABELS[kind] : FILE_KIND_LABELS[kind].toLowerCase()}`,
+        palette: kind !== "notes", // "New note" already has the N shortcut above.
         icon: FileAddIcon,
         group: "file",
         run: (ctx) => void a.newFile(ctx.currentFolderId ?? null, kind),

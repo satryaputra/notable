@@ -73,6 +73,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("dark", resolved === "dark");
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", resolved === "dark" ? "#171717" : "#ffffff");
   }, [resolved]);
 
   // Persist the user's mode choice. Skip writing the default on first

@@ -98,7 +98,7 @@ function QuickBtn({
             }}
             onDoubleClick={stop}
             onPointerDown={stop}
-            className={cn("size-6 rounded-md", active && "text-primary")}
+            className={cn("size-6 rounded-md touch:hidden", active && "text-primary")}
           />
         }
       >
@@ -120,7 +120,7 @@ export function QuickActions({ item, className }: { item: CollectionItem; classN
       onPointerDown={stop}
       onContextMenu={stop}
       className={cn(
-        "flex gap-0.5 rounded-[10px] border border-input bg-card p-[3px] opacity-0 shadow-card transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:opacity-100",
+        "flex gap-0.5 rounded-[10px] bg-card p-[3px] opacity-0 shadow-pop transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 has-[[aria-expanded=true]]:opacity-100 touch:opacity-100 touch:bg-transparent touch:shadow-none",
         className,
       )}
     >
@@ -141,7 +141,7 @@ export function QuickActions({ item, className }: { item: CollectionItem; classN
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label={`More actions for ${item.name}`}
-          className="grid size-6 place-items-center rounded-md text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-accent"
+          className="grid size-6 place-items-center rounded-md touch:size-7 text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-accent"
         >
           <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.8} className="size-3.5" />
         </DropdownMenuTrigger>
@@ -164,7 +164,7 @@ function StarBadge({ item }: { item: CollectionItem }) {
       icon={StarIcon}
       strokeWidth={1.8}
       aria-label="Starred"
-      className="size-3.5 shrink-0 fill-primary text-primary"
+      className="size-3.5 shrink-0 fill-amber-400 text-amber-500"
     />
   );
 }
@@ -181,6 +181,7 @@ export const FolderCard = memo(function FolderCard(props: ItemProps) {
       className={cn(
         base,
         "flex items-center gap-3 rounded-xl border bg-card px-3 py-2.5 shadow-card data-[dragging=true]:opacity-50",
+        !props.readOnly && "touch:pr-12",
         selected ? "border-primary ring-1 ring-primary/50" : "border-border hover:border-input",
       )}
     >
@@ -208,25 +209,42 @@ export const FileCard = memo(function FileCard(props: ItemProps) {
       {...p}
       className={cn(
         base,
-        "flex flex-col overflow-hidden rounded-xl border bg-card shadow-card data-[dragging=true]:opacity-50",
+        "@container/card flex flex-col overflow-hidden rounded-[14px] border bg-card data-[dragging=true]:opacity-50",
         selected ? "border-primary ring-1 ring-primary/50" : "border-border hover:border-input",
       )}
     >
-      <CollectionPreview item={item} className="aspect-[16/10] border-b border-border" />
-      <div className="flex min-w-0 flex-col gap-0.5 px-3 pt-2.5 pb-3">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate text-[13.5px] font-medium text-foreground">{item.name}</span>
-          <StarBadge item={item} />
-        </div>
-        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <KindIcon item={item} className="size-3.5 shrink-0" />
-          <span className="truncate">
-            {kindLabel(item.kind)} · {relTime(item.updatedAt)}
-            {props.location ? ` · ${props.location}` : ""}
-          </span>
+      <CollectionPreview item={item} className="peer aspect-[16/10] border-b border-border" />
+      <div
+        className="flex min-w-0 items-start gap-1.5 p-3 @[200px]/card:gap-2.5 peer-has-[.file-glyph]:[&>.file-glyph]:hidden"
+        title={[kindLabel(item.kind), props.location].filter(Boolean).join(" in ")}
+      >
+        <KindIcon item={item} className="hidden size-5 shrink-0 @[164px]/card:block" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-sm font-medium tracking-[-0.015em]">
+            <span className="truncate" title={item.name}>
+              {item.name}
+            </span>
+            <StarBadge item={item} />
+          </div>
+          <div
+            className={cn(
+              "mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground",
+              !props.readOnly && "touch:pr-7",
+            )}
+          >
+            <span className="hidden min-w-0 truncate @[220px]/card:block">
+              {props.location ?? kindLabel(item.kind)}
+            </span>
+            <span className="shrink-0">{relTime(item.updatedAt)}</span>
+          </div>
         </div>
       </div>
-      {props.readOnly ? null : <QuickActions item={item} className="absolute top-2 right-2" />}
+      {props.readOnly ? null : (
+        <QuickActions
+          item={item}
+          className="absolute top-2 right-2 touch:top-auto touch:right-1 touch:bottom-0"
+        />
+      )}
     </div>
   );
 });
@@ -249,6 +267,7 @@ export const ListRow = memo(function ListRow(props: ItemProps & { withLocation: 
         base,
         "grid min-h-12 items-center gap-3 border-b border-border px-3 py-1.5 text-[13px] last:border-b-0 data-[dragging=true]:opacity-50",
         withLocation ? LIST_COLS.withLocation : LIST_COLS.plain,
+        !props.readOnly && "touch:pr-14",
         selected ? "bg-accent-soft" : "hover:bg-accent/60",
       )}
     >
@@ -257,12 +276,11 @@ export const ListRow = memo(function ListRow(props: ItemProps & { withLocation: 
           <ProjectIcon folder={item.project} size="sm" />
         ) : (
           <span className="grid size-6 shrink-0 place-items-center rounded-md bg-surface-2">
-            <KindIcon item={item} className="size-4" />
+            <KindIcon item={item} className={item.kind === "file" ? "size-4" : "size-6"} />
           </span>
         )}
         <span className="truncate font-medium text-foreground">{item.name}</span>
         <StarBadge item={item} />
-        <span className="hidden shrink-0 text-xs text-faint lg:inline">{kindLabel(item.kind)}</span>
       </div>
       {withLocation ? (
         <span className="hidden truncate text-muted-foreground md:block">
@@ -278,10 +296,7 @@ export const ListRow = memo(function ListRow(props: ItemProps & { withLocation: 
           : formatBytes(item.sizeBytes ?? 0)}
       </span>
       {props.readOnly ? null : (
-        <QuickActions
-          item={item}
-          className="absolute top-1/2 right-2 -translate-y-1/2 max-md:hidden"
-        />
+        <QuickActions item={item} className="absolute top-1/2 right-2 -translate-y-1/2" />
       )}
     </div>
   );

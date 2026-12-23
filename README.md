@@ -1,23 +1,17 @@
-# Inkwell
+# Notable
 
-[![Formatting](https://github.com/ThilinaTLM/inkwell/actions/workflows/format.yml/badge.svg)](https://github.com/ThilinaTLM/inkwell/actions/workflows/format.yml)
-[![Linting](https://github.com/ThilinaTLM/inkwell/actions/workflows/lint.yml/badge.svg)](https://github.com/ThilinaTLM/inkwell/actions/workflows/lint.yml)
-[![Unit tests](https://github.com/ThilinaTLM/inkwell/actions/workflows/test.yml/badge.svg)](https://github.com/ThilinaTLM/inkwell/actions/workflows/test.yml)
-[![Build](https://github.com/ThilinaTLM/inkwell/actions/workflows/build.yml/badge.svg)](https://github.com/ThilinaTLM/inkwell/actions/workflows/build.yml)
+[Notable](./docs/brand/README.md) is a fork of [Inkwell](https://github.com/ThilinaTLM/inkwell).
 
-A small, self-hosted dashboard for [Excalidraw](https://excalidraw.com/) and
+Notable is a self-hosted workspace for notes, HTML sites, [Excalidraw](https://excalidraw.com/) and
 [draw.io](https://www.drawio.com/) diagrams, built to run entirely on
 Cloudflare. File blobs live in **R2**, the metadata index lives in **D1**,
 and a single **Worker** serves both the React SPA and the API. No servers
 to babysit, no egress fees.
 
-> **Honoring the work this stands on.** Inkwell is just a thin wrapper around
-> the wonderful [Excalidraw](https://github.com/excalidraw/excalidraw) editor
-> — all the actual drawing, the hand-drawn aesthetic, the interaction model,
-> and the file format are theirs. This project only adds: persistent storage,
-> a multi-file dashboard, and share links. If you like Inkwell, the credit
-> belongs upstream; please consider supporting [Excalidraw+](https://plus.excalidraw.com/)
-> or contributing to the open-source project.
+> The whiteboard uses [Excalidraw](https://github.com/excalidraw/excalidraw).
+> Its drawing tools, hand-drawn style and file format come from that project.
+> You can support the team through [Excalidraw+](https://plus.excalidraw.com/)
+> or contribute to the open-source project.
 >
 > Design ideas were also borrowed (with thanks) from
 > [ExcaliDash](https://github.com/ZimengXiong/ExcaliDash),
@@ -28,31 +22,24 @@ to babysit, no egress fees.
 
 The free Excalidraw web app keeps your drawings in browser local storage —
 one canvas at a time. Excalidraw+ solves the multi-file problem but is a
-hosted paid product. Inkwell is the smallest thing that could possibly be:
-**"my Excalidraw and draw.io, with many saved files, organized in folders,
-on Cloudflare."**
+hosted paid product. Notable keeps multiple drawings and notes in folders on your own Cloudflare account.
 
-Features at a glance:
+## Features
 
-- **Projects, Inbox and Home.** A *project* is a top-level folder with an
-  icon, colour, description, status (active / paused / done) and an optional
-  pin; sub-folders are plain folders. The **Inbox** holds loose files that
-  are not in any folder. **Home** greets you with a capture box, recent
-  items to continue, pinned projects and an Inbox preview.
-- **Quick capture.** Type a thought and press Enter to save a Markdown
-  note to the Inbox (or into the project/folder you are in). The capture
-  dialog (from the sidebar or the mobile bottom bar) also creates blank
-  notes, whiteboards and diagrams, or opens the upload picker.
-- **Files hub** (`/files`): All (flat, type-filterable), Recent, Starred,
+- **Home and projects.** Open recent files and pinned projects, or start
+  a note, whiteboard, diagram or HTML site. Upload files from the header.
+  Projects are top-level folders with an icon, colour, description, status
+  and optional pin. Files created on Home start outside any folder.
+- **Files hub** (`/files`) includes All, Starred,
   Shared links and Trash tabs. Trash has restore, *Delete forever*, *Empty
   trash* and an automatic purge after 30 days.
 - **Cards and List layouts** for every collection, remembered per device.
   Items are sorted by recently edited, folders first. Multi-select (click,
   ⌘/Ctrl-click, ⇧-click, rubber band, ⌘A), inline rename, drag-and-drop
-  move (onto folders, breadcrumbs, sidebar projects or the Inbox) and
+  move (onto folders, breadcrumbs, sidebar projects or All files) and
   cut/copy/paste. Double-click opens; ⌘/Ctrl-click opens a new tab.
 - **Responsive.** Desktop first; on small screens the sidebar becomes a
-  drawer and a bottom bar gives Home, Inbox, Capture, Search and Files.
+  drawer and a bottom bar gives Home, Recents, New, Search and Files.
 - **Command palette** (⌘K / Ctrl+K) searches files, projects and commands;
   the **shortcut sheet** (`?`) lists the key bindings. Moves, renames,
   stars and trashing can be undone (⌘Z or the toast's *Undo* button).
@@ -114,7 +101,7 @@ Key choices:
   path filters trashed rows, so share links to trashed items return 404.
   Restoring puts an item back in its original folder. If that folder is
   gone, is itself trashed, or the move would exceed the maximum folder
-  depth, the item goes to the Inbox instead. A daily cron (`0 4 * * *`, the
+  depth, the item moves outside any folder. A daily cron (`0 4 * * *`, the
   `scheduled` handler in `worker/index.ts`) permanently purges items that
   were trashed more than 30 days ago, cleaning up R2 first.
 - **Stars** are a `starred_at` timestamp on files and folders.
@@ -148,8 +135,8 @@ pnpm drawio:assets               # optional but required for draw.io files
 wrangler login
 
 # 1. Provision storage
-wrangler r2 bucket create inkwell
-wrangler d1 create inkwell        # paste the printed database_id into wrangler.toml
+wrangler r2 bucket create notable
+wrangler d1 create notable        # paste the printed database_id into wrangler.toml
 
 # 2. Apply migrations
 pnpm db:migrate:local              # local dev
@@ -188,7 +175,7 @@ pnpm test     # vitest: keymap, fuzzy matcher, selection, upload classifier, nam
 pnpm smoke    # Playwright end-to-end smoke against a running `pnpm dev` + `pnpm dev:worker`
 ```
 
-`pnpm smoke` walks the redesigned UI (Home, capture, Inbox, projects,
+`pnpm smoke` walks the redesigned UI (Home, creation, Recents, projects,
 folder pages, Files hub, Settings → Admin, uploads) and logs in with `SMOKE_EMAIL` / `SMOKE_PASSWORD` (falling back to
 the super-admin credentials in `.dev.vars`). It targets `SMOKE_BASE_URL`,
 which defaults to `http://localhost:3838`. It creates its own fixtures and
@@ -204,7 +191,7 @@ it:
 
 ```bash
 pnpm db:migrate:local                                   # try it locally first
-wrangler d1 export inkwell --remote --output backup-$(date +%F).sql
+wrangler d1 export DB --remote --output backup-$(date +%F).sql
 pnpm db:migrate:remote
 pnpm deploy                                             # new Worker needs the new columns
 ```
@@ -236,6 +223,6 @@ comfortably, and R2 has no egress fees.
 
 ## License
 
-Inkwell is licensed under the [Apache License 2.0](./LICENSE). Excalidraw
+Notable is licensed under the [Apache License 2.0](./LICENSE). Excalidraw
 itself is MIT-licensed by the Excalidraw authors — all credit for the
 drawing experience belongs to them.

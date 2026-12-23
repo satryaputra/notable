@@ -1,5 +1,5 @@
 // Collection views backed by <ItemCollection>: Files › All · Starred and the
-// Recents page list. All use the `scroll` model (toolbar fixed, items scroll).
+// Recents page list. Short Recents pages scroll as a whole.
 
 import { File01Icon, Search01Icon, StarIcon, Time04Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -87,7 +87,7 @@ export function AllFilesTab() {
   );
 }
 
-export function RecentFilesTab() {
+export function RecentFilesTab({ scroll = true }: { scroll?: boolean }) {
   const files = useFiles({});
   const [q, setQ] = useState("");
   const items = useMemo(() => {
@@ -99,7 +99,8 @@ export function RecentFilesTab() {
   }, [files.data, q]);
   return (
     <ItemCollection
-      scroll
+      scroll={scroll}
+      className={scroll ? "mt-3" : "mt-7"}
       items={items}
       loading={files.isPending}
       sort={false}

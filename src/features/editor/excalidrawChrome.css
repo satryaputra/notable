@@ -2,13 +2,9 @@
    the shadcn palette in src/index.css; this file covers the remaining
    gaps (canvas ground colour, duplicate controls). */
 
-/* The Library trigger is duplicated by the Library button in the editor
-   header toolbar on desktop. Keep Excalidraw's own trigger on touch
-   layouts, where the header toolbar is tight. */
-@media (min-width: 640px) {
-  .excalidraw .layer-ui__wrapper__top-right .sidebar-trigger {
-    display: none;
-  }
+/* Library is available in the shared header at every width. */
+[data-header-library="true"] .excalidraw .sidebar-trigger__label-element {
+  display: none;
 }
 
 /* Tint the scene ground to Inkwell's paper / charcoal instead of pure

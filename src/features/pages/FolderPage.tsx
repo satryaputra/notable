@@ -3,7 +3,6 @@
 // get a breadcrumb. Contents render through <ItemCollection>.
 
 import {
-  ArtboardToolIcon,
   Folder01Icon,
   MoreHorizontalIcon,
   Note01Icon,
@@ -16,6 +15,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { EmptyState } from "@/components/EmptyState";
+import { FileKindGlyph } from "@/components/icons/file-kind-icons";
 import { PageContainer, PageHeader } from "@/components/PageHeader";
 import { ProjectIcon } from "@/components/project/ProjectIcon";
 import { type ProjectFields, projectStatusOf } from "@/components/project/projectStyle";
@@ -224,11 +224,11 @@ export function FolderPage() {
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   <Button onClick={() => runCommand("file.new.notes")}>
-                    <HugeiconsIcon icon={Note01Icon} strokeWidth={1.8} />
+                    <FileKindGlyph kind="notes" />
                     Note
                   </Button>
                   <Button variant="outline" onClick={() => runCommand("file.new.excalidraw")}>
-                    <HugeiconsIcon icon={ArtboardToolIcon} strokeWidth={1.8} />
+                    <FileKindGlyph kind="excalidraw" />
                     Whiteboard
                   </Button>
                   <Button variant="outline" onClick={() => runCommand("file.upload")}>

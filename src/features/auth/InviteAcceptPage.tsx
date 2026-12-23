@@ -112,11 +112,11 @@ export function InviteAcceptPage() {
   return (
     <AuthShell
       title="You’re invited"
-      description="Create your Inkwell account."
+      description="Create your Notable account."
       footer={
         expiresAt
           ? `This invite ${expiresPhrase(expiresAt) ?? "expires soon"}.`
-          : "Welcome to Inkwell."
+          : "Welcome to Notable."
       }
     >
       <form onSubmit={submit} className="flex flex-col gap-3" aria-busy={busy}>

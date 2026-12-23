@@ -19,7 +19,7 @@ export function TargetIcon({
     <span className="grid size-6 shrink-0 place-items-center rounded-md bg-surface-2">
       <KindIcon
         item={{ kind: (kind ?? "file") as CollectionKind } as CollectionItem}
-        className="size-4"
+        className={kind && kind !== "file" ? "size-6" : "size-4"}
       />
     </span>
   );

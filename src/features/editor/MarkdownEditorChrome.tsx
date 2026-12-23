@@ -3,24 +3,24 @@
 // (replaces the previous three dropdowns that shared one icon).
 
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
-import { ComputerIcon, Moon02Icon, SunIcon, TextFontIcon } from "@hugeicons/core-free-icons";
+import {
+  CodeIcon,
+  ComputerIcon,
+  Moon02Icon,
+  PencilEdit02Icon,
+  SunIcon,
+  TextFontIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@/components/ui/button";
-import { Segmented } from "@/components/ui/segmented";
 import { type ThemeMode, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { EditorTool } from "./EditorTool";
 import {
-  type MarkdownEditorMode,
   NOTES_WIDTHS,
   type NotesEditorFont,
   type NotesEditorWidth,
   useNotesPreferences,
 } from "./notes/preferences";
-
-const MODES: ReadonlyArray<{ value: MarkdownEditorMode; label: string; hint: string }> = [
-  { value: "write", label: "Write", hint: "Rich text editing" },
-  { value: "source", label: "Source", hint: "Raw Markdown" },
-];
 
 // Curated roster (design direction: Inter UI + Source Serif for
 // reading). Other stored values still render; they just aren't offered.
@@ -39,20 +39,25 @@ const THEMES: ReadonlyArray<{ value: ThemeMode; label: string; icon: typeof SunI
 export function MarkdownEditorChrome() {
   const { mode, setMode } = useNotesPreferences();
   return (
-    <div className="flex items-center gap-1.5" role="toolbar" aria-label="Markdown view">
-      <Segmented<MarkdownEditorMode>
-        ariaLabel="Editor view"
-        value={mode}
-        onChange={setMode}
-        options={MODES.map((item) => ({
-          value: item.value,
-          title: item.hint,
-          // The shared control has no per-option test ids; clicks bubble.
-          label: <span data-testid={`markdown-mode-${item.value}`}>{item.label}</span>,
-        }))}
+    <>
+      <EditorTool
+        icon={PencilEdit02Icon}
+        label="Write"
+        title="Rich text editing"
+        aria-pressed={mode === "write"}
+        onClick={() => setMode("write")}
+        data-testid="markdown-mode-write"
+      />
+      <EditorTool
+        icon={CodeIcon}
+        label="Source"
+        title="Raw Markdown"
+        aria-pressed={mode === "source"}
+        onClick={() => setMode("source")}
+        data-testid="markdown-mode-source"
       />
       <DisplayPopover />
-    </div>
+    </>
   );
 }
 
@@ -99,16 +104,13 @@ function DisplayPopover() {
     <PopoverPrimitive.Root>
       <PopoverPrimitive.Trigger
         render={
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Display options"
+          <EditorTool
+            icon={TextFontIcon}
+            label="Display options"
+            iconOnly
             title="Width, font and theme"
             data-testid="markdown-display"
-            className="focus-visible:ring-1 focus-visible:ring-ring/35"
-          >
-            <HugeiconsIcon icon={TextFontIcon} strokeWidth={1.8} className="size-4" />
-          </Button>
+          />
         }
       />
       <PopoverPrimitive.Portal>

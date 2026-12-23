@@ -15,6 +15,7 @@
 
 import type { ProjectFields } from "@/components/project/projectStyle";
 import { type FileKind, type FileMeta, type FolderMeta, files as filesApi } from "@/lib/api/client";
+import { FILE_KIND_LABELS } from "@/lib/fileKinds";
 
 export type CollectionKind = FileKind | "file" | "folder";
 
@@ -138,20 +139,7 @@ export function matchesKindFilter(item: CollectionItem, filter: KindFilter): boo
 }
 
 export function kindLabel(kind: CollectionKind): string {
-  switch (kind) {
-    case "folder":
-      return "Folder";
-    case "excalidraw":
-      return "Board";
-    case "notes":
-      return "Note";
-    case "drawio":
-      return "Diagram";
-    case "static-site":
-      return "Site";
-    default:
-      return "File";
-  }
+  return kind === "folder" ? "Folder" : (FILE_KIND_LABELS[kind] ?? "File");
 }
 
 export function formatBytes(n: number): string {

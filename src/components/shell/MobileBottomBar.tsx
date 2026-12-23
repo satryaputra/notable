@@ -66,7 +66,7 @@ export function MobileBottomBar() {
             <button
               type="button"
               aria-label="New"
-              className="grid size-11 place-items-center rounded-full bg-primary text-primary-foreground shadow-pop outline-none transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="grid size-11 place-items-center rounded-full button-ink outline-none transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <HugeiconsIcon icon={Add01Icon} strokeWidth={2.2} className="size-5" />
             </button>

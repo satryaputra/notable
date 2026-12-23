@@ -12,7 +12,7 @@
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { InkwellSplash } from "@/components/InkwellSplash";
+import { NotableSplash } from "@/components/NotableLogo";
 import { useMe } from "@/data/auth";
 import { AppRoutes } from "./routes";
 
@@ -47,19 +47,7 @@ export default function App() {
   // retry after a network error) must never unmount the routes.
   const bootedRef = useRef(false);
   if (!me.isPending) bootedRef.current = true;
-  if (me.isPending && !bootedRef.current) return <BootSplash />;
+  if (me.isPending && !bootedRef.current) return <NotableSplash />;
 
   return <AppRoutes />;
-}
-
-// index.html paints a static copy of the splash (`#boot-splash`) inside
-// #root before any JS runs. This module is evaluated before the first
-// React render, so we can still see it here; if it was on screen, the
-// wordmark has already been "written" and the React splash must not
-// replay the intro when it takes over.
-const STATIC_SPLASH_SHOWN =
-  typeof document !== "undefined" && document.getElementById("boot-splash") !== null;
-
-function BootSplash() {
-  return <InkwellSplash intro={!STATIC_SPLASH_SHOWN} />;
 }

@@ -10,24 +10,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { FileKind } from "@/lib/api/client";
 import { runCommand } from "@/lib/commands/registry";
+import { CREATE_TYPES, FILE_KIND_LABELS } from "@/lib/fileKinds";
 import { cn } from "@/lib/utils";
 
 function Row({ id, label, icon }: { id: string; label: string; icon: IconSvgElement }) {
   return (
     <DropdownMenuItem onClick={() => runCommand(id)}>
       <HugeiconsIcon icon={icon} strokeWidth={1.8} />
-      {label}
-    </DropdownMenuItem>
-  );
-}
-
-/** Creatable kinds use their brand glyph so Note / Whiteboard / Diagram / HTML site read as equals. */
-function KindRow({ kind, label }: { kind: FileKind; label: string }) {
-  return (
-    <DropdownMenuItem onClick={() => runCommand(`file.new.${kind}`)}>
-      <FileKindGlyph kind={kind} className="size-4" />
       {label}
     </DropdownMenuItem>
   );
@@ -71,10 +61,12 @@ export function NewMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} side={side} className="w-56">
         <DropdownMenuLabel>Create</DropdownMenuLabel>
-        <KindRow kind="notes" label="Note" />
-        <KindRow kind="excalidraw" label="Whiteboard" />
-        <KindRow kind="drawio" label="Diagram" />
-        <KindRow kind="static-site" label="HTML site" />
+        {CREATE_TYPES.map(({ kind }) => (
+          <DropdownMenuItem key={kind} onClick={() => runCommand(`file.new.${kind}`)}>
+            <FileKindGlyph kind={kind} />
+            {FILE_KIND_LABELS[kind]}
+          </DropdownMenuItem>
+        ))}
         <DropdownMenuSeparator />
         <Row id="file.newFolder" label="Folder" icon={FolderAddIcon} />
         <Row id="file.upload" label="Upload files…" icon={Upload01Icon} />
