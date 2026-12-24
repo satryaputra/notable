@@ -29,6 +29,7 @@ export const keys = {
     listPrefix: () => ["files", "list"] as const,
     list: (q: FilesQuery) => ["files", "list", q] as const,
     detail: (id: string) => ["files", "detail", id] as const,
+    attachments: (id: string) => ["files", id, "attachments"] as const,
     shares: (fileId: string) => ["files", fileId, "shares"] as const,
     /** Static-site manifest for the editor tree. Separate from
      *  `detail` so a manifest mutation doesn't blow up the cached

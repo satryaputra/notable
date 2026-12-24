@@ -251,7 +251,12 @@ function SharedFileSession({
     return (
       <EditorSuspense>
         <div className="h-dvh w-full overflow-hidden bg-background">
-          <MarkdownEditor key={editorKey} {...common} onReload={() => setEditorKey((k) => k + 1)} />
+          <MarkdownEditor
+            key={editorKey}
+            {...common}
+            shareToken={token}
+            onReload={() => setEditorKey((k) => k + 1)}
+          />
         </div>
       </EditorSuspense>
     );

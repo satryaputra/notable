@@ -239,6 +239,13 @@ export interface FileMeta {
   updatedAt: number;
 }
 
+export interface NoteAttachmentPublic {
+  id: string;
+  name: string;
+  mime: string;
+  sizeBytes: number;
+}
+
 export function rowToMeta(
   r: FileRow,
   tags: string[] = [],

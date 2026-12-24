@@ -40,6 +40,7 @@ import type {
 } from "../types";
 import { rowToFolderMeta, rowToMeta } from "../types";
 import { deleteFileObjects } from "./delete-cascade";
+import { copyNoteAttachments, rewriteNoteBlobAttachmentUrls } from "./note-attachments";
 import { r2StaticSitePrefix } from "./static-site";
 
 type SqliteBatchItem = BatchItem<"sqlite">;
@@ -387,6 +388,21 @@ async function copyFileObjects(env: Env, p: { src: FileRow; row: FileRow }): Pro
       httpMetadata: { contentType: "application/json" },
     });
     row.size_bytes = bytes.byteLength;
+  } else if (src.kind === "notes") {
+    // Point local attachment links at the copied note id. Legacy
+    // BlockNote blobs and non-canonical JSON are copied byte-for-byte.
+    const original = new Uint8Array(await blob.arrayBuffer());
+    const rewritten = rewriteNoteBlobAttachmentUrls(
+      new TextDecoder().decode(original),
+      src.id,
+      row.id,
+    );
+    const bytes = rewritten === null ? original : new TextEncoder().encode(rewritten);
+    await env.R2.put(r2FileKey(row.id), bytes, {
+      httpMetadata: { contentType: "application/json" },
+    });
+    row.size_bytes = bytes.byteLength;
+    await copyNoteAttachments(env, src.id, row.id);
   } else {
     await env.R2.put(r2FileKey(row.id), blob.body, { httpMetadata: blob.httpMetadata });
   }

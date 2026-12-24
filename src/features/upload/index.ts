@@ -1,7 +1,7 @@
 // Public API of the upload feature (WS-D). The shell, explorer and
 // empty-state import from here only.
 
-export { collectDrop, dragHasFiles, fileListToEntries } from "./collectDrop";
+export { collectDrop, dragHasFiles, dragHasOnlyImages, fileListToEntries } from "./collectDrop";
 export { DropOverlay, type DropOverlayProps } from "./DropOverlay";
 export {
   type FileDropBindings,
