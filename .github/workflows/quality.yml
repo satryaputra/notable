@@ -1,4 +1,4 @@
-name: Linting
+name: Code quality
 
 on:
   pull_request:
@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linting:
-    name: Linting
+  quality:
+    name: Lint and format
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -38,5 +38,5 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Lint source
-        run: pnpm lint
+      - name: Check lint and formatting
+        run: pnpm check:ci
