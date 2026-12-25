@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { clearSessionCookie, createSessionCookie, loginWithPassword } from "../auth";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { parseJson } from "../middleware/body";
+import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 
 const r = new Hono<AppEnv>();
@@ -16,7 +17,7 @@ interface LoginBody {
   password?: string;
 }
 
-r.post("/login", async (c) => {
+r.post("/login", requireSelfHostedLocalAuth, async (c) => {
   const body = await parseJson<LoginBody>(c);
   if (body instanceof Response) return body;
   const email = typeof body.email === "string" ? body.email : "";
@@ -25,6 +26,9 @@ r.post("/login", async (c) => {
 
   const result = await loginWithPassword(c.env, email, password);
   if (!result.ok) {
+    if (result.reason === "hosted_mode") {
+      return errorResponse(403, "local authentication is disabled in hosted mode");
+    }
     if (result.reason === "disabled") return errorResponse(403, "account disabled");
     if (result.reason === "misconfigured") {
       return errorResponse(500, "server misconfigured: SUPER_ADMIN_PASSWORD missing");

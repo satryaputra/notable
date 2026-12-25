@@ -134,9 +134,9 @@ pnpm install                     # also installs the repo Git hooks
 pnpm drawio:assets               # optional but required for draw.io files
 wrangler login
 
-# 1. Provision storage
-wrangler r2 bucket create notable
-wrangler d1 create notable        # paste the printed database_id into wrangler.toml
+# 1. Provision your own storage
+wrangler r2 bucket create notable-self-hosted
+wrangler d1 create notable-self-hosted   # paste the printed database_id into wrangler.toml
 
 # 2. Apply migrations
 pnpm db:migrate:local              # local dev
@@ -148,8 +148,8 @@ wrangler secret put SUPER_ADMIN_PASSWORD
 wrangler secret put SESSION_SECRET   # 32+ random bytes; e.g. `openssl rand -hex 32`
 
 # 4. Develop (two terminals)
-pnpm dev:worker                    # wrangler dev
-pnpm dev                           # vite
+pnpm dev:worker                    # wrangler dev on :8888
+pnpm dev                           # vite on :3838
 
 # 5. Deploy
 pnpm drawio:assets               # ensure ./public/drawio exists before building
@@ -160,6 +160,64 @@ For local dev, copy `.dev.vars.example` to `.dev.vars` and adjust. The
 super-admin row is created lazily on the first login attempt that matches
 `SUPER_ADMIN_EMAIL` + `SUPER_ADMIN_PASSWORD`. Further accounts come in via
 single-use invite links generated from *Settings → Admin*.
+
+## Deployment modes
+
+Notable runs in one of two explicit modes from the same checkout. When
+`DEPLOYMENT_MODE` is omitted it defaults to `self-hosted`.
+
+| Setting | Default / contract |
+| --- | --- |
+| `DEPLOYMENT_MODE` | `self-hosted` when omitted. Set `hosted` explicitly for the hosted edition. Any other value fails closed. |
+| `HOSTED_DOMAIN` | Required in hosted mode: a hostname (optionally with port) or an `http(s)` origin. The Worker rejects every request for a different host. |
+| `REGISTRATION_ENABLED` | `false` by default; only the exact value `true` opens hosted registration. Production keeps it closed. |
+| `OWNER_GITHUB_ID` | Reserved for the sole hosted Owner identity. Never exposed to the client. |
+| `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted limits with defaults `100` / `10` / `5` / `500` / `100`. Not applied in self-hosted mode. |
+
+### Self-hosted (default)
+
+- `wrangler.toml` contains only self-hosted defaults. It has no official hosted
+  domain, no official storage bindings and no secrets. Replace the placeholder
+  D1 `database_id` and resource names with your own before deploying.
+- Admin bootstrap, invitations, password changes, Home and all file types work
+  without Clerk credentials or network calls.
+- `GET /api/config` publishes only safe client configuration:
+  `{ "mode": "self-hosted", "hostedDomain": null, "registrationEnabled": false }`.
+
+### Hosted (official edition)
+
+- `wrangler.hosted.toml` is the explicit hosted deployment config. It sets
+  `DEPLOYMENT_MODE = "hosted"`, `HOSTED_DOMAIN = "notable.satryaputra.com"`,
+  `REGISTRATION_ENABLED = "false"` and the hosted Cloudflare bindings.
+- The Worker enforces `HOSTED_DOMAIN` before routing, including the SPA and its
+  assets. Wrong-host requests receive `403`. Missing/invalid hosted config
+  returns `503` instead of falling back to self-hosted behavior.
+- Hosted mode rejects legacy `inkwell_session` cookies, password login, invite
+  peek/acceptance and password changes at the API. It never falls back to local
+  password authentication.
+- `GET /api/config` exposes only `{ mode, hostedDomain, registrationEnabled }`
+  and never includes secrets, raw env or bindings.
+- Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`);
+  deploy with `pnpm deploy:hosted`. The production deployment workflow uses
+  `wrangler.hosted.toml` and keeps registration closed.
+
+### Isolated hosted local development
+
+```bash
+pnpm dev:hosted
+```
+
+Starts the hosted Worker on `http://localhost:8813` and Vite on
+`http://localhost:5113` in one command. It applies migrations to disposable
+D1/R2 storage under `.wrangler/hosted` (separate from normal local dev's
+`.wrangler/state` and from production) and loads `.dev.vars.hosted.example`
+with `--env-file` instead of your root `.dev.vars`. Local hosted mode uses
+`HOSTED_DOMAIN=localhost` and keeps registration closed. Normal `pnpm dev` /
+`pnpm dev:worker` (ports `3838` / `8888`) remain unchanged.
+
+You can also manage the isolated hosted local data explicitly with
+`pnpm db:migrate:hosted:local` and `pnpm db:migrations:list:hosted:local`, and
+run only the web client with `pnpm dev:hosted:web`.
 
 Draw.io support uses a pinned first-party static asset snapshot under
 `public/drawio/`. That directory is intentionally git-ignored because the
@@ -174,6 +232,11 @@ See [`package.json`](./package.json) for the full script list.
 pnpm test     # vitest: keymap, fuzzy matcher, selection, upload classifier, naming, trash maths…
 pnpm smoke    # Playwright end-to-end smoke against a running `pnpm dev` + `pnpm dev:worker`
 ```
+
+`pnpm test` includes Worker HTTP acceptance tests for deployment modes
+(`worker/deployment.http.test.ts`) that run the Worker against disposable local
+D1 and R2 bindings. `pnpm build` and `pnpm build:hosted` build the two client
+variants.
 
 `pnpm smoke` walks the redesigned UI (Home, creation, Recents, projects,
 folder pages, Files hub, Settings → Admin, uploads) and logs in with `SMOKE_EMAIL` / `SMOKE_PASSWORD` (falling back to

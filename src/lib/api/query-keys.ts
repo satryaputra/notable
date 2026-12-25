@@ -54,6 +54,7 @@ export const keys = {
       fileId
         ? (["public-share", token, "files", fileId] as const)
         : (["public-share", token] as const),
+    peek: (token: string) => ["public-share-peek", token] as const,
   },
 
   invitePeek: (token: string) => ["invite-peek", token] as const,

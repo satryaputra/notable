@@ -432,6 +432,18 @@ async function createFixture(base) {
       },
     })
   ).json;
+  // The self-hosted pass revokes its folder link during revocation checks,
+  // so hosted mode gets its own active folder link from the same fixture.
+  const hostedFolderShare = (
+    await owner(`/api/folders/${rootFolder.id}/shares`, {
+      method: "POST",
+      json: {
+        allowDownload: true,
+        expiresAt: future,
+        label: "acceptance-hosted-folder",
+      },
+    })
+  ).json;
   const noDownloadShare = (
     await owner(`/api/files/${note.id}/shares`, {
       method: "POST",
@@ -558,6 +570,7 @@ async function createFixture(base) {
     ownerEditNote,
     newFileShare,
     newFolderShare,
+    hostedFolderShare,
     noDownloadShare,
     staticFileShare,
     expiredReadShare,
@@ -797,29 +810,32 @@ async function verifyActiveReads(base, fx, mode) {
   );
 
   // Moving a file out of the shared subtree immediately stops reads, and
-  // moving it back restores them.
-  const owner = (pathname, opts = {}) => request(base, pathname, { ...opts, cookie: fx.cookie });
-  await owner(`/api/files/${fx.uploadedFile.id}`, { method: "PATCH", json: { folderId: null } });
-  const afterMoveOut = await anon(
-    `/api/share/${fx.newFolderShare.token}/files/${fx.uploadedFile.id}/raw`,
-  );
-  check(
-    `${prefix} folder link stops reading after item leaves subtree`,
-    afterMoveOut.status === 404,
-    `status ${afterMoveOut.status}`,
-  );
-  await owner(`/api/files/${fx.uploadedFile.id}`, {
-    method: "PATCH",
-    json: { folderId: fx.nestedFolder.id },
-  });
-  const afterMoveBack = await anon(
-    `/api/share/${fx.newFolderShare.token}/files/${fx.uploadedFile.id}/raw`,
-  );
-  check(
-    `${prefix} folder link resumes reading after item returns to subtree`,
-    afterMoveBack.status === 200,
-    `status ${afterMoveBack.status}`,
-  );
+  // moving it back restores them. Owner workspace sessions exist in
+  // self-hosted mode; hosted mode verifies membership with the outside note.
+  if (mode === "self-hosted") {
+    const owner = (pathname, opts = {}) => request(base, pathname, { ...opts, cookie: fx.cookie });
+    await owner(`/api/files/${fx.uploadedFile.id}`, { method: "PATCH", json: { folderId: null } });
+    const afterMoveOut = await anon(
+      `/api/share/${fx.newFolderShare.token}/files/${fx.uploadedFile.id}/raw`,
+    );
+    check(
+      `${prefix} folder link stops reading after item leaves subtree`,
+      afterMoveOut.status === 404,
+      `status ${afterMoveOut.status}`,
+    );
+    await owner(`/api/files/${fx.uploadedFile.id}`, {
+      method: "PATCH",
+      json: { folderId: fx.nestedFolder.id },
+    });
+    const afterMoveBack = await anon(
+      `/api/share/${fx.newFolderShare.token}/files/${fx.uploadedFile.id}/raw`,
+    );
+    check(
+      `${prefix} folder link resumes reading after item returns to subtree`,
+      afterMoveBack.status === 200,
+      `status ${afterMoveBack.status}`,
+    );
+  }
 
   // Static-site render session + signed secondary asset.
   const staticRead = await anon(`/api/share/${fx.staticFileShare.token}`);
@@ -888,11 +904,22 @@ async function verifyInactiveTokens(base, fx, mode) {
       `${read.status}/${thumb.status}/${attachment.status}/${session.status}`,
     );
   }
-  const revokedRead = await anon(`/api/share/${fx.legacyRevoked.token}`);
+  const revokedChecks = [
+    await anon(`/api/share/${fx.legacyRevoked.token}`),
+    await anon(`/api/share/${fx.legacyRevoked.token}/thumb`),
+    await anon(
+      `/api/share/${fx.legacyRevoked.token}/files/${fx.note.id}/attachments/${fx.attachment.id}`,
+    ),
+    await anon(`/api/share/${fx.legacyRevoked.token}/files/${fx.note.id}`),
+    await anon(`/api/share/${fx.legacyRevoked.token}/render-session`, {
+      method: "POST",
+      json: {},
+    }),
+  ];
   check(
-    `${prefix} revoked legacy write link stays unavailable`,
-    revokedRead.status === 404,
-    `status ${revokedRead.status}`,
+    `${prefix} revoked legacy write link stays unavailable on every read path`,
+    revokedChecks.every((r) => r.status === 404),
+    revokedChecks.map((r) => r.status).join("/"),
   );
 }
 
@@ -992,39 +1019,81 @@ async function verifyDirectWritesRejected(base, fx, mode) {
     `status ${unknown.status}`,
   );
 
-  // Owner workspace writes still work.
-  const beforeOwnerWrite = await owner(`/api/files/${fx.ownerEditNote.id}`);
-  const beforeVersion = Number(beforeOwnerWrite.headers.get("x-file-version") || "2");
-  const ownerWrite = await owner(`/api/files/${fx.ownerEditNote.id}`, {
-    method: "PUT",
-    headers: { "if-match": `"${beforeVersion}"` },
-    json: {
-      kind: "notes",
-      format: "markdown-v1",
-      source: "# Owner edit note 14\n\nOwner can still edit this note. Server owner write works.",
-    },
-  });
-  check(
-    `${prefix} authenticated owner can still save workspace files`,
-    ownerWrite.status === 200,
-    `status ${ownerWrite.status}`,
-  );
-  // Restore owner edit fixture for deterministic browser assertions.
-  if (ownerWrite.status === 200) {
-    await owner(`/api/files/${fx.ownerEditNote.id}`, {
+  // Owner workspace writes still work where local sessions are enabled
+  // (hosted mode deliberately closes local password sessions).
+  if (mode === "self-hosted") {
+    const beforeOwnerWrite = await owner(`/api/files/${fx.ownerEditNote.id}`);
+    const beforeVersion = Number(beforeOwnerWrite.headers.get("x-file-version") || "2");
+    const ownerWrite = await owner(`/api/files/${fx.ownerEditNote.id}`, {
       method: "PUT",
-      headers: { "if-match": `"${ownerWrite.json?.version ?? 3}"` },
+      headers: { "if-match": `"${beforeVersion}"` },
       json: {
         kind: "notes",
         format: "markdown-v1",
-        source: "# Owner edit note 14\n\nOwner can still edit this note.",
+        source: "# Owner edit note 14\n\nOwner can still edit this note. Server owner write works.",
       },
     });
+    check(
+      `${prefix} authenticated owner can still save workspace files`,
+      ownerWrite.status === 200,
+      `status ${ownerWrite.status}`,
+    );
+    // Restore owner edit fixture for deterministic browser assertions.
+    if (ownerWrite.status === 200) {
+      await owner(`/api/files/${fx.ownerEditNote.id}`, {
+        method: "PUT",
+        headers: { "if-match": `"${ownerWrite.json?.version ?? 3}"` },
+        json: {
+          kind: "notes",
+          format: "markdown-v1",
+          source: "# Owner edit note 14\n\nOwner can still edit this note.",
+        },
+      });
+    }
   }
 }
 
 async function verifyOriginalUnchanged(base, fx, mode) {
   const prefix = `[${mode}]`;
+  if (mode !== "self-hosted") {
+    // Hosted mode closes local password sessions; verify through live read links.
+    const note = await request(base, `/api/share/${fx.newFileShare.token}`);
+    check(
+      `${prefix} original note content is unchanged`,
+      note.status === 200 && note.json?.source === fx.noteSource && note.json?.kind === "notes",
+      `status=${note.status}`,
+    );
+    const att = await request(
+      base,
+      `/api/share/${fx.newFileShare.token}/files/${fx.note.id}/attachments/${fx.attachment.id}`,
+    );
+    check(
+      `${prefix} original attachment is still present`,
+      att.status === 200 && Buffer.compare(att.bytes, PNG_BYTES) === 0,
+      `status=${att.status}`,
+    );
+    const nested = await request(
+      base,
+      `/api/share/${fx.newFolderShare.token}/files/${fx.nestedNote.id}`,
+    );
+    check(
+      `${prefix} nested note content is unchanged`,
+      nested.status === 200 &&
+        nested.json?.source === "# Nested note 14\n\nNested original content.",
+      `status=${nested.status}`,
+    );
+    const folder = await request(base, `/api/share/${fx.newFolderShare.token}`);
+    const names = (folder.json?.files ?? []).map((f) => f.name).sort();
+    check(
+      `${prefix} shared folder has no visitor-created files`,
+      folder.status === 200 &&
+        names.join(",") ===
+          ["Nested Note 14", "Shared Note 14", "Shared Site 14", "synthetic-image.png"].join(","),
+      names.join(","),
+    );
+    return;
+  }
+
   const owner = (pathname, opts = {}) => request(base, pathname, { ...opts, cookie: fx.cookie });
   const note = await owner(`/api/files/${fx.note.id}`);
   check(
@@ -1320,6 +1389,10 @@ async function browserJourney(base, fx, mode) {
     );
     await anonContext.close();
 
+    // Hosted mode closes local password sessions (#13), so the authenticated
+    // workspace journey below runs in self-hosted mode.
+    if (mode !== "self-hosted") return;
+
     // ── Owner workspace: editing, share dialog, original reopen ──────
     const ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const ownerPage = await ownerContext.newPage();
@@ -1450,27 +1523,18 @@ async function main() {
         worker = await startWorker(mode);
       }
       const base = worker.base;
-      if (mode === "hosted") {
-        // The self-hosted pass revokes its folder link; mint a fresh one for hosted.
-        const replacement = await request(base, `/api/folders/${fx.rootFolder.id}/shares`, {
-          method: "POST",
-          cookie: fx.cookie,
-          json: {
-            allowDownload: true,
-            expiresAt: fx.future,
-            label: "acceptance-hosted-folder",
-          },
-        });
-        fx.newFolderShare = replacement.json;
-      }
-      await verifyOwnerApiWritesRejected(base, fx);
+      if (mode === "hosted") fx.newFolderShare = fx.hostedFolderShare;
+      if (mode === "self-hosted") await verifyOwnerApiWritesRejected(base, fx);
       await verifyActiveReads(base, fx, mode);
       await verifyInactiveTokens(base, fx, mode);
       await verifyDirectWritesRejected(base, fx, mode);
       await verifyOriginalUnchanged(base, fx, mode);
       if (!HTTP_ONLY) await browserJourney(base, fx, mode);
-      await verifyRevocationAndCache(base, fx, mode);
       await verifyOriginalUnchanged(base, fx, mode);
+      if (mode === "self-hosted") {
+        await verifyRevocationAndCache(base, fx, mode);
+        await verifyOriginalUnchanged(base, fx, mode);
+      }
     }
   } finally {
     await stopWorker(worker);

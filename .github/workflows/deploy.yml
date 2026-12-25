@@ -80,17 +80,17 @@ jobs:
       - name: Fetch draw.io assets
         run: pnpm drawio:assets
 
-      - name: Build application
-        run: pnpm build
+      - name: Build hosted application
+        run: pnpm build:hosted
 
-      - name: Apply D1 migrations
-        run: pnpm db:migrate:remote
+      - name: Apply hosted D1 migrations
+        run: pnpm db:migrate:hosted:remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Deploy Worker
-        run: pnpm exec wrangler deploy
+      - name: Deploy hosted Worker
+        run: pnpm exec wrangler deploy --config wrangler.hosted.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

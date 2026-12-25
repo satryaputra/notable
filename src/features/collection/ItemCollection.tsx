@@ -102,6 +102,10 @@ export interface ItemCollectionProps {
   readOnly?: boolean;
   /** Open handler (required for `readOnly`); defaults to the owner `itemActions.open`. */
   onOpen?: (item: CollectionItem) => void;
+  /** Called when the user changes the Grid/Cards / List view. */
+  onLayoutChange?: (layout: CollectionLayout) => void;
+  /** Optional accessible labels per layout (e.g. Grid instead of Cards). */
+  layoutLabels?: Partial<Record<CollectionLayout, string>>;
   className?: string;
 }
 
@@ -134,6 +138,8 @@ export function ItemCollection({
   scrollHeader,
   readOnly = false,
   onOpen,
+  onLayoutChange,
+  layoutLabels,
   className,
 }: ItemCollectionProps) {
   const [prefLayout] = useCollectionLayout();
@@ -425,7 +431,9 @@ export function ItemCollection({
           ) : null}
           <div className="ml-auto flex items-center gap-2">
             {toolbarEnd}
-            {layoutToggle && items.length > 0 ? <LayoutToggle /> : null}
+            {layoutToggle && items.length > 0 ? (
+              <LayoutToggle layout={layout} onChange={onLayoutChange} labels={layoutLabels} />
+            ) : null}
           </div>
         </div>
       ) : null}

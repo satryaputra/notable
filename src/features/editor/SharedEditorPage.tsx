@@ -3,16 +3,17 @@
 //   /share/:token/files/:fileId    → folder-share file (loads /api/share/:token/files/:fileId)
 //
 // Same layout as the owner editor: `<EditorHeader>` in visitor mode
-// (no owner actions; "Shared · View only"; Download when the link allows
-// it) above the editor surface. The header's back button returns to the
-// shared folder on folder-share file routes; on a top-level file-share
+// (no owner actions; "Shared · View only"; Download when the link
+// allows it) above the editor surface. The header's back button returns
+// to the originating shared folder and view on folder-share file routes
+// (validated against the authorized subtree); on a top-level file-share
 // token there's no parent and it's hidden. Every visitor link is
 // read-only and every editor renders in view mode.
 
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import { useSharedFile } from "@/data/shares";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useSharedFile, useSharedFolder } from "@/data/shares";
 import type { LoadedFile } from "@/lib/api/client";
 import { shares } from "@/lib/api/client";
 import { keys } from "@/lib/api/query-keys";
@@ -23,6 +24,7 @@ import { EditorHeader } from "./EditorHeader";
 import { type RenderEditorHeader, staticBridge } from "./editorHeaderBridge";
 import { FileViewer } from "./FileViewer";
 import { SharedStaticSitePreviewRedirect } from "./StaticSitePreviewRedirect";
+import { resolveSharedReturnUrl } from "./shared/shareNavigation";
 
 const DrawioEditor = lazy(() => import("@/features/editor/DrawioEditor"));
 const ExcalidrawEditor = lazy(() => import("@/features/editor/ExcalidrawEditor"));
@@ -52,9 +54,23 @@ function SharedFileSession({
 }: SharedEditorProps & { token: string; fileId?: string }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const [search] = useSearchParams();
 
   // Skip the network when the parent page already resolved the file.
   const fileQuery = useSharedFile(preloaded ? "" : token, fileId);
+  // Used only to validate the folder destination shown by header Back; the
+  // shared-folder payload already contains only the authorized subtree.
+  const folderQuery = useSharedFolder(fileId ? token : "");
+  const returnUrl =
+    fileId && !folderQuery.isPending
+      ? resolveSharedReturnUrl(
+          token,
+          folderQuery.data ?? null,
+          fileId,
+          search.get("folder"),
+          search.get("view"),
+        )
+      : null;
 
   const [loaded, setLoaded] = useState<LoadedFile | null>(preloaded ?? null);
   // Non-blocking conflict banner after a 409 → reload (see EditorPage).
@@ -135,7 +151,7 @@ function SharedFileSession({
             version: viewLoaded.meta.version,
             folderId: null,
           }}
-          onBack={fileId ? () => navigate(`/share/${token}`) : null}
+          onBack={returnUrl ? () => navigate(returnUrl) : null}
           backLabel="Back to shared folder"
           visitor={{
             expiresAt: viewLoaded.shareExpiresAt,
@@ -171,7 +187,7 @@ function SharedFileSession({
         version: viewLoaded.meta.version,
         folderId: null,
       }}
-      onBack={fileId ? () => navigate(`/share/${token}`) : null}
+      onBack={returnUrl ? () => navigate(returnUrl) : null}
       backLabel="Back to shared folder"
       visitor={{
         expiresAt: viewLoaded.shareExpiresAt,

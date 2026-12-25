@@ -1,7 +1,9 @@
 node_modules
 dist
+dist-hosted
 .wrangler
 .dev.vars
+.dev.vars.hosted
 .env
 .env.local
 *.log

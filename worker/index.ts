@@ -8,10 +8,13 @@
 // Trash — see the `[triggers]` block in wrangler.toml.
 
 import { Hono } from "hono";
+import { isHostAllowed, resolveDeploymentConfig } from "./deployment";
+import { errorResponse } from "./lib/responses";
 import { cors } from "./middleware/cors";
 import type { AppEnv } from "./middleware/types";
 import adminRoutes from "./routes/admin";
 import authRoutes from "./routes/auth";
+import configRoutes from "./routes/config";
 import filesRoutes from "./routes/files";
 import foldersRoutes from "./routes/folders";
 import invitesRoutes from "./routes/invites";
@@ -33,6 +36,7 @@ const app = new Hono<AppEnv>();
 app.use("/api/*", cors);
 
 // ─── Routes ──────────────────────────────────────────────────────────
+app.route("/api/config", configRoutes);
 app.route("/api/auth", authRoutes);
 app.route("/api/me", meRoutes);
 app.route("/api/invites", invitesRoutes);
@@ -79,10 +83,37 @@ app.notFound(
     }),
 );
 
+function deploymentFailure(url: URL, status: number, message: string): Response {
+  if (url.pathname.startsWith("/api/")) {
+    const response = errorResponse(status, message);
+    response.headers.set("cache-control", "no-store");
+    return response;
+  }
+  return new Response(message, {
+    status,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "text/plain; charset=utf-8",
+    },
+  });
+}
+
 // ─── Worker entry ────────────────────────────────────────────────────
 export default {
   async fetch(req: Request, env: AppEnv["Bindings"], ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+
+    // Deployment mode is authoritative before any routing, including
+    // static assets. Missing/invalid configuration fails closed instead
+    // of silently falling back to self-hosted password auth.
+    const deployment = resolveDeploymentConfig(env);
+    if (!deployment.ok) {
+      return deploymentFailure(url, 503, "deployment configuration invalid");
+    }
+    if (!isHostAllowed(deployment.config, url, req.headers.get("host"))) {
+      return deploymentFailure(url, 403, "host not allowed");
+    }
+
     if (
       url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/sites/") ||

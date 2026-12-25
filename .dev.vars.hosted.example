@@ -1,0 +1,12 @@
+# Disposable local settings for `pnpm dev:hosted` and hosted Worker tests.
+#
+# These are local-only placeholder values, not production credentials. The
+# official hosted production values live in wrangler.hosted.toml and Worker
+# secrets; `pnpm dev:hosted` uses this file with `--env-file` so its isolated
+# D1/R2 under .wrangler/hosted never shares data with normal `pnpm dev` and
+# never touches production.
+
+DEPLOYMENT_MODE=hosted
+HOSTED_DOMAIN=localhost
+REGISTRATION_ENABLED=false
+SESSION_SECRET=local-hosted-development-session-secret-not-for-production

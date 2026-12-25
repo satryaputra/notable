@@ -1,7 +1,11 @@
-# Local-dev secrets for `wrangler dev`.
+# Local-dev secrets for self-hosted `wrangler dev`.
 #
 # Copy this file to `.dev.vars` (gitignored) and adjust as you like.
 # Wrangler picks it up automatically and exposes each key on `env`.
+#
+# This is the default self-hosted mode: it needs no Clerk credentials.
+# Hosted local development (`pnpm dev:hosted`) uses `.dev.vars.hosted.example`
+# with isolated data under `.wrangler/hosted`, not this file.
 #
 # In production, set the same keys via:
 #   wrangler secret put SUPER_ADMIN_EMAIL

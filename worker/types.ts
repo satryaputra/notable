@@ -8,8 +8,9 @@
 
 import type { InferSelectModel } from "drizzle-orm";
 import type * as t from "./db/schema";
+import type { DeploymentEnv } from "./deployment";
 
-export interface Env {
+export interface Env extends DeploymentEnv {
   ASSETS: Fetcher;
   R2: R2Bucket;
   DB: D1Database;
