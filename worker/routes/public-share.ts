@@ -7,6 +7,9 @@
 //   * fires `last_accessed_at` via `ctx.waitUntil`
 //
 // The middleware exposes the resolved `ShareRow` on `c.var.share`.
+// Visitor links are read-only in both editions: every write method is
+// rejected after token resolution, and every read re-checks target ownership
+// and subtree membership.
 
 import { Hono } from "hono";
 import * as filesRepo from "../db/repos/files";
@@ -22,26 +25,28 @@ import {
   streamFileResponse,
   streamRawFile,
 } from "../lib/responses";
-import { parseJsonOrEmpty } from "../middleware/body";
 import { requireShareToken } from "../middleware/share-token";
 import type { AppEnv } from "../middleware/types";
-import { createFile, putFileBlob } from "../services/file-blob";
-import {
-  streamNoteAttachmentResponse,
-  uploadNoteAttachmentResponse,
-} from "../services/note-attachments";
-import { trashItems } from "../services/trash";
+import { streamNoteAttachmentResponse } from "../services/note-attachments";
 import type { FilePreview, FolderRow, ShareRow } from "../types";
-import { normalizeFileKind, rowToFolderMeta, rowToMeta } from "../types";
+import { rowToFolderMeta, rowToMeta } from "../types";
 
 const r = new Hono<AppEnv>();
+
+// Every token read (JSON, blobs, attachments, thumbnails) must not be served
+// from a stale browser or edge cache after revocation, expiry or a move out of
+// the shared subtree.
+r.use("*", async (c, next) => {
+  await next();
+  c.header("cache-control", "no-store");
+});
 
 // ─── Per-route token resolution ────────────────────────────────────
 //
 // Hono mounts middleware that runs before the matched handler. We
 // register `requireShareToken` per-route (rather than `r.use("*", …)`)
 // because each endpoint needs slightly different opts (target-type
-// narrowing, write requirement, custom 404 messages).
+// narrowing, custom 404 messages).
 
 // ─── /api/share/:token ─────────────────────────────────────────────
 // File-share: stream the blob with `x-share-*` headers.
@@ -50,7 +55,7 @@ r.get("/:token", requireShareToken(), async (c) => {
   const tk = c.get("share");
   const sharedBy = await usersRepo.displayName(c.env, tk.owner);
   if (tk.target_type === "file") {
-    const file = await filesRepo.findByIdAnyOwner(c.env, tk.target_id);
+    const file = await filesRepo.findById(c.env, tk.owner, tk.target_id);
     if (!file) return errorResponse(404, "file not found");
     const resp = await streamFileResponse(c.env, file);
     return mergeShareHeaders(resp, tk, sharedBy);
@@ -59,23 +64,15 @@ r.get("/:token", requireShareToken(), async (c) => {
   return mergeShareHeaders(resp, tk, sharedBy);
 });
 
-// File-share write.
-r.put("/:token", requireShareToken({ target: "file", needsWrite: true }), async (c) => {
-  const tk = c.get("share");
-  const file = await filesRepo.findByIdAnyOwner(c.env, tk.target_id);
-  if (!file) return errorResponse(404, "file not found");
-  return await putFileBlob(c.env, file, c.req.raw);
-});
-
 // File-share thumbnail (file-share only).
 r.get(
   "/:token/thumb",
   requireShareToken({ target: "file", targetMismatchMessage: "no thumbnail" }),
   async (c) => {
     const tk = c.get("share");
-    const file = await filesRepo.findByIdAnyOwner(c.env, tk.target_id);
+    const file = await filesRepo.findById(c.env, tk.owner, tk.target_id);
     if (!file?.has_thumb) return errorResponse(404, "no thumbnail");
-    return await serveR2WithCache(c.env, c.executionCtx ?? null, c.req.raw, r2ThumbKey(file.id));
+    return await serveR2WithCache(c.env, null, c.req.raw, r2ThumbKey(file.id), { cache: false });
   },
 );
 
@@ -89,7 +86,7 @@ r.post(
   requireShareToken({ target: "file", targetMismatchMessage: "not a file share" }),
   async (c) => {
     const tk = c.get("share");
-    const file = await filesRepo.findByIdAnyOwner(c.env, tk.target_id);
+    const file = await filesRepo.findById(c.env, tk.owner, tk.target_id);
     if (!file) return errorResponse(404, "file not found");
     if (file.kind !== "static-site") return errorResponse(400, "file is not a static-site");
     const signed = await signRender(c.env.SESSION_SECRET, shareRenderPayload(tk.token, file.id));
@@ -115,7 +112,7 @@ r.post(
     if (!(await foldersRepo.fileInSubtree(c.env, tk.owner, fileId, tk.target_id))) {
       return errorResponse(404, "file not in shared folder");
     }
-    const file = await filesRepo.findByIdAnyOwner(c.env, fileId);
+    const file = await filesRepo.findById(c.env, tk.owner, fileId);
     if (!file) return errorResponse(404, "file not found");
     if (file.kind !== "static-site") return errorResponse(400, "file is not a static-site");
     const signed = await signRender(c.env.SESSION_SECRET, shareRenderPayload(tk.token, file.id));
@@ -134,7 +131,7 @@ r.get(
   requireShareToken({ target: "file", targetMismatchMessage: "not a file share" }),
   async (c) => {
     const tk = c.get("share");
-    const file = await filesRepo.findByIdAnyOwner(c.env, tk.target_id);
+    const file = await filesRepo.findById(c.env, tk.owner, tk.target_id);
     if (!file) return errorResponse(404, "file not found");
     if (file.kind !== "file") return errorResponse(400, "not an uploaded file");
     return await streamRawFile(c.env, file, { request: c.req.raw });
@@ -148,41 +145,9 @@ r.get(
   async (c) => {
     const tk = c.get("share");
     if (!tk.allow_download) return errorResponse(403, "downloads disabled for this share");
-    const file = await filesRepo.findByIdAnyOwner(c.env, tk.target_id);
+    const file = await filesRepo.findById(c.env, tk.owner, tk.target_id);
     if (!file) return errorResponse(404, "file not found");
     return await streamFileResponse(c.env, file, { download: true });
-  },
-);
-
-// ─── /api/share/:token/files (folder-share, write) ────────────────
-interface CreateFolderShareFileBody {
-  name?: string;
-  folderId?: string;
-  kind?: unknown;
-}
-
-r.post(
-  "/:token/files",
-  requireShareToken({
-    target: "folder",
-    targetMismatchMessage: "not a folder share",
-    needsWrite: true,
-  }),
-  async (c) => {
-    const tk = c.get("share");
-    const body = await parseJsonOrEmpty<CreateFolderShareFileBody>(c);
-    const targetFolder = body.folderId || tk.target_id;
-    if (!(await foldersRepo.folderInSubtree(c.env, tk.owner, targetFolder, tk.target_id))) {
-      return errorResponse(403, "folder not in shared subtree");
-    }
-    const meta = await createFile(
-      c.env,
-      tk.owner,
-      targetFolder,
-      body.name || "Untitled",
-      normalizeFileKind(body.kind),
-    );
-    return jsonResponse(meta);
   },
 );
 
@@ -241,13 +206,6 @@ r.get("/:token/files/:fileId/attachments/:attachmentId", requireShareToken(), as
   return streamNoteAttachmentResponse(c.env, fileId, attachmentId, { request: c.req.raw });
 });
 
-r.post("/:token/files/:fileId/attachments", requireShareToken({ needsWrite: true }), async (c) => {
-  const fileId = c.req.param("fileId");
-  if (!(await coversNote(c.env, c.get("share"), fileId)))
-    return errorResponse(404, "note not found");
-  return uploadNoteAttachmentResponse(c.env, fileId, c.req.raw);
-});
-
 r.get("/:token/files/:fileId", requireShareToken(), async (c) => {
   const tk = c.get("share");
   const fileId = c.req.param("fileId");
@@ -255,11 +213,11 @@ r.get("/:token/files/:fileId", requireShareToken(), async (c) => {
   if (!(await ensureFolderShareCoversFile(c.env, tk, fileId))) {
     return errorResponse(404, "file not in shared folder");
   }
-  const file = await filesRepo.findByIdAnyOwner(c.env, fileId);
+  const file = await filesRepo.findById(c.env, tk.owner, fileId);
   if (!file) return errorResponse(404, "file not found");
   const resp = await streamFileResponse(c.env, file);
   const merged = new Headers(resp.headers);
-  merged.set("x-share-permission", tk.permission);
+  merged.set("x-share-permission", "read");
   merged.set("x-share-allow-download", tk.allow_download ? "1" : "0");
   setSharedByHeader(merged, await usersRepo.displayName(c.env, tk.owner));
   setExpiresHeader(merged, tk);
@@ -273,9 +231,9 @@ r.get("/:token/files/:fileId/thumb", requireShareToken(), async (c) => {
   if (!(await ensureFolderShareCoversFile(c.env, tk, fileId))) {
     return errorResponse(404, "file not in shared folder");
   }
-  const file = await filesRepo.findByIdAnyOwner(c.env, fileId);
+  const file = await filesRepo.findById(c.env, tk.owner, fileId);
   if (!file?.has_thumb) return errorResponse(404, "no thumbnail");
-  return await serveR2WithCache(c.env, c.executionCtx ?? null, c.req.raw, r2ThumbKey(file.id));
+  return await serveR2WithCache(c.env, null, c.req.raw, r2ThumbKey(file.id), { cache: false });
 });
 
 r.get("/:token/files/:fileId/raw", requireShareToken(), async (c) => {
@@ -285,7 +243,7 @@ r.get("/:token/files/:fileId/raw", requireShareToken(), async (c) => {
   if (!(await ensureFolderShareCoversFile(c.env, tk, fileId))) {
     return errorResponse(404, "file not in shared folder");
   }
-  const file = await filesRepo.findByIdAnyOwner(c.env, fileId);
+  const file = await filesRepo.findById(c.env, tk.owner, fileId);
   if (!file) return errorResponse(404, "file not found");
   if (file.kind !== "file") return errorResponse(400, "not an uploaded file");
   return await streamRawFile(c.env, file, { request: c.req.raw });
@@ -299,35 +257,29 @@ r.get("/:token/files/:fileId/download", requireShareToken(), async (c) => {
   if (!(await ensureFolderShareCoversFile(c.env, tk, fileId))) {
     return errorResponse(404, "file not in shared folder");
   }
-  const file = await filesRepo.findByIdAnyOwner(c.env, fileId);
+  const file = await filesRepo.findById(c.env, tk.owner, fileId);
   if (!file) return errorResponse(404, "file not found");
   return await streamFileResponse(c.env, file, { download: true });
 });
 
-r.put("/:token/files/:fileId", requireShareToken({ needsWrite: true }), async (c) => {
-  const tk = c.get("share");
-  const fileId = c.req.param("fileId");
-  if (!fileId) return errorResponse(404, "file not in shared folder");
-  if (!(await ensureFolderShareCoversFile(c.env, tk, fileId))) {
-    return errorResponse(404, "file not in shared folder");
-  }
-  const file = await filesRepo.findByIdAnyOwner(c.env, fileId);
-  if (!file) return errorResponse(404, "file not found");
-  return await putFileBlob(c.env, file, c.req.raw);
-});
+// ─── Token-based writes: rejected ─────────────────────────────────
+// Read is the only visitor permission. Resolve the token first so
+// missing/expired/revoked links stay an opaque 404, then reject every write
+// for active links regardless of a legacy stored permission.
+const rejectShareWrite = () => errorResponse(403, "shared links are read-only");
+const readOnlyToken = requireShareToken();
 
-r.delete("/:token/files/:fileId", requireShareToken({ needsWrite: true }), async (c) => {
-  const tk = c.get("share");
-  const fileId = c.req.param("fileId");
-  if (!fileId) return errorResponse(404, "file not in shared folder");
-  if (!(await ensureFolderShareCoversFile(c.env, tk, fileId))) {
-    return errorResponse(404, "file not in shared folder");
-  }
-  // Soft delete, same as the owner endpoint: a write-share visitor's
-  // delete lands in the owner's Trash, where the owner can restore it.
-  await trashItems(c.env, tk.owner, [{ type: "file", id: fileId }]);
-  return jsonResponse({ ok: true });
-});
+r.put("/:token", readOnlyToken, rejectShareWrite);
+r.patch("/:token", readOnlyToken, rejectShareWrite);
+r.delete("/:token", readOnlyToken, rejectShareWrite);
+r.post("/:token/files", readOnlyToken, rejectShareWrite);
+r.post("/:token/folders", readOnlyToken, rejectShareWrite);
+r.post("/:token/files/:fileId/attachments", readOnlyToken, rejectShareWrite);
+r.put("/:token/files/:fileId", readOnlyToken, rejectShareWrite);
+r.delete("/:token/files/:fileId", readOnlyToken, rejectShareWrite);
+for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const) {
+  r.on(method, "/:token/*", readOnlyToken, rejectShareWrite);
+}
 
 // ─── helpers ─────────────────────────────────────────────────────────
 
@@ -349,7 +301,7 @@ function setExpiresHeader(headers: Headers, tk: ShareRow): void {
 function mergeShareHeaders(resp: Response, tk: ShareRow, sharedBy: SharedBy): Response {
   const merged = new Headers(resp.headers);
   merged.set("x-share-target-type", tk.target_type);
-  merged.set("x-share-permission", tk.permission);
+  merged.set("x-share-permission", "read");
   merged.set("x-share-allow-download", tk.allow_download ? "1" : "0");
   setSharedByHeader(merged, sharedBy);
   setExpiresHeader(merged, tk);
@@ -413,7 +365,7 @@ async function renderFolderShareListing(
   return jsonResponse({
     share: {
       token: tk.token,
-      permission: tk.permission,
+      permission: "read",
       allowDownload: tk.allow_download,
       label: tk.label,
       sharedBy,

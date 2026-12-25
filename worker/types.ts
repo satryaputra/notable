@@ -376,10 +376,17 @@ export interface StaticSiteFileBlob {
 export type FileBlob = ExcalidrawFileBlob | DrawioFileBlob | NotesFileBlob | StaticSiteFileBlob;
 
 // ─── Shares (polymorphic) ────────────────────────────────────────────
+// "write" remains in the type only for legacy rows. Every visitor link is
+// effectively read-only: the Worker normalizes reads and rejects all writes.
 export type SharePermission = "read" | "write";
 export type ShareTargetType = "file" | "folder";
 
 export type ShareRow = InferSelectModel<typeof t.shares>;
+
+/** Visitor links are always read-only, including legacy stored write grants. */
+export function asReadOnlyShare(r: ShareRow): ShareRow {
+  return r.permission === "read" ? r : { ...r, permission: "read" };
+}
 
 export interface SharePublic {
   token: string;
@@ -400,7 +407,8 @@ export function rowToSharePublic(r: ShareRow, targetName?: string): SharePublic 
     targetType: r.target_type,
     targetId: r.target_id,
     targetName,
-    permission: r.permission,
+    // Legacy rows may still say "write" in storage; the public contract is read-only.
+    permission: "read",
     allowDownload: r.allow_download,
     label: r.label,
     createdAt: r.created_at,

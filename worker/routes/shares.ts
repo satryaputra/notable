@@ -50,34 +50,15 @@ sharesRoot.patch("/:token", async (c) => {
   // shares CAN be edited — the common case is the user wanting to
   // extend the expiry on a link they're still using.
   if (row.revoked_at) return errorResponse(410, "share is revoked");
-
-  // Static-site file shares are view-only by design — no share-side
-  // asset mutators exist. Reject permission=write up front so we
-  // never persist a row whose permission silently doesn't match the
-  // runtime behavior. Folder shares are unaffected: a folder-share
-  // write permission applies to the non-static-site files inside.
-  if (body.permission === "write" && row.target_type === "file") {
-    const file = await filesRepo.findByIdAnyOwner(c.env, row.target_id);
-    if (file && (file.kind === "static-site" || file.kind === "file")) {
-      return errorResponse(400, "static-site and uploaded-file shares cannot grant write access");
-    }
-  }
+  // Visitor links are read-only in both editions. Reject legacy write requests
+  // before mutating anything so a client cannot recreate an edit grant.
+  if (body.permission === "write") return errorResponse(400, "shares are read-only");
 
   // Resolve the next state. Each field is independent: undefined
   // leaves it alone, a value replaces it, `null` is the explicit clear
   // for nullable fields.
-  const nextPermission: SharePermission =
-    body.permission === "read" || body.permission === "write" ? body.permission : row.permission;
-
-  // Write shares always allow download (mirrors create). For read
-  // shares, honour an explicit boolean; otherwise keep the current
-  // value.
-  let nextAllowDownload = row.allow_download;
-  if (nextPermission === "write") {
-    nextAllowDownload = true;
-  } else if (typeof body.allowDownload === "boolean") {
-    nextAllowDownload = body.allowDownload;
-  }
+  const nextAllowDownload =
+    typeof body.allowDownload === "boolean" ? body.allowDownload : row.allow_download;
 
   let nextExpiresAt: number | null = row.expires_at;
   if (body.expiresAt === null) {
@@ -95,7 +76,7 @@ sharesRoot.patch("/:token", async (c) => {
   }
 
   await sharesRepo.update(c.env, owner, token, {
-    permission: nextPermission,
+    permission: "read",
     allow_download: nextAllowDownload,
     expires_at: nextExpiresAt,
     label: nextLabel,
@@ -103,7 +84,7 @@ sharesRoot.patch("/:token", async (c) => {
 
   const updated: ShareRow = {
     ...row,
-    permission: nextPermission,
+    permission: "read",
     allow_download: nextAllowDownload,
     expires_at: nextExpiresAt,
     label: nextLabel,
@@ -160,10 +141,7 @@ fileSharesNested.post("/", async (c) => {
   const row = await filesRepo.findById(c.env, owner, fileId);
   if (!row) return errorResponse(404, "file not found");
   const body = await parseJsonOrEmpty<CreateShareBody>(c);
-  // Static-site shares are view-only — see PATCH handler above.
-  if ((row.kind === "static-site" || row.kind === "file") && body.permission === "write") {
-    return errorResponse(400, "static-site and uploaded-file shares cannot grant write access");
-  }
+  if (body.permission === "write") return errorResponse(400, "shares are read-only");
   const created = await createShareRow(c.env, owner, "file", fileId, body);
   return jsonResponse(rowToSharePublic(created));
 });
@@ -204,6 +182,7 @@ folderSharesNested.post("/", async (c) => {
     return errorResponse(404, "folder not found");
   }
   const body = await parseJsonOrEmpty<CreateShareBody>(c);
+  if (body.permission === "write") return errorResponse(400, "shares are read-only");
   const created = await createShareRow(c.env, owner, "folder", folderId, body);
   return jsonResponse(rowToSharePublic(created));
 });

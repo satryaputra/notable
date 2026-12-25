@@ -309,6 +309,7 @@ export interface SharedBy {
   lastName: string;
 }
 
+/** Legacy storage may still contain "write"; visitor links are always read-only. */
 export type SharePermission = "read" | "write";
 export type ShareTargetType = "file" | "folder";
 
@@ -456,7 +457,6 @@ export const folders = {
   createShare: (
     id: string,
     body: {
-      permission: SharePermission;
       allowDownload?: boolean;
       expiresAt?: number | null;
       label?: string | null;
@@ -535,12 +535,11 @@ function attachmentPath(noteId: string, shareToken?: string) {
 export const noteAttachments = {
   list: (noteId: string) =>
     request<{ attachments: NoteAttachment[] }>(attachmentPath(noteId)).then((r) => r.attachments),
-  async upload(noteId: string, file: File, name: string, shareToken?: string) {
+  async upload(noteId: string, file: File, name: string) {
     const { id } = await request<NoteAttachment>(
-      `${attachmentPath(noteId, shareToken)}?name=${encodeURIComponent(name)}`,
+      `${attachmentPath(noteId)}?name=${encodeURIComponent(name)}`,
       { method: "POST", headers: { "content-type": file.type }, body: file },
     );
-    // A share token belongs only in the request, never in the Markdown.
     return `${attachmentPath(noteId)}/${id}`;
   },
   url: (noteId: string, id: string) => `${attachmentPath(noteId)}/${id}`,
@@ -654,7 +653,6 @@ export const files = {
   createShare: (
     id: string,
     body: {
-      permission: SharePermission;
       allowDownload?: boolean;
       expiresAt?: number | null;
       label?: string | null;
@@ -780,7 +778,6 @@ export const shares = {
   update: (
     token: string,
     body: {
-      permission?: SharePermission;
       allowDownload?: boolean;
       expiresAt?: number | null;
       label?: string | null;
@@ -793,31 +790,12 @@ export const shares = {
     postJson<{ old: { token: string }; new: Share }>(`/api/shares/${token}/rotate`, {}),
 
   // ── Public token operations (file shares) ─────────────────────────
+  // Visitor links are read-only: there is no token write method here.
   async load(token: string): Promise<LoadedFile> {
     const resp = await fetch(`/api/share/${token}`, { credentials: "include" });
     if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
-    const perm = (resp.headers.get("x-share-permission") as "read" | "write") || "read";
     const allowDownload = resp.headers.get("x-share-allow-download") === "1";
-    return readFileResponse(resp, perm, allowDownload);
-  },
-
-  async save(token: string, version: number, blob: FileBlob): Promise<FileMeta> {
-    const resp = await fetch(`/api/share/${token}`, {
-      method: "PUT",
-      credentials: "include",
-      headers: { "content-type": "application/json", "if-match": `"${version}"` },
-      body: JSON.stringify(blob),
-    });
-    if (!resp.ok) {
-      let payload: { error?: string } | null = null;
-      try {
-        payload = await resp.json();
-      } catch {
-        /* */
-      }
-      throw new ApiError(resp.status, payload?.error || `HTTP ${resp.status}`, payload);
-    }
-    return (await resp.json()) as FileMeta;
+    return readFileResponse(resp, "read", allowDownload);
   },
 
   downloadUrl: (token: string) => `/api/share/${token}/download`,
@@ -839,9 +817,8 @@ export const shares = {
       const payload = (await resp.json()) as FolderSharePayload;
       return { type: "folder", payload };
     }
-    const perm = (resp.headers.get("x-share-permission") as "read" | "write") || "read";
     const allowDownload = resp.headers.get("x-share-allow-download") === "1";
-    const file = await readFileResponse(resp, perm, allowDownload);
+    const file = await readFileResponse(resp, "read", allowDownload);
     return { type: "file", file };
   },
 
@@ -853,33 +830,8 @@ export const shares = {
       credentials: "include",
     });
     if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
-    const perm = (resp.headers.get("x-share-permission") as "read" | "write") || "read";
     const allowDownload = resp.headers.get("x-share-allow-download") === "1";
-    return readFileResponse(resp, perm, allowDownload);
-  },
-
-  async saveFolderFile(
-    token: string,
-    fileId: string,
-    version: number,
-    blob: FileBlob,
-  ): Promise<FileMeta> {
-    const resp = await fetch(`/api/share/${token}/files/${fileId}`, {
-      method: "PUT",
-      credentials: "include",
-      headers: { "content-type": "application/json", "if-match": `"${version}"` },
-      body: JSON.stringify(blob),
-    });
-    if (!resp.ok) {
-      let payload: { error?: string } | null = null;
-      try {
-        payload = await resp.json();
-      } catch {
-        /* */
-      }
-      throw new ApiError(resp.status, payload?.error || `HTTP ${resp.status}`, payload);
-    }
-    return (await resp.json()) as FileMeta;
+    return readFileResponse(resp, "read", allowDownload);
   },
 
   folderFileThumbUrl: (token: string, fileId: string) =>

@@ -6,7 +6,7 @@
 //   revokeShares(qc, shares): Promise<boolean>        – confirm, then revoke all
 //   updateShareWithUndo(qc, share, patch, message?): Promise<void>
 //   extendShares(qc, shares, byMs | "never"): Promise<void>   – undoable
-//   type SharePatch = { label?; permission?; allowDownload?; expiresAt? }
+//   type SharePatch = { label?; allowDownload?; expiresAt? }
 
 import type { QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -47,7 +47,6 @@ export async function revokeShares(qc: QueryClient, list: Share[]): Promise<bool
 function pick(s: Share, patch: SharePatch): SharePatch {
   const prev: SharePatch = {};
   if ("label" in patch) prev.label = s.label;
-  if ("permission" in patch) prev.permission = s.permission;
   if ("allowDownload" in patch) prev.allowDownload = s.allowDownload;
   if ("expiresAt" in patch) prev.expiresAt = s.expiresAt;
   return prev;

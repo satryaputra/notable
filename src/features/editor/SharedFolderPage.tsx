@@ -2,7 +2,7 @@
 //
 // Light visitor view of a shared folder tree: wordmark bar (Sign in /
 // Open Notable), then a header with the folder name, a
-// "Shared · View only / Can edit" chip and — when the link allows it —
+// "Shared · View only" chip and — when the link allows it —
 // "Download all" (client-side zip). Items render through the shared
 // `<ItemCollection readOnly>` (cards / list) so the page looks like the
 // owner's folder pages, without any owner command: no context menu,
@@ -10,15 +10,10 @@
 // registry. Double-click / tap / Enter opens: files at
 // /share/:token/files/:fileId (SharedEditorPage in folder-share mode),
 // sub-folders in place via `?folder=<id>` so browser back/forward walk
-// the subtree. Read-only for every permission: edit links grant editing
-// of the files themselves (inside the editor), not create/delete here.
+// the subtree. Every visitor link is read-only, including legacy write
+// links.
 
-import {
-  Download01Icon,
-  EyeIcon,
-  Folder01Icon,
-  PencilEdit02Icon,
-} from "@hugeicons/core-free-icons";
+import { Download01Icon, EyeIcon, Folder01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -82,7 +77,6 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   const me = useMe();
   const [search, setSearch] = useSearchParams();
   const { share, root } = payload;
-  const writable = share.permission === "write";
   const allowDownload = share.allowDownload;
 
   const allFolders = useMemo(() => {
@@ -234,12 +228,8 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
                 className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground"
               >
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-accent-foreground">
-                  <HugeiconsIcon
-                    icon={writable ? PencilEdit02Icon : EyeIcon}
-                    strokeWidth={1.8}
-                    className="size-3.5"
-                  />
-                  Shared · {writable ? "Can edit" : "View only"}
+                  <HugeiconsIcon icon={EyeIcon} strokeWidth={1.8} className="size-3.5" />
+                  Shared · View only
                 </span>
                 {sharerName ? <span>by {sharerName}</span> : null}
                 {share.label ? <span>· “{share.label}”</span> : null}
@@ -247,7 +237,6 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
                   · {count} {count === 1 ? "item" : "items"}
                 </span>
                 {expires ? <span>· link {expires}</span> : null}
-                {writable ? <span>· open a file to edit it</span> : null}
               </div>
             </div>
             {allowDownload ? (

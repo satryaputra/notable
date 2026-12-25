@@ -33,7 +33,7 @@ import { useCreateShare, useRevokeShare, useRotateShare, useShareList } from "@/
 import { confirmDialog } from "@/features/dialogs/dialogStore";
 import { TargetIcon } from "@/features/library/TargetIcon";
 import { expiresIn } from "@/features/library/time";
-import type { FileKind, Share, SharePermission, ShareTargetType } from "@/lib/api/client";
+import type { FileKind, Share, ShareTargetType } from "@/lib/api/client";
 import { copyToClipboard } from "@/lib/clipboard";
 import { isMacPlatform } from "@/lib/commands/keymap";
 import { errorMessage } from "@/lib/errors";
@@ -43,7 +43,6 @@ import { cn } from "@/lib/utils";
 import { AllowDownloadField } from "./fields/AllowDownloadField";
 import { ExpiryChips, type ExpiryChoice } from "./fields/ExpiryChips";
 import { LabelField } from "./fields/LabelField";
-import { PermissionSegment } from "./fields/PermissionSegment";
 import { ShareEditDialog } from "./ShareEditDialog";
 import { presetToExpiresAt, shareStatus } from "./shareStatus";
 
@@ -53,7 +52,6 @@ interface ShareDialogProps {
   targetType: ShareTargetType;
   targetId: string;
   targetName: string;
-  /** Static-site files lock the permission to view-only. */
   targetKind?: FileKind;
 }
 
@@ -72,7 +70,6 @@ export function ShareDialog({
   targetKind,
 }: ShareDialogProps) {
   const navigate = useNavigate();
-  const lockedToRead = targetType === "file" && targetKind === "static-site";
   const list = useShareList(targetType, targetId, open);
   const create = useCreateShare(targetType, targetId);
   const now = Date.now();
@@ -80,7 +77,6 @@ export function ShareDialog({
 
   const [editing, setEditing] = useState<Share | null>(null);
   const [label, setLabel] = useState("");
-  const [permission, setPermission] = useState<SharePermission>("read");
   const [expiry, setExpiry] = useState<ExpiryChoice>("7d");
   const [customAt, setCustomAt] = useState<number | null>(null);
   const [allowDownload, setAllowDownload] = useState(true);
@@ -89,7 +85,6 @@ export function ShareDialog({
   useEffect(() => {
     if (!open) return;
     setLabel("");
-    setPermission("read");
     setExpiry("7d");
     setCustomAt(null);
     setAllowDownload(true);
@@ -101,11 +96,9 @@ export function ShareDialog({
       toast.error("Pick a custom expiry in the future.");
       return;
     }
-    const perm = lockedToRead ? "read" : permission;
     try {
       const s = await create.mutateAsync({
-        permission: perm,
-        allowDownload: perm === "write" ? true : allowDownload,
+        allowDownload,
         expiresAt: expiry === "custom" ? customAt : presetToExpiresAt(expiry, Date.now()),
         label: label.trim() || null,
       });
@@ -167,14 +160,6 @@ export function ShareDialog({
             Label
           </label>
           <LabelField id={labelId} value={label} onChange={setLabel} autoFocus />
-          <span className="text-xs text-muted-foreground">Access</span>
-          <div>
-            <PermissionSegment
-              value={lockedToRead ? "read" : permission}
-              onChange={setPermission}
-              lockedToRead={lockedToRead}
-            />
-          </div>
           <span className="self-start pt-1 text-xs text-muted-foreground">Expires</span>
           <ExpiryChips
             value={expiry}
@@ -188,11 +173,7 @@ export function ShareDialog({
           />
           <span className="text-xs text-muted-foreground">Downloads</span>
           <div>
-            <AllowDownloadField
-              permission={lockedToRead ? "read" : permission}
-              value={allowDownload}
-              onChange={setAllowDownload}
-            />
+            <AllowDownloadField value={allowDownload} onChange={setAllowDownload} />
           </div>
         </div>
 
@@ -223,7 +204,6 @@ export function ShareDialog({
         <ShareEditDialog
           share={editing}
           targetName={targetName}
-          targetKind={targetKind}
           open
           onOpenChange={(o) => {
             if (!o) setEditing(null);
@@ -270,15 +250,8 @@ function ActiveLinkRow({
       <span className="min-w-0 flex-1 truncate">
         {share.label || <span className="text-muted-foreground">Untitled link</span>}
       </span>
-      <span
-        className={cn(
-          "inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium",
-          share.permission === "write"
-            ? "bg-accent-soft text-accent-text"
-            : "bg-surface-2 text-muted-foreground",
-        )}
-      >
-        {share.permission === "write" ? "Edit" : "View"}
+      <span className="inline-flex h-5 items-center rounded-full bg-surface-2 px-2 text-[11px] font-medium text-muted-foreground">
+        View only
       </span>
       <span
         className={cn("w-32 text-right text-xs text-muted-foreground", expiring && "text-warning")}

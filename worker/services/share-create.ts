@@ -11,6 +11,7 @@ import { now } from "../lib/util";
 import type { Env, SharePermission, ShareRow, ShareTargetType } from "../types";
 
 export interface CreateShareBody {
+  /** Legacy clients may send this; visitor links are always read-only. */
   permission?: SharePermission;
   allowDownload?: boolean;
   expiresAt?: number | null;
@@ -24,9 +25,10 @@ export async function createShareRow(
   targetId: string,
   body: CreateShareBody,
 ): Promise<ShareRow> {
-  const permission: SharePermission = body.permission === "write" ? "write" : "read";
-  // Write shares always allow download; read shares default to allowing it.
-  const allowDownload = permission === "write" ? true : body.allowDownload !== false;
+  // Read is the only visitor permission. Callers that ask for write are
+  // rejected by the owner routes before reaching this helper.
+  const permission: SharePermission = "read";
+  const allowDownload = body.allowDownload !== false;
   const expiresAt =
     body.expiresAt !== undefined && body.expiresAt !== null && Number.isFinite(body.expiresAt)
       ? Number(body.expiresAt)

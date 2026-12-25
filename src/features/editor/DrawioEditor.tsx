@@ -75,6 +75,13 @@ interface DrawioMessage {
   error?: string;
 }
 
+interface DrawioWindow extends Window {
+  editorUi?: {
+    editor?: { graph?: { setEnabled?: (enabled: boolean) => void } };
+    updateUi?: () => void;
+  };
+}
+
 // 8s thumbnail debounce — used ONLY for the on-init backfill path
 // (a file the server has no thumb for yet). Drawio needs a few
 // seconds to render the loaded XML before an `xmlsvg` export reply
@@ -499,6 +506,17 @@ export default function DrawioEditor({
           noSaveBtn: 1,
           noExitBtn: 1,
         });
+        if (readOnly) {
+          // Share visitors get a read-only canvas: pan/zoom stay available,
+          // but drawio's editing gestures and mutation actions are disabled.
+          const win = iframeRef.current?.contentWindow as DrawioWindow | null;
+          try {
+            win?.editorUi?.editor?.graph?.setEnabled?.(false);
+            win?.editorUi?.updateUi?.();
+          } catch {
+            // Cross-origin or older drawio build: the canvas stays non-persistent.
+          }
+        }
         // Backfill: if the server has no thumb for this file yet,
         // schedule one so opening an existing file (no edits required)
         // generates a preview. The 8s debounce gives drawio time to

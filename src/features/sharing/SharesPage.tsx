@@ -63,17 +63,10 @@ function IconAction({
   );
 }
 
-function AccessPill({ permission }: { permission: Share["permission"] }) {
+function AccessPill() {
   return (
-    <span
-      className={cn(
-        "inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium",
-        permission === "write"
-          ? "bg-accent-soft text-accent-text"
-          : "bg-surface-2 text-muted-foreground",
-      )}
-    >
-      {permission === "write" ? "Edit" : "View"}
+    <span className="inline-flex h-5 items-center rounded-full bg-surface-2 px-2 text-[11px] font-medium text-muted-foreground">
+      View only
     </span>
   );
 }
@@ -178,7 +171,7 @@ export function SharedTab() {
                       <span className="min-w-0 flex-1 basis-40 truncate">
                         {s.label || <span className="text-muted-foreground">Untitled link</span>}
                       </span>
-                      <AccessPill permission={s.permission} />
+                      <AccessPill />
                       <span
                         className={cn(
                           "w-36 text-xs text-muted-foreground max-sm:w-auto",
@@ -216,7 +209,6 @@ export function SharedTab() {
         <ShareEditDialog
           share={editing}
           targetName={editingTarget.name}
-          targetKind={editingTarget.kind}
           open
           onOpenChange={(o) => {
             if (!o) setEditing(null);

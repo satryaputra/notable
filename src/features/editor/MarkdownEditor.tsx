@@ -78,7 +78,7 @@ export default function MarkdownEditor({
   reload,
   renderHeader,
 }: MarkdownEditorProps) {
-  const readOnly = loaded.permission !== "write";
+  const readOnly = !!shareToken || loaded.permission !== "write";
   const noteId = loaded.meta.id;
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   // A session starts when the route changes or the user accepts a reload.
@@ -382,17 +382,18 @@ export default function MarkdownEditor({
 
   const uploadImage = useCallback(
     async (file: File) => {
+      if (readOnly) throw new Error("This note is read-only");
       try {
         const ext = file.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
         const name =
           file.name && file.name !== "image.png" ? file.name : `image-${Date.now()}.${ext}`;
-        return await noteAttachments.upload(noteId, file, name, shareToken);
+        return await noteAttachments.upload(noteId, file, name);
       } catch (reason) {
         toast.error(reason instanceof Error ? reason.message : "Image upload failed");
         throw reason;
       }
     },
-    [noteId, shareToken],
+    [noteId, readOnly],
   );
 
   const headingFamily = useMemo(() => {

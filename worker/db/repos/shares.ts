@@ -3,7 +3,7 @@
 import { and, count, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { now } from "../../lib/util";
 import type { Env, SharePublic, ShareRow, ShareTargetType } from "../../types";
-import { isShareActive, rowToSharePublic } from "../../types";
+import { asReadOnlyShare, isShareActive, rowToSharePublic } from "../../types";
 import { getDb, t } from "../client";
 import { inIds, notTrashed } from "../filters";
 
@@ -23,7 +23,7 @@ export async function findActive(env: Env, token: string): Promise<ShareRow | nu
   if (!row) return null;
   if (!isShareActive(row, Date.now())) return null;
   if (!(await targetIsLive(env, row))) return null;
-  return row;
+  return asReadOnlyShare(row);
 }
 
 async function targetIsLive(env: Env, row: ShareRow): Promise<boolean> {

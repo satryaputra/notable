@@ -10,8 +10,8 @@
 // menu live elsewhere (⌘⇧/ and the app shell).
 //
 // Owner mode (`EditorPage`) vs. visitor mode (`SharedEditorPage`,
-// `visitor` prop: no owner actions; "Shared · View only / Can edit"
-// chip and Download / Export when the link allows it).
+// `visitor` prop: no owner actions or save state; "View only" chip and
+// Download / Export when the link allows it).
 //
 // Save state comes from the editor's own lifecycle through the
 // `EditorHeaderBridge` (see `./editorHeaderBridge.ts`); every
@@ -47,7 +47,6 @@ import {
   HashtagIcon,
   Loading03Icon,
   MoreHorizontalIcon,
-  PencilEdit02Icon,
   RefreshIcon,
   Share08Icon,
   StarIcon,
@@ -92,7 +91,6 @@ export interface EditorHeaderVisitor {
   sharedBy?: string | null;
   /** Link expiry (unix-ms) or `null`. */
   expiresAt?: number | null;
-  permission: "read" | "write";
   allowDownload: boolean;
   onDownload?: () => void;
 }
@@ -232,7 +230,6 @@ export function EditorHeader(props: EditorHeaderProps) {
     if (bridgeRef.current.exporters?.length) setExportOpen(true);
   }, [exportNonce]);
 
-  const readOnly = isVisitor && visitor.permission !== "write";
   const exporters = bridge.exporters ?? [];
 
   // Responsive breadcrumb: measure the header and the kind's toolbar slot,
@@ -322,7 +319,7 @@ export function EditorHeader(props: EditorHeaderProps) {
             </span>
           </nav>
 
-          {readOnly ? null : <SaveControl bridge={bridge} version={file.version} />}
+          {isVisitor ? null : <SaveControl bridge={bridge} version={file.version} />}
 
           {isVisitor ? <VisitorChip visitor={visitor} /> : null}
         </div>
@@ -720,17 +717,12 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
 // ─── Visitor bits ────────────────────────────────────────────────────
 
 function VisitorChip({ visitor }: { visitor: EditorHeaderVisitor }) {
-  const canEdit = visitor.permission === "write";
   return (
     <span
       data-testid="editor-visitor-chip"
       className="hidden shrink-0 items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground sm:inline-flex"
     >
-      <HugeiconsIcon
-        icon={canEdit ? PencilEdit02Icon : EyeIcon}
-        strokeWidth={1.8}
-        className="size-3.5"
-      />
+      <HugeiconsIcon icon={EyeIcon} strokeWidth={1.8} className="size-3.5" />
       <span className="hidden lg:inline">
         {visitor.sharedBy ? (
           <>
@@ -740,7 +732,7 @@ function VisitorChip({ visitor }: { visitor: EditorHeaderVisitor }) {
           "Shared ·"
         )}
       </span>
-      {canEdit ? "Can edit" : "View only"}
+      View only
       {visitor.expiresAt ? (
         <span className="hidden lg:inline">· link {expiresPhrase(visitor.expiresAt)}</span>
       ) : null}

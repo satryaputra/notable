@@ -202,12 +202,12 @@ async function copyLink(ref: ItemRef) {
       ref.type === "folder" ? await folders.listShares(ref.id) : await files.listShares(ref.id);
     const now = Date.now();
     const existing = list
-      .filter((s) => s.permission === "read" && (s.expiresAt === null || s.expiresAt > now))
+      .filter((s) => s.expiresAt === null || s.expiresAt > now)
       .sort((a, b) => b.createdAt - a.createdAt)[0];
     let token = existing?.token;
     let created = false;
     if (!token) {
-      const body = { permission: "read" as const, expiresAt: now + 7 * 24 * 3600 * 1000 };
+      const body = { expiresAt: now + 7 * 24 * 3600 * 1000 };
       const s =
         ref.type === "folder"
           ? await folders.createShare(ref.id, body)
