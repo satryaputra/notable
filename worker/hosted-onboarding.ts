@@ -8,7 +8,11 @@ import * as identitiesRepo from "./db/repos/hosted-identities";
 import * as reservedNamesRepo from "./db/repos/hosted-reserved-names";
 import * as usernamesRepo from "./db/repos/hosted-usernames";
 import { resolveDeploymentConfig } from "./deployment";
-import { suggestedHostedUsername, validateHostedUsername } from "./hosted-username";
+import {
+  normalizeHostedUsername,
+  suggestedHostedUsername,
+  validateHostedUsername,
+} from "./hosted-username";
 import { newId } from "./lib/crypto";
 import { now } from "./lib/util";
 import type { Env } from "./types";
@@ -113,7 +117,7 @@ export async function hostedUsernameAvailability(
   const parsed = validateHostedUsername(raw);
   if (!parsed.ok) {
     return {
-      username: raw.trim().toLowerCase(),
+      username: normalizeHostedUsername(raw),
       available: false,
       reason: parsed.reason,
     };

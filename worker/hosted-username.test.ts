@@ -30,4 +30,43 @@ describe("hosted username rules", () => {
       expect(HOSTED_RESERVED_USERNAMES.has(name)).toBe(true);
     }
   });
+
+  it("rejects non-ASCII before lowercasing so the Kelvin sign cannot fold to k", () => {
+    expect("\u212A".toLowerCase()).toBe("k");
+    expect(validateHostedUsername("\u212A")).toMatchObject({ ok: false, reason: "invalid" });
+    expect(validateHostedUsername("ali\u212Ae")).toMatchObject({ ok: false, reason: "invalid" });
+    expect(normalizeHostedUsername("\u212A")).not.toBe("k");
+  });
+
+  it("reserves every actual first-path application route", () => {
+    for (const name of [
+      "account",
+      "api",
+      "assets",
+      "dashboard",
+      "f",
+      "files",
+      "folders",
+      "inbox",
+      "invite",
+      "login",
+      "onboarding",
+      "projects",
+      "recent",
+      "recents",
+      "s",
+      "settings",
+      "share",
+      "shared",
+      "shares",
+      "sites",
+      "starred",
+      "tags",
+      "trash",
+      "users",
+    ]) {
+      expect(validateHostedUsername(name)).toMatchObject({ ok: false, reason: "reserved" });
+      expect(HOSTED_RESERVED_USERNAMES.has(name)).toBe(true);
+    }
+  });
 });

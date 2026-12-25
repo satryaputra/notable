@@ -49,9 +49,17 @@ r.post("/claim", async (c) => {
     HOSTED_NAME_CHECK_WINDOW_MS,
   );
   if (!allowed) return errorResponse(429, "too many username checks");
-  const body = await parseJson<{ username?: string }>(c);
+  const body = await parseJson<{ username?: unknown }>(c);
   if (body instanceof Response) return body;
-  const result = await claimHostedUsername(c.env, session.userId, body.username ?? "");
+  if (
+    body === null ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    typeof body.username !== "string"
+  ) {
+    return errorResponse(400, "Use 1–39 letters, numbers, or single hyphens.");
+  }
+  const result = await claimHostedUsername(c.env, session.userId, body.username);
   if (result.ok) return jsonResponse({ username: result.username });
   if (result.reason === "taken" || result.reason === "retired" || result.reason === "complete") {
     return errorResponse(409, result.message);

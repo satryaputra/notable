@@ -21,25 +21,27 @@ export async function consumeHostedRateLimit(
   limit: number,
   windowMs: number,
 ): Promise<boolean> {
+  if (limit < 1) return false;
   const ts = now();
-  const existing = await env.DB.prepare(
-    "SELECT window_start, count FROM hosted_rate_limits WHERE key = ?",
+  // One conditional upsert: D1 serializes this statement, so concurrent
+  // consumers cannot all observe a stale count. RETURNING is empty when
+  // the current window is already exhausted.
+  const consumed = await env.DB.prepare(
+    `INSERT INTO hosted_rate_limits (key, window_start, count) VALUES (?, ?, 1)
+     ON CONFLICT(key) DO UPDATE SET
+       window_start = CASE
+         WHEN ? - hosted_rate_limits.window_start >= ? THEN ?
+         ELSE hosted_rate_limits.window_start
+       END,
+       count = CASE
+         WHEN ? - hosted_rate_limits.window_start >= ? THEN 1
+         ELSE hosted_rate_limits.count + 1
+       END
+     WHERE ? - hosted_rate_limits.window_start >= ?
+        OR hosted_rate_limits.count < ?
+     RETURNING count`,
   )
-    .bind(key)
-    .first<{ window_start: number; count: number }>();
-
-  if (!existing || ts - existing.window_start >= windowMs) {
-    await env.DB.prepare(
-      `INSERT INTO hosted_rate_limits (key, window_start, count) VALUES (?, ?, 1)
-       ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = 1`,
-    )
-      .bind(key, ts)
-      .run();
-    return true;
-  }
-  if (existing.count >= limit) return false;
-  await env.DB.prepare("UPDATE hosted_rate_limits SET count = count + 1 WHERE key = ?")
-    .bind(key)
-    .run();
-  return true;
+    .bind(key, ts, ts, windowMs, ts, ts, windowMs, ts, windowMs, limit)
+    .first<{ count: number }>();
+  return consumed !== null;
 }

@@ -43,12 +43,30 @@ export type HostedUsernameValidation =
   | { ok: true; username: string }
   | { ok: false; reason: "invalid" | "reserved"; message: string };
 
+function isAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 127) return false;
+  }
+  return true;
+}
+
 export function normalizeHostedUsername(raw: string): string {
-  return raw.trim().toLowerCase();
+  const trimmed = raw.trim();
+  // ASCII-only lowercasing: Unicode case-folding would turn U+212A into k.
+  if (!isAscii(trimmed)) return trimmed;
+  return trimmed.toLowerCase();
 }
 
 export function validateHostedUsername(raw: string): HostedUsernameValidation {
-  const username = normalizeHostedUsername(raw);
+  const trimmed = raw.trim();
+  if (!isAscii(trimmed)) {
+    return {
+      ok: false,
+      reason: "invalid",
+      message: "Use 1–39 letters, numbers, or single hyphens.",
+    };
+  }
+  const username = trimmed.toLowerCase();
   if (
     username.length < HOSTED_USERNAME_MIN ||
     username.length > HOSTED_USERNAME_MAX ||

@@ -373,6 +373,24 @@ beforeAll(async () => {
     githubLogin: "satryaputra",
     imageUrl: "https://avatars.githubusercontent.test/u/9001",
   });
+  accounts.set("user_claim_type", {
+    clerkUserId: "user_claim_type",
+    githubId: "4006",
+    githubLogin: "claim-type",
+    imageUrl: "https://avatars.githubusercontent.test/u/4006",
+  });
+  accounts.set("user_kelvin", {
+    clerkUserId: "user_kelvin",
+    githubId: "4007",
+    githubLogin: "kelvin-user",
+    imageUrl: "https://avatars.githubusercontent.test/u/4007",
+  });
+  accounts.set("user_burst", {
+    clerkUserId: "user_burst",
+    githubId: "4008",
+    githubLogin: "burst-user",
+    imageUrl: "https://avatars.githubusercontent.test/u/4008",
+  });
   for (let i = 0; i < 6; i += 1) {
     accounts.set(`user_reg_${i}`, {
       clerkUserId: `user_reg_${i}`,
@@ -541,6 +559,57 @@ describe("hosted username onboarding (T03 T04 T05 T06)", () => {
       { host, token, headers: { origin } },
     );
     expect(tooLong.json).toMatchObject({ available: false, reason: "invalid" });
+
+    const kelvin = await request(
+      worker,
+      `/api/usernames/availability?username=${encodeURIComponent("\u212A")}`,
+      { host, token, headers: { origin } },
+    );
+    expect(kelvin.json).toMatchObject({ available: false, reason: "invalid" });
+  });
+
+  it("rejects non-string claim inputs as 400 and keeps the account incomplete", async () => {
+    if (!worker) throw new Error("worker missing");
+    const token = sessionToken("user_claim_type");
+    await request(worker, "/api/me", {
+      host,
+      token,
+      headers: { origin, "cf-connecting-ip": "203.0.113.30" },
+    });
+    for (const username of [12, null, ["taken-name"], { name: "taken-name" }, true]) {
+      const claim = await request(worker, "/api/usernames/claim", {
+        method: "POST",
+        host,
+        token,
+        headers: { origin, "cf-connecting-ip": "203.0.113.30" },
+        body: { username },
+      });
+      expect(claim.status).toBe(400);
+    }
+    const me = await request(worker, "/api/me", { host, token, headers: { origin } });
+    expect(me.json).toMatchObject({ onboardingComplete: false, username: null });
+  });
+
+  it("rejects a Kelvin-sign claim instead of folding it to k", async () => {
+    if (!worker) throw new Error("worker missing");
+    const token = sessionToken("user_kelvin");
+    await request(worker, "/api/me", {
+      host,
+      token,
+      headers: { origin, "cf-connecting-ip": "203.0.113.31" },
+    });
+    const claim = await request(worker, "/api/usernames/claim", {
+      method: "POST",
+      host,
+      token,
+      headers: { origin, "cf-connecting-ip": "203.0.113.31" },
+      body: { username: "\u212A" },
+    });
+    expect(claim.status).toBe(400);
+    const me = await request(worker, "/api/me", { host, token, headers: { origin } });
+    expect(me.json).toMatchObject({ onboardingComplete: false, username: null });
+    const takenK = sqlRows<{ name: string }>("SELECT name FROM hosted_usernames WHERE name = 'k'");
+    expect(takenK).toHaveLength(0);
   });
 
   it("claims a permanent username and then opens the workspace", async () => {
@@ -693,5 +762,54 @@ describe("hosted username onboarding (T03 T04 T05 T06)", () => {
       lastCheck = check.status;
     }
     expect(lastCheck).toBe(429);
+  });
+
+  it("lets only the configured number of concurrent name checks consume an empty bucket", async () => {
+    if (!worker) throw new Error("worker missing");
+    const started = worker;
+    const token = sessionToken("user_burst");
+    await request(started, "/api/me", {
+      host,
+      token,
+      headers: { origin, "cf-connecting-ip": "203.0.113.40" },
+    });
+    const headers = { origin, "cf-connecting-ip": "203.0.113.40" };
+    const results = await Promise.all(
+      Array.from({ length: 40 }, (_, i) =>
+        request(started, `/api/usernames/availability?username=burst${i}`, {
+          host,
+          token,
+          headers,
+        }),
+      ),
+    );
+    expect(results.filter((result) => result.status === 200)).toHaveLength(30);
+    expect(results.filter((result) => result.status === 429)).toHaveLength(10);
+  });
+
+  it("lets only one concurrent name check consume a nearly exhausted bucket", async () => {
+    if (!worker) throw new Error("worker missing");
+    const started = worker;
+    const token = sessionToken("user_burst");
+    const headers = { origin, "cf-connecting-ip": "203.0.113.41" };
+    for (let i = 0; i < 29; i += 1) {
+      const check = await request(started, `/api/usernames/availability?username=near${i}`, {
+        host,
+        token,
+        headers,
+      });
+      expect(check.status).toBe(200);
+    }
+    const results = await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        request(started, `/api/usernames/availability?username=rest${i}`, {
+          host,
+          token,
+          headers,
+        }),
+      ),
+    );
+    expect(results.filter((result) => result.status === 200)).toHaveLength(1);
+    expect(results.filter((result) => result.status === 429)).toHaveLength(11);
   });
 });
