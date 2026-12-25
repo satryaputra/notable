@@ -182,9 +182,9 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
       const fresh = await shares.loadFolder(token);
       allowed = fresh.share.allowDownload;
       setAllowDownload(allowed);
-    } catch {
-      allowed = false;
-      setAllowDownload(false);
+    } catch (e) {
+      toast.error(errorMessage(e, "could not verify share permissions"));
+      return;
     }
     if (!allowed) {
       toast.error("Downloads are disabled for this share");

@@ -91,6 +91,11 @@ async function withShareDiscoveryHeaders(asset: Response): Promise<Response> {
   const headers = new Headers(asset.headers);
   headers.set("x-robots-tag", "noindex, nofollow");
   headers.set("cache-control", "no-store");
+  // Conditional asset revalidation is bodyless. Reconstructing a 304 with a
+  // body (empty or transformed HTML) throws and turns the check into a 500.
+  if (asset.status === 304) {
+    return new Response(null, { status: 304, headers });
+  }
   const contentType = headers.get("content-type") ?? "";
   if (!contentType.includes("text/html")) {
     return new Response(asset.body, { status: asset.status, headers });
