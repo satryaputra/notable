@@ -217,6 +217,66 @@ export async function writeR2Blob(
   });
 }
 
+function r2BlobRecoverKey(id: string, token: string): string {
+  return `write-recover/${id}/${token}/blob`;
+}
+
+async function copyR2Object(env: Env, from: string, to: string): Promise<boolean> {
+  const obj = await env.R2.get(from);
+  if (!obj) return false;
+  await env.R2.put(to, obj.body, {
+    httpMetadata: obj.httpMetadata,
+    customMetadata: obj.customMetadata,
+  });
+  return true;
+}
+
+interface BlobWriteSnapshot {
+  restore: () => Promise<void>;
+  discard: () => Promise<void>;
+}
+
+async function snapshotFileBlob(env: Env, id: string): Promise<BlobWriteSnapshot> {
+  const live = r2FileKey(id);
+  const recoverKey = r2BlobRecoverKey(id, newId());
+  const hadPrevious = await copyR2Object(env, live, recoverKey);
+  return {
+    async restore() {
+      if (hadPrevious) {
+        const restored = await copyR2Object(env, recoverKey, live);
+        if (!restored) throw new Error("file blob snapshot missing");
+        return;
+      }
+      await env.R2.delete(live);
+    },
+    async discard() {
+      if (hadPrevious) await env.R2.delete(recoverKey).catch(() => {});
+    },
+  };
+}
+
+async function commitFileBlobWrite(
+  env: Env,
+  row: FileRow,
+  body: ArrayBuffer | Uint8Array,
+  patch: { version: number; size_bytes: number; updated_at: number },
+): Promise<void> {
+  const snapshot = await snapshotFileBlob(env, row.id);
+  try {
+    await writeR2Blob(env, row.id, body);
+    await filesRepo.updateMeta(env, row.owner, row.id, patch);
+    await snapshot.discard();
+  } catch (error) {
+    try {
+      await snapshot.restore();
+      await snapshot.discard();
+    } catch {
+      // Leave the recovery copy if restore itself fails.
+    }
+    throw error;
+  }
+}
+
 // ─── Owner PUT pipeline ─────────────────────────────────────────
 //
 // The owner update endpoint runs body-validate + R2 write + version bump +
@@ -270,11 +330,9 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
       row.owner,
       { bytes: Math.max(0, buf.byteLength - row.size_bytes) },
       async () => {
-        await writeR2Blob(env, row.id, buf);
-
         const ts = now();
         const nextVersion = row.version + 1;
-        await filesRepo.updateMeta(env, row.owner, row.id, {
+        await commitFileBlobWrite(env, row, buf, {
           version: nextVersion,
           size_bytes: buf.byteLength,
           updated_at: ts,

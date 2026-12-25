@@ -68,16 +68,16 @@ import {
   applyUpserts,
   commitManifest,
   contentTypeForPath,
-  deleteAllStaticSiteAssets,
   deletePendingPaths,
   MAX_SITE_ASSET_BYTES,
   MAX_SITE_ASSET_COUNT,
   MAX_SITE_TOTAL_BYTES,
   type PendingAsset,
   readManifest,
+  replaceStaticSiteAssets,
   StaticSiteError,
+  upsertStaticSiteAssets,
   validateAssetPath,
-  writePendingAssets,
 } from "../services/static-site";
 import { trashItems } from "../services/trash";
 import type { FileKind, FileMeta, FileRow, StaticSiteFileBlob } from "../types";
@@ -728,8 +728,7 @@ r.post("/:id/assets", async (c) => {
       owner,
       { bytes: Math.max(0, nextBytes - row.size_bytes) },
       async () => {
-        await writePendingAssets(c.env, id, pending);
-        const committed = await commitManifest(c.env, row, nextManifest);
+        const committed = await upsertStaticSiteAssets(c.env, row, pending, nextManifest);
         return siteResponse(c.env, owner, row, nextManifest, committed);
       },
     );
@@ -817,11 +816,13 @@ r.post("/:id/assets/zip", async (c) => {
       owner,
       { bytes: Math.max(0, nextBytes - row.size_bytes) },
       async () => {
-        // Drop the old R2 objects, then write the new ones. Failures during
-        // the bulk delete are best-effort (the next site delete cleans up).
-        await deleteAllStaticSiteAssets(c.env, id);
-        await writePendingAssets(c.env, id, pending);
-        const committed = await commitManifest(c.env, row, nextManifest);
+        const committed = await replaceStaticSiteAssets(
+          c.env,
+          row,
+          manifest,
+          pending,
+          nextManifest,
+        );
         return siteResponse(c.env, owner, row, nextManifest, committed);
       },
     );
@@ -860,8 +861,8 @@ r.delete("/:id/assets/:path{.+}", async (c) => {
     throw e;
   }
 
-  await deletePendingPaths(c.env, id, [path]);
   const committed = await commitManifest(c.env, row, nextManifest);
+  await deletePendingPaths(c.env, id, [path]);
   return siteResponse(c.env, owner, row, nextManifest, committed);
 });
 

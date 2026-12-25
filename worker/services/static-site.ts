@@ -10,6 +10,8 @@
 //   * Mutators that keep the R2 truth and the manifest in lockstep —
 //     the manifest is rewritten last so a crash leaves orphan R2
 //     objects (harmless) but never a manifest pointing at missing data.
+//     Failed writes snapshot overwritten objects first and restore them
+//     so a later error cannot wipe the previous site.
 //
 // The manifest is stored at the canonical `r2FileKey(id)` (i.e.
 // `scenes/<id>.json`) so the existing `streamFileResponse` and
@@ -18,6 +20,7 @@
 // mutate via the asset endpoints, which call into here.
 
 import * as filesRepo from "../db/repos/files";
+import { newId } from "../lib/crypto";
 import { r2FileKey } from "../lib/responses";
 import { now } from "../lib/util";
 import type { Env, FileRow, StaticSiteAsset, StaticSiteFileBlob } from "../types";
@@ -432,23 +435,207 @@ export async function deletePendingPaths(env: Env, id: string, paths: string[]):
   }
 }
 
+// Recovery copies live outside `static-sites/<id>/` so duplicate/list
+// of a live site never pick them up, and they are streamed rather than
+// buffered. Live keys stay `static-sites/<id>/<relpath>` and
+// `scenes/<id>.json`.
+const R2_COPY_BATCH = 16;
+
+function r2WriteRecoverKey(id: string, token: string, suffix: string): string {
+  return `write-recover/${id}/${token}/${suffix}`;
+}
+
+async function copyR2Object(env: Env, from: string, to: string): Promise<boolean> {
+  const obj = await env.R2.get(from);
+  if (!obj) return false;
+  await env.R2.put(to, obj.body, {
+    httpMetadata: obj.httpMetadata,
+    customMetadata: obj.customMetadata,
+  });
+  return true;
+}
+
+async function deleteR2Keys(env: Env, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  try {
+    await env.R2.delete(keys);
+  } catch {
+    await Promise.allSettled(keys.map((key) => env.R2.delete(key)));
+  }
+}
+
+interface AssetWriteSnapshot {
+  restore: () => Promise<void>;
+  discard: () => Promise<void>;
+}
+
+async function snapshotAssetWrites(
+  env: Env,
+  id: string,
+  paths: string[],
+): Promise<AssetWriteSnapshot> {
+  const token = newId();
+  const recoverKeys: string[] = [];
+  const existed: Array<{ path: string; recoverKey: string }> = [];
+  const created: string[] = [];
+  try {
+    for (let i = 0; i < paths.length; i += R2_COPY_BATCH) {
+      const slice = paths.slice(i, i + R2_COPY_BATCH);
+      await Promise.all(
+        slice.map(async (path) => {
+          const recoverKey = r2WriteRecoverKey(id, token, path);
+          const copied = await copyR2Object(env, r2StaticSiteAssetKey(id, path), recoverKey);
+          if (copied) {
+            recoverKeys.push(recoverKey);
+            existed.push({ path, recoverKey });
+          } else {
+            created.push(path);
+          }
+        }),
+      );
+    }
+  } catch (error) {
+    await deleteR2Keys(env, recoverKeys);
+    throw error;
+  }
+
+  return {
+    async restore() {
+      for (let i = 0; i < existed.length; i += R2_COPY_BATCH) {
+        const slice = existed.slice(i, i + R2_COPY_BATCH);
+        await Promise.all(
+          slice.map(({ path, recoverKey }) =>
+            copyR2Object(env, recoverKey, r2StaticSiteAssetKey(id, path)),
+          ),
+        );
+      }
+      await deletePendingPaths(env, id, created);
+    },
+    async discard() {
+      await deleteR2Keys(env, recoverKeys);
+    },
+  };
+}
+
+async function runRecoverableAssetWrite<T>(
+  env: Env,
+  id: string,
+  paths: string[],
+  write: () => Promise<T>,
+): Promise<T> {
+  const snapshot = await snapshotAssetWrites(env, id, paths);
+  try {
+    const result = await write();
+    await snapshot.discard();
+    return result;
+  } catch (error) {
+    try {
+      await snapshot.restore();
+      await snapshot.discard();
+    } catch {
+      // Leave recovery copies in place if restore itself fails.
+    }
+    throw error;
+  }
+}
+
 /** Commit a manifest + bump the file row's `version`, `size_bytes`,
- *  and `updated_at`. Returns the new version. */
+ *  and `updated_at`. Restores the previous manifest if the metadata
+ *  write fails after the blob was replaced. Returns the new version. */
 export async function commitManifest(
   env: Env,
   row: FileRow,
   next: StaticSiteFileBlob,
 ): Promise<{ version: number; sizeBytes: number; updatedAt: number }> {
-  await writeManifest(env, row.id, next);
-  const totalBytes = next.assets.reduce((a, b) => a + b.size, 0);
-  const updatedAt = now();
-  const version = row.version + 1;
-  await filesRepo.updateMeta(env, row.owner, row.id, {
-    version,
-    size_bytes: totalBytes,
-    updated_at: updatedAt,
-  });
-  return { version, sizeBytes: totalBytes, updatedAt };
+  const recoverKey = r2WriteRecoverKey(row.id, newId(), "manifest.json");
+  const hadPrevious = await copyR2Object(env, r2FileKey(row.id), recoverKey);
+  let manifestWritten = false;
+  try {
+    await writeManifest(env, row.id, next);
+    manifestWritten = true;
+    const totalBytes = next.assets.reduce((a, b) => a + b.size, 0);
+    const updatedAt = now();
+    const version = row.version + 1;
+    await filesRepo.updateMeta(env, row.owner, row.id, {
+      version,
+      size_bytes: totalBytes,
+      updated_at: updatedAt,
+    });
+    if (hadPrevious) await env.R2.delete(recoverKey).catch(() => {});
+    return { version, sizeBytes: totalBytes, updatedAt };
+  } catch (error) {
+    let restored = !manifestWritten;
+    if (manifestWritten) {
+      try {
+        if (hadPrevious) {
+          restored = await copyR2Object(env, recoverKey, r2FileKey(row.id));
+        } else {
+          await env.R2.delete(r2FileKey(row.id));
+          restored = true;
+        }
+      } catch {
+        restored = false;
+      }
+    }
+    if (restored && hadPrevious) await env.R2.delete(recoverKey).catch(() => {});
+    throw error;
+  }
+}
+
+/** Upsert assets, then commit the next manifest. Overwritten objects
+ *  are restored if the write or metadata commit fails. */
+export async function upsertStaticSiteAssets(
+  env: Env,
+  row: FileRow,
+  pending: PendingAsset[],
+  next: StaticSiteFileBlob,
+): Promise<{ version: number; sizeBytes: number; updatedAt: number }> {
+  return await runRecoverableAssetWrite(
+    env,
+    row.id,
+    pending.map((asset) => asset.path),
+    async () => {
+      await writePendingAssets(env, row.id, pending);
+      return await commitManifest(env, row, next);
+    },
+  );
+}
+
+/** Replace the live asset set without deleting the previous objects
+ *  first. Stale paths are removed only after the new manifest commits. */
+export async function replaceStaticSiteAssets(
+  env: Env,
+  row: FileRow,
+  previous: StaticSiteFileBlob,
+  pending: PendingAsset[],
+  next: StaticSiteFileBlob,
+): Promise<{ version: number; sizeBytes: number; updatedAt: number }> {
+  const snapshot = await snapshotAssetWrites(
+    env,
+    row.id,
+    pending.map((asset) => asset.path),
+  );
+  let committed = false;
+  try {
+    await writePendingAssets(env, row.id, pending);
+    const result = await commitManifest(env, row, next);
+    committed = true;
+    const keep = new Set(next.assets.map((asset) => asset.path));
+    const stale = previous.assets.map((asset) => asset.path).filter((path) => !keep.has(path));
+    await deletePendingPaths(env, row.id, stale).catch(() => {});
+    await snapshot.discard();
+    return result;
+  } catch (error) {
+    if (!committed) {
+      try {
+        await snapshot.restore();
+        await snapshot.discard();
+      } catch {
+        // Leave recovery copies in place if restore itself fails.
+      }
+    }
+    throw error;
+  }
 }
 
 // ─── Seed initial asset for a brand-new static-site ────────────────
