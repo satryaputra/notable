@@ -2,10 +2,12 @@ node_modules
 dist
 dist-hosted
 .wrangler
+.clerk/
 .dev.vars
 .dev.vars.hosted
 .env
 .env.local
+.env.*.local
 *.log
 .DS_Store
 worker-configuration.d.ts
