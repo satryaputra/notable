@@ -4,6 +4,8 @@
 // Transitions commit in one D1 batch so a failed or cancelled change
 // leaves the previous access in place. Slug retirement and reclaim run
 // in that same batch, and each write re-checks the live row at commit.
+// Concurrent Public to Share switches keep the winning token, and a
+// slug-only edit preserves the live download setting.
 
 import * as filesRepo from "../db/repos/files";
 import * as sharesRepo from "../db/repos/shares";
@@ -12,7 +14,13 @@ import { hostedUsernameForUser } from "../hosted-onboarding";
 import { nextAvailableSlug, slugFromTitle, validateHostedSlug } from "../hosted-slug";
 import { newId, newToken } from "../lib/crypto";
 import { now } from "../lib/util";
-import type { Env, FileRow, ShareRow, ShareTargetType } from "../types";
+import {
+  type Env,
+  type FileRow,
+  isShareActive,
+  type ShareRow,
+  type ShareTargetType,
+} from "../types";
 import { createShareRow } from "./share-create";
 
 export interface PublicationPublic {
@@ -451,18 +459,15 @@ export async function updatePublication(
   }
 
   const ts = now();
-  const nextAllow =
-    typeof body.allowDownload === "boolean"
-      ? body.allowDownload
-      : allowDownloadFlag(existing.allow_download);
+  const nextAllow = typeof body.allowDownload === "boolean" ? body.allowDownload : null;
 
   if (nextSlug === existing.slug) {
-    if (typeof body.allowDownload === "boolean") {
+    if (nextAllow !== null) {
       const updated = await env.DB.prepare(
         `UPDATE hosted_publications SET allow_download = ?, updated_at = ?
-         WHERE owner = ? AND target_type = 'file' AND target_id = ? AND slug = ?`,
+         WHERE owner = ? AND target_type = 'file' AND target_id = ?`,
       )
-        .bind(nextAllow ? 1 : 0, ts, owner, fileId, existing.slug)
+        .bind(nextAllow ? 1 : 0, ts, owner, fileId)
         .run();
       if ((updated.meta?.changes ?? 0) === 0) {
         throw new PublicationError(409, "Could not update this publication.");
@@ -510,7 +515,7 @@ export async function updatePublication(
         retireExpectedSlugStmt(env, owner, fileId, existing.slug, ts),
         env.DB.prepare(
           `UPDATE hosted_publications
-           SET slug = ?, allow_download = ?, updated_at = ?
+           SET slug = ?, allow_download = COALESCE(?, allow_download), updated_at = ?
            WHERE owner = ? AND target_type = 'file' AND target_id = ? AND slug = ?
              AND NOT EXISTS (
                SELECT 1 FROM hosted_publications
@@ -523,7 +528,7 @@ export async function updatePublication(
              )`,
         ).bind(
           nextSlug,
-          nextAllow ? 1 : 0,
+          nextAllow === null ? null : nextAllow ? 1 : 0,
           ts,
           owner,
           fileId,
@@ -588,9 +593,9 @@ export async function switchPublicToShare(
         : null;
     const label = typeof body.label === "string" ? body.label.trim().slice(0, 200) : "";
     await env.DB.batch([
+      revokeSharesIfPublishedStmt(env, owner, fileId, ts),
       retireLiveSlugStmt(env, owner, fileId, ts),
       deletePublicationStmt(env, owner, fileId),
-      revokeSharesStmt(env, owner, fileId, ts),
       env.DB.prepare(
         `INSERT INTO shares (
            token, owner, target_type, target_id, permission, allow_download,
@@ -623,7 +628,7 @@ export async function switchPublicToShare(
       ),
     ]);
     const created = await sharesRepo.findByTokenForOwner(env, owner, token);
-    if (created) return created;
+    if (created && isShareActive(created, Date.now())) return created;
     const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
     if (winner && !(await findPublication(env, owner, "file", fileId))) return winner;
   }
