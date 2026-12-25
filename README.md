@@ -195,10 +195,30 @@ is unchanged.
 - `GET /api/config` publishes only safe client configuration:
   `{ "mode": "self-hosted", "hostedDomain": null, "registrationEnabled": false }`.
 
-### Hosted (official edition - local development only for now)
+### Hosted rollout on the existing production site
 
-**Hosted deployment is disabled.** Hosted sign-in and separate production
-bindings are prerequisites for enabling it.
+The plan is to open `notable.satryaputra.com` to new members through GitHub
+sign-in with Clerk. The existing Worker, domain, D1 database and R2 bucket
+stay in place. Only development and migration rehearsals use isolated resources.
+
+This release prepares hosted mode. The live site still uses local login because
+[hosted sign-in](https://github.com/satryaputra/notable/issues/18) and the
+Owner account link are pending. Switching now would lock the Owner out.
+
+Before opening registration:
+
+1. Back up production D1 and R2, including object metadata. Test the restore
+   in isolation and compare it with the original inventory.
+2. Keep registration closed while linking the verified GitHub identity through
+   Clerk to the **existing D1 user ID**. Preserve ownership, file and folder IDs,
+   R2 keys, attachments, Trash and active share URLs.
+3. Verify the Owner can sign in and access the original private workspace.
+   Compare the inventory again and confirm a test member has a separate
+   workspace with no access to private Owner data.
+4. After Owner acceptance, enable registration and verify that a new member
+   can join through GitHub without an invitation.
+
+### Current hosted behavior
 
 - `wrangler.hosted.toml` is a local-development config. It sets
   `DEPLOYMENT_MODE = "hosted"`, `HOSTED_DOMAIN = "http://localhost:5113"` and

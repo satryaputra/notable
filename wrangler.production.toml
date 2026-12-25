@@ -8,8 +8,8 @@
 #   Deploy:     pnpm deploy:production
 #
 # The self-hosted placeholder defaults for new installations live in
-# wrangler.toml. wrangler.hosted.toml is local-development only; hosted
-# deployment is disabled until official hosted infrastructure exists.
+# wrangler.toml. The hosted rollout will reuse this domain and these bindings
+# after the existing Owner can sign in through GitHub with the same D1 user ID.
 
 name = "notable"
 main = "worker/index.ts"
