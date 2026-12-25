@@ -27,7 +27,12 @@ export function defaultSignedInPath(mode: DeploymentMode | undefined): string {
 }
 
 function isBlockedHostedPath(pathname: string): boolean {
-  return pathname === "/login" || pathname.startsWith("/login/") || pathname.startsWith("/invite/");
+  return (
+    pathname === "/login" ||
+    pathname.startsWith("/login/") ||
+    pathname.startsWith("/invite/") ||
+    pathname === "/onboarding"
+  );
 }
 
 /** Accept only same-origin relative paths. Anything else falls back. */

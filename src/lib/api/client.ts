@@ -14,6 +14,17 @@ export interface User {
 
 export interface MeResponse extends User {
   expiresAt: number;
+  username?: string | null;
+  onboardingComplete?: boolean;
+  suggestedUsername?: string | null;
+  avatarUrl?: string | null;
+  githubLogin?: string | null;
+}
+
+export interface UsernameAvailability {
+  username: string;
+  available: boolean;
+  reason: "invalid" | "reserved" | "taken" | "retired" | null;
 }
 
 export interface AdminUser extends User {
@@ -438,6 +449,14 @@ export const auth = {
   me: () => request<MeResponse>("/api/me"),
   changePassword: (currentPassword: string, newPassword: string) =>
     postJson<{ ok: true }>("/api/me/password", { currentPassword, newPassword }),
+};
+
+export const usernames = {
+  availability: (username: string) =>
+    request<UsernameAvailability>(
+      `/api/usernames/availability?username=${encodeURIComponent(username)}`,
+    ),
+  claim: (username: string) => postJson<{ username: string }>("/api/usernames/claim", { username }),
 };
 
 // ─── Invites (public side) ────────────────────────────────────────────

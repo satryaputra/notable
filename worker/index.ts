@@ -25,6 +25,7 @@ import { ownerSites, sharedSites } from "./routes/render";
 import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/shares";
 import tagsRoutes from "./routes/tags";
 import trashRoutes from "./routes/trash";
+import usernameRoutes from "./routes/usernames";
 import { QuotaError } from "./services/quota";
 import { purgeExpired } from "./services/trash";
 
@@ -40,6 +41,7 @@ app.use("/api/*", cors);
 app.route("/api/config", configRoutes);
 app.route("/api/auth", authRoutes);
 app.route("/api/me", meRoutes);
+app.route("/api/usernames", usernameRoutes);
 app.route("/api/invites", invitesRoutes);
 app.route("/api/admin", adminRoutes);
 app.route("/api/folders", foldersRoutes);

@@ -11,14 +11,22 @@ import type { MiddlewareHandler } from "hono";
 import { validateSession } from "../auth";
 import { validateHostedSession } from "../clerk-session";
 import { resolveDeploymentConfig } from "../deployment";
+import { hostedUsernameForUser } from "../hosted-onboarding";
 import { errorResponse } from "../lib/responses";
 import type { AppEnv } from "./types";
+
+function hostedOnboardingPath(pathname: string): boolean {
+  return pathname === "/api/me" || pathname.startsWith("/api/usernames");
+}
 
 export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   const deployment = resolveDeploymentConfig(c.env);
   if (deployment.ok && deployment.config.mode === "hosted") {
     const hosted = await validateHostedSession(c.req.raw, c.env);
     if (!hosted.ok) {
+      if (hosted.reason === "throttled") {
+        return errorResponse(429, "too many registration attempts");
+      }
       if (hosted.reason === "unlinked") {
         return errorResponse(403, "registration is closed");
       }
@@ -26,6 +34,10 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
       return errorResponse(401, "not authenticated");
     }
     c.set("session", hosted.session);
+    if (!hostedOnboardingPath(c.req.path)) {
+      const username = await hostedUsernameForUser(c.env, hosted.session.userId);
+      if (!username) return errorResponse(403, "username required");
+    }
     await next();
     return;
   }

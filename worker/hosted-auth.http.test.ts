@@ -430,6 +430,19 @@ beforeAll(async () => {
   seedIdentity(ids.alice, "user_alice", "2001", "alice-notes");
   seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
   seedIdentity(ids.disabled, "user_disabled", "2003", "disabled-notes");
+  const reservedAt = Date.now();
+  sql(
+    `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${reservedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('alice-notes', '${ids.alice}', NULL, ${reservedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('bob-notes', '${ids.bob}', NULL, ${reservedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('disabled-notes', '${ids.disabled}', NULL, ${reservedAt})`,
+  );
 
   await launchHostedWorker();
 }, 180_000);

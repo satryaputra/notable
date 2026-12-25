@@ -381,6 +381,16 @@ beforeAll(async () => {
   seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra");
   seedIdentity(ids.alice, "user_alice", "2001", "alice-notes");
   seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
+  const claimedAt = Date.now();
+  sql(
+    `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${claimedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('alice-notes', '${ids.alice}', NULL, ${claimedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('bob-notes', '${ids.bob}', NULL, ${claimedAt})`,
+  );
 
   const port = await getFreePort();
   host = `localhost:${port}`;

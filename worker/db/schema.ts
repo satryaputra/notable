@@ -103,6 +103,26 @@ export const hostedReservedNames = sqliteTable(
   (t) => [index("hosted_reserved_names_user_id").on(t.user_id)],
 );
 
+// ─── hosted_usernames ─────────────────────────────────────────────────
+// Permanent member claims. Unique across active and retired names.
+// See drizzle/0011_hosted_usernames.sql.
+export const hostedUsernames = sqliteTable(
+  "hosted_usernames",
+  {
+    name: text("name").primaryKey(),
+    user_id: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    retired_at: integer("retired_at"),
+    created_at: integer("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("hosted_usernames_user_id").on(t.user_id)],
+);
+
+export const hostedRateLimits = sqliteTable("hosted_rate_limits", {
+  key: text("key").primaryKey(),
+  window_start: integer("window_start").notNull(),
+  count: integer("count").notNull(),
+});
+
 // ─── hosted_quota_usage ───────────────────────────────────────────────
 // Per-member revision protects measurements against concurrent writes.
 export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {

@@ -16,3 +16,16 @@ export async function findByName(env: Env, name: string): Promise<HostedReserved
     .get();
   return row ?? null;
 }
+
+export async function findByUserId(
+  env: Env,
+  userId: string,
+): Promise<HostedReservedNameRow | null> {
+  const db = getDb(env);
+  const row = await db
+    .select()
+    .from(t.hostedReservedNames)
+    .where(eq(t.hostedReservedNames.user_id, userId))
+    .get();
+  return row ?? null;
+}

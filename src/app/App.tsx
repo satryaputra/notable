@@ -18,7 +18,7 @@ import { usePublicConfig } from "@/data/config";
 import { isPublicVisitorPath, safeInternalPath } from "@/lib/hosted-navigation";
 import { AppRoutes } from "./routes";
 
-const PUBLIC_PATHS = ["/login"] as const;
+const PUBLIC_PATHS = ["/login", "/onboarding"] as const;
 const PUBLIC_PREFIXES = ["/share/", "/invite/", "/login/"] as const;
 
 function isPublicPath(pathname: string): boolean {
@@ -48,6 +48,15 @@ export default function App() {
       replace: true,
     });
   }, [anonymous, config.data?.mode, location.pathname, location.search, navigate, sessionReady]);
+
+  useEffect(() => {
+    if (!sessionReady || config.data?.mode !== "hosted" || !me.data) return;
+    if (me.data.onboardingComplete !== false) return;
+    if (isPublicVisitorPath(location.pathname) || location.pathname === "/onboarding") return;
+    if (location.pathname === "/login" || location.pathname.startsWith("/login/")) return;
+    const next = safeInternalPath(location.pathname + location.search, "hosted");
+    navigate(`/onboarding?next=${encodeURIComponent(next)}`, { replace: true });
+  }, [config.data?.mode, location.pathname, location.search, me.data, navigate, sessionReady]);
 
   // First boot only: render the splash while config, hosted Clerk, and the
   // first session probe are in flight. Public visitor routes stay mounted so

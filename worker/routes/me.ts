@@ -3,6 +3,8 @@
 import { Hono } from "hono";
 import { changeOwnPassword } from "../auth";
 import * as usersRepo from "../db/repos/users";
+import { resolveDeploymentConfig } from "../deployment";
+import { hostedOnboardingState } from "../hosted-onboarding";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { requireSession } from "../middleware/auth";
 import { parseJson } from "../middleware/body";
@@ -19,6 +21,21 @@ r.get("/", requireSession, async (c) => {
   // single primary-key lookup.
   const row = await usersRepo.findById(c.env, session.userId);
   if (!row) return errorResponse(401, "not authenticated");
+  const deployment = resolveDeploymentConfig(c.env);
+  const hosted =
+    deployment.ok && deployment.config.mode === "hosted"
+      ? await hostedOnboardingState(c.env, row.id, {
+          githubId: "",
+          githubLogin: session.githubLogin ?? null,
+          avatarUrl: session.avatarUrl ?? null,
+        })
+      : {
+          username: null,
+          onboardingComplete: true,
+          suggestedUsername: null,
+          avatarUrl: null,
+          githubLogin: null,
+        };
   return jsonResponse({
     id: row.id,
     email: row.email,
@@ -26,6 +43,7 @@ r.get("/", requireSession, async (c) => {
     lastName: row.last_name,
     isAdmin: row.is_admin,
     expiresAt: session.expiresAt,
+    ...hosted,
   });
 });
 
