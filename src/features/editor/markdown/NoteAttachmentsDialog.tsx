@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { useHostedMemberFileRestrictions } from "@/data/fileCapabilities";
 import { invalidations } from "@/data/invalidations";
 import { formatBytes } from "@/features/collection/model";
 import { type NoteAttachment, noteAttachments } from "@/lib/api/client";
@@ -10,6 +11,7 @@ import { errorMessage } from "@/lib/errors";
 
 function AttachmentRow({ noteId, image }: { noteId: string; image: NoteAttachment }) {
   const qc = useQueryClient();
+  const restricted = useHostedMemberFileRestrictions();
   const save = useMutation({
     mutationFn: () => noteAttachments.saveToFiles(noteId, image.id),
     onSuccess: () => {
@@ -42,15 +44,17 @@ function AttachmentRow({ noteId, image }: { noteId: string; image: NoteAttachmen
           </span>
         </span>
       </a>
-      <Button
-        variant="secondary"
-        size="sm"
-        className="h-8 rounded-lg sm:h-7"
-        disabled={save.isPending || save.isSuccess}
-        onClick={() => save.mutate()}
-      >
-        {save.isPending ? "Saving…" : save.isSuccess ? "Saved" : "Save to Files"}
-      </Button>
+      {restricted ? null : (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="h-8 rounded-lg sm:h-7"
+          disabled={save.isPending || save.isSuccess}
+          onClick={() => save.mutate()}
+        >
+          {save.isPending ? "Saving…" : save.isSuccess ? "Saved" : "Save to Files"}
+        </Button>
+      )}
     </li>
   );
 }

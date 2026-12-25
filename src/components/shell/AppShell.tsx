@@ -28,6 +28,7 @@ import { matchPath, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { useMe } from "@/data/auth";
 import { usePublicConfig } from "@/data/config";
+import { useHostedMemberFileRestrictions } from "@/data/fileCapabilities";
 import { registerAppCommands, setCommandNavigate } from "@/features/actions/itemCommands";
 import { bindItemActionsRuntime } from "@/features/actions/useItemActions";
 import { DialogHost } from "@/features/dialogs/DialogHost";
@@ -72,6 +73,7 @@ function currentFolderFromPath(pathname: string): string | null | undefined {
 
 export function AppShell() {
   const me = useMe();
+  useHostedMemberFileRestrictions();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();

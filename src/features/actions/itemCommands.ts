@@ -69,6 +69,7 @@ import { openUploadPicker } from "@/features/upload";
 import type { ItemRef } from "@/lib/api/client";
 import { type Command, type CommandContext, registerCommands } from "@/lib/commands/registry";
 import { emitCommandSignal, requestQuickLook } from "@/lib/commands/signals";
+import { hostedMemberFileRestrictionsActive } from "@/lib/fileCapabilities";
 import { CREATE_TYPES, FILE_KIND_LABELS } from "@/lib/fileKinds";
 import { currentWorkspaceHomePath } from "@/lib/hosted-navigation";
 import { clearSelection } from "@/lib/selection";
@@ -431,6 +432,7 @@ export function registerAppCommands(_opts?: { isAdmin: () => boolean }): () => v
         palette: kind !== "notes", // "New note" already has the N shortcut above.
         icon: FileAddIcon,
         group: "file",
+        when: () => kind !== "static-site" || !hostedMemberFileRestrictionsActive(),
         run: (ctx) => void a.newFile(ctx.currentFolderId ?? null, kind),
       }),
     ),
@@ -445,7 +447,7 @@ export function registerAppCommands(_opts?: { isAdmin: () => boolean }): () => v
     },
     {
       id: "file.upload",
-      label: "Upload files…",
+      label: () => (hostedMemberFileRestrictionsActive() ? "Import files…" : "Upload files…"),
       icon: Upload01Icon,
       keys: ["u"],
       group: "file",
@@ -454,7 +456,7 @@ export function registerAppCommands(_opts?: { isAdmin: () => boolean }): () => v
     },
     {
       id: "file.uploadFolder",
-      label: "Upload folder…",
+      label: () => (hostedMemberFileRestrictionsActive() ? "Import folder…" : "Upload folder…"),
       icon: Upload01Icon,
       group: "file",
       when: (ctx) => !inTrash(ctx),

@@ -19,6 +19,7 @@ export interface MeResponse extends User {
   suggestedUsername?: string | null;
   avatarUrl?: string | null;
   githubLogin?: string | null;
+  capabilities?: { htmlSites: boolean; genericUploads: boolean };
 }
 
 export interface UsernameAvailability {
@@ -564,10 +565,15 @@ function buildFilesUrl(q: FilesQuery): string {
 
 // The import body is the `.excalidraw` file itself, so the name and
 // destination folder travel as query params.
-function buildImportUrl(opts: { name: string; folderId?: string | null }): string {
+function buildImportUrl(opts: {
+  name: string;
+  folderId?: string | null;
+  kind?: "notes" | "drawio" | "excalidraw";
+}): string {
   const url = new URL("/api/files/import", location.origin);
   url.searchParams.set("name", opts.name);
   if (opts.folderId) url.searchParams.set("folderId", opts.folderId);
+  if (opts.kind) url.searchParams.set("kind", opts.kind);
   return url.pathname + url.search;
 }
 
@@ -627,6 +633,21 @@ export const files = {
     request<FileMeta>(buildImportUrl(opts), {
       method: "POST",
       headers: { "content-type": "application/json" },
+      body: file,
+    }),
+
+  /** Creates a Note or Diagram whose initial blob is the imported
+   *  bytes. One request keeps a rejected import from leaving an empty
+   *  file behind. */
+  importDocument: (
+    file: Blob,
+    opts: { name: string; folderId?: string | null; kind: "notes" | "drawio" },
+  ) =>
+    request<FileMeta>(buildImportUrl(opts), {
+      method: "POST",
+      headers: {
+        "content-type": opts.kind === "notes" ? "text/markdown" : "application/xml",
+      },
       body: file,
     }),
 
