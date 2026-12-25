@@ -180,6 +180,8 @@ async function main() {
 
     const ts = Date.now();
     let created = false;
+    const statements = [];
+    const loginChanged = Boolean(byUser && githubLogin && byUser.github_login !== githubLogin);
     if (byUser || byClerk || byGithub) {
       const same =
         byUser &&
@@ -191,41 +193,52 @@ async function main() {
         byClerk.user_id === ownerId &&
         byGithub.user_id === ownerId;
       if (!same) fail(JSON.stringify({ ok: false, reason: "collision" }));
-      if (githubLogin && byUser.github_login !== githubLogin) {
-        await db
-          .prepare(
-            `UPDATE hosted_identities SET github_login = ${sqlString(githubLogin)}, updated_at = ${ts} WHERE user_id = ${sqlString(ownerId)}`,
-          )
-          .run();
+      if (loginChanged) {
+        statements.push(
+          db
+            .prepare(
+              "UPDATE hosted_identities SET github_login = ?, updated_at = ? WHERE user_id = ?",
+            )
+            .bind(githubLogin, ts, ownerId),
+        );
       }
     } else {
-      try {
-        await db
+      statements.push(
+        db
           .prepare(
-            `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES (${sqlString(ownerId)}, ${sqlString(clerkUserId)}, ${sqlString(githubId)}, ${githubLogin ? sqlString(githubLogin) : "NULL"}, ${ts}, ${ts})`,
+            "INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
           )
-          .run();
-        created = true;
-      } catch {
-        fail(JSON.stringify({ ok: false, reason: "collision" }));
-      }
+          .bind(ownerId, clerkUserId, githubId, githubLogin, ts, ts),
+      );
+      created = true;
     }
 
     if (!reserved) {
+      statements.push(
+        db
+          .prepare("INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES (?, ?, ?)")
+          .bind(OWNER_RESERVED_USERNAME, ownerId, ts),
+      );
+    }
+
+    if (statements.length > 0) {
       try {
-        await db
-          .prepare(
-            `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES (${sqlString(OWNER_RESERVED_USERNAME)}, ${sqlString(ownerId)}, ${ts})`,
-          )
-          .run();
-      } catch {
-        const raced = await first(
-          db,
-          `SELECT user_id FROM hosted_reserved_names WHERE name = ${sqlString(OWNER_RESERVED_USERNAME)}`,
-        );
-        if (!raced || raced.user_id !== ownerId) {
-          fail(JSON.stringify({ ok: false, reason: "collision" }));
+        const only = statements[0];
+        if (statements.length === 1 && only) await only.run();
+        else await db.batch(statements);
+      } catch (error) {
+        if (!created && !loginChanged && statements.length === 1) {
+          const raced = await first(
+            db,
+            `SELECT user_id FROM hosted_reserved_names WHERE name = ${sqlString(OWNER_RESERVED_USERNAME)}`,
+          );
+          if (raced?.user_id === ownerId) {
+            console.log(JSON.stringify({ ok: true, userId: ownerId, created: false }));
+            return;
+          }
         }
+        if (loginChanged && statements.length === 1 && byUser) throw error;
+        fail(JSON.stringify({ ok: false, reason: "collision" }));
       }
     }
 

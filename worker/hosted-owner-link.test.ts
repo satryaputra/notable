@@ -146,7 +146,21 @@ beforeAll(async () => {
   await openProxy();
 }, 120_000);
 
+async function forceReservationInsertFailure(): Promise<void> {
+  await sql("DROP TRIGGER IF EXISTS hosted_reserved_names_fail_insert");
+  await sql(`CREATE TRIGGER hosted_reserved_names_fail_insert
+    BEFORE INSERT ON hosted_reserved_names
+    BEGIN
+      SELECT RAISE(ABORT, 'forced reservation failure');
+    END`);
+}
+
+async function clearReservationInsertFailure(): Promise<void> {
+  await sql("DROP TRIGGER IF EXISTS hosted_reserved_names_fail_insert");
+}
+
 beforeEach(async () => {
+  await clearReservationInsertFailure();
   await sql("DELETE FROM hosted_reserved_names");
   await sql("DELETE FROM hosted_identities");
   await sql("DELETE FROM files");
@@ -368,5 +382,68 @@ describe("Owner identity linking", () => {
     expect(after.users).toEqual(before.users);
     expect(after.files).toEqual(before.files);
     expect(after.identities).toHaveLength(1);
+  });
+
+  it("rolls back the identity write when username reservation fails", async () => {
+    const before = await inventory();
+    await forceReservationInsertFailure();
+    try {
+      const result = await linkHostedOwnerIdentity(hostedEnv(), {
+        clerkUserId: OWNER_CLERK_ID,
+        githubId: OWNER_GITHUB_ID,
+        githubLogin: "satryaputra",
+      });
+      expect(result).toEqual({ ok: false, reason: "collision" });
+      expect(await inventory()).toEqual(before);
+    } finally {
+      await clearReservationInsertFailure();
+    }
+  });
+
+  it("rolls back a login update when username reservation fails", async () => {
+    const ts = Date.now();
+    await sql(
+      `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('user-owner', '${OWNER_CLERK_ID}', '${OWNER_GITHUB_ID}', 'previous-login', ${ts}, ${ts})`,
+    );
+    const before = await inventory();
+    await forceReservationInsertFailure();
+    try {
+      const result = await linkHostedOwnerIdentity(hostedEnv(), {
+        clerkUserId: OWNER_CLERK_ID,
+        githubId: OWNER_GITHUB_ID,
+        githubLogin: "satryaputra",
+      });
+      expect(result).toEqual({ ok: false, reason: "collision" });
+      expect(await inventory()).toEqual(before);
+    } finally {
+      await clearReservationInsertFailure();
+    }
+  });
+
+  it("rolls back the local CLI identity write when username reservation fails", async () => {
+    const before = await inventory();
+    await forceReservationInsertFailure();
+    await closeProxy();
+    try {
+      const failed = runCli([
+        "--local",
+        "--persist-to",
+        persistDir,
+        "--clerk-user-id",
+        OWNER_CLERK_ID,
+        "--github-id",
+        OWNER_GITHUB_ID,
+        "--github-login",
+        "satryaputra",
+        "--owner-github-id",
+        OWNER_GITHUB_ID,
+      ]);
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain("collision");
+    } finally {
+      await openProxy();
+      await clearReservationInsertFailure();
+    }
+    expect(await inventory()).toEqual(before);
   });
 });

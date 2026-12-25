@@ -106,23 +106,62 @@ async function reservedNameAvailable(
   }
 }
 
-async function reserveOwnerUsername(env: Env, userId: string): Promise<LinkHostedIdentityResult> {
+function identityInsertStatement(
+  env: Env,
+  row: {
+    userId: string;
+    clerkUserId: string;
+    githubId: string;
+    githubLogin: string | null;
+    ts: number;
+  },
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).bind(row.userId, row.clerkUserId, row.githubId, row.githubLogin, row.ts, row.ts);
+}
+
+function identityLoginUpdateStatement(
+  env: Env,
+  userId: string,
+  githubLogin: string | null,
+  ts: number,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `UPDATE hosted_identities SET github_login = ?, updated_at = ? WHERE user_id = ?`,
+  ).bind(githubLogin, ts, userId);
+}
+
+function reservationInsertStatement(env: Env, userId: string, ts: number): D1PreparedStatement {
+  return env.DB.prepare(
+    `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES (?, ?, ?)`,
+  ).bind(OWNER_RESERVED_USERNAME, userId, ts);
+}
+
+async function commitLinkWrites(env: Env, statements: D1PreparedStatement[]): Promise<void> {
+  const first = statements[0];
+  if (!first) return;
+  if (statements.length === 1) {
+    await first.run();
+    return;
+  }
+  await env.DB.batch(statements);
+}
+
+async function reservationRacedToOwner(env: Env, userId: string): Promise<boolean> {
+  const raced = await reservedNamesRepo.findByName(env, OWNER_RESERVED_USERNAME);
+  return raced?.user_id === userId;
+}
+
+async function ownerReservationNeeded(
+  env: Env,
+  userId: string,
+): Promise<{ ok: true; needed: boolean } | { ok: false; reason: "collision" | "not_migrated" }> {
   const available = await reservedNameAvailable(env, userId);
   if (!available.ok) return available;
   const existing = await reservedNamesRepo.findByName(env, OWNER_RESERVED_USERNAME);
-  if (existing) return { ok: true, userId, created: false };
-  try {
-    await reservedNamesRepo.insert(env, {
-      name: OWNER_RESERVED_USERNAME,
-      user_id: userId,
-      created_at: now(),
-    });
-  } catch {
-    const raced = await reservedNamesRepo.findByName(env, OWNER_RESERVED_USERNAME);
-    if (raced?.user_id === userId) return { ok: true, userId, created: false };
-    return { ok: false, reason: "collision" };
-  }
-  return { ok: true, userId, created: true };
+  return { ok: true, needed: !existing };
 }
 
 export async function linkHostedWorkspaceIdentity(
@@ -173,12 +212,33 @@ export async function linkHostedWorkspaceIdentity(
       byClerk.user_id === userId &&
       byGithub.user_id === userId;
     if (same) {
-      if (githubLogin && byUser.github_login !== githubLogin) {
-        await identitiesRepo.updateLogin(env, userId, githubLogin, now());
+      const ts = now();
+      const loginChanged = Boolean(githubLogin && byUser.github_login !== githubLogin);
+      const statements: D1PreparedStatement[] = [];
+      if (loginChanged) {
+        statements.push(identityLoginUpdateStatement(env, userId, githubLogin, ts));
       }
       if (ownerGithubId && githubId === ownerGithubId) {
-        const reserved = await reserveOwnerUsername(env, userId);
-        if (!reserved.ok) return reserved;
+        const reservation = await ownerReservationNeeded(env, userId);
+        if (!reservation.ok) return reservation;
+        if (reservation.needed) {
+          statements.push(reservationInsertStatement(env, userId, ts));
+        }
+      }
+      try {
+        await commitLinkWrites(env, statements);
+      } catch (error) {
+        if (
+          !loginChanged &&
+          statements.length === 1 &&
+          ownerGithubId &&
+          githubId === ownerGithubId &&
+          (await reservationRacedToOwner(env, userId))
+        ) {
+          return { ok: true, userId, created: false };
+        }
+        if (loginChanged && statements.length === 1) throw error;
+        return { ok: false, reason: "collision" };
       }
       return { ok: true, userId, created: false };
     }
@@ -186,22 +246,41 @@ export async function linkHostedWorkspaceIdentity(
   }
 
   const ts = now();
-  try {
-    await identitiesRepo.insert(env, {
-      user_id: userId,
-      clerk_user_id: clerkUserId,
-      github_id: githubId,
-      github_login: githubLogin,
-      created_at: ts,
-      updated_at: ts,
-    });
-  } catch {
-    return { ok: false, reason: "collision" };
+  const ownerLink = Boolean(ownerGithubId && githubId === ownerGithubId);
+  if (!ownerLink) {
+    try {
+      await identitiesRepo.insert(env, {
+        user_id: userId,
+        clerk_user_id: clerkUserId,
+        github_id: githubId,
+        github_login: githubLogin,
+        created_at: ts,
+        updated_at: ts,
+      });
+    } catch {
+      return { ok: false, reason: "collision" };
+    }
+    return { ok: true, userId, created: true };
   }
 
-  if (ownerGithubId && githubId === ownerGithubId) {
-    const reserved = await reserveOwnerUsername(env, userId);
-    if (!reserved.ok) return reserved;
+  const reservation = await ownerReservationNeeded(env, userId);
+  if (!reservation.ok) return reservation;
+  const statements = [
+    identityInsertStatement(env, {
+      userId,
+      clerkUserId,
+      githubId,
+      githubLogin,
+      ts,
+    }),
+  ];
+  if (reservation.needed) {
+    statements.push(reservationInsertStatement(env, userId, ts));
+  }
+  try {
+    await commitLinkWrites(env, statements);
+  } catch {
+    return { ok: false, reason: "collision" };
   }
   return { ok: true, userId, created: true };
 }
