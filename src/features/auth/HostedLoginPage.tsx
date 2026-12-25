@@ -19,14 +19,19 @@ export function HostedLoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = safeInternalPath(params.get("next"), "hosted");
+  const signOutFailed = params.get("signOutFailed") === "1";
   const canceled = params.get("canceled") === "1" || params.get("error") === "access_denied";
   const [err, setErr] = useState<string | null>(
-    canceled ? "GitHub sign-in was canceled. You can try again." : null,
+    signOutFailed
+      ? "Your session may still be active. Try signing out again."
+      : canceled
+        ? "GitHub sign-in was canceled. You can try again."
+        : null,
   );
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!isLoaded || !isSignedIn) return;
+    if (!isLoaded || !isSignedIn || signOutFailed) return;
     if (me.data) {
       navigate(next, { replace: true });
       return;
@@ -46,7 +51,17 @@ export function HostedLoginPage() {
             : "Could not open this workspace. Sign in again or use a different GitHub account."),
       );
     }
-  }, [isLoaded, isSignedIn, me.data, me.error, me.isError, me.isPending, navigate, next]);
+  }, [
+    isLoaded,
+    isSignedIn,
+    me.data,
+    me.error,
+    me.isError,
+    me.isPending,
+    navigate,
+    next,
+    signOutFailed,
+  ]);
 
   async function startGithub() {
     if (!signInLoaded || !signIn || busy) return;
@@ -108,7 +123,7 @@ export function HostedLoginPage() {
             disabled={busy}
             onClick={() => void switchAccount()}
           >
-            Use a different GitHub account
+            {signOutFailed ? "Retry sign out" : "Use a different GitHub account"}
           </Button>
         ) : null}
       </div>

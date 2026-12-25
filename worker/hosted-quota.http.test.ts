@@ -576,6 +576,20 @@ describe("hosted member quota enforcement", () => {
     expect(await ownedFileCount("user_bob")).toBe(1);
   });
 
+  it("reserves storage before accepting simultaneous uploads", async () => {
+    const responses = await Promise.all(
+      ["first", "second"].map((name) =>
+        hosted(`/api/files/upload?name=${name}.bin`, "user_bob", {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: "b".repeat(Math.floor(MB * 0.6)),
+        }),
+      ),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 413]);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+  });
+
   it("counts attachments on different notes together", async () => {
     const ids: string[] = [];
     for (const name of ["First", "Second"]) {

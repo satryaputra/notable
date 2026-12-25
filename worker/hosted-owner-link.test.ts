@@ -308,10 +308,7 @@ describe("Owner identity linking", () => {
     expect(await inventory()).toEqual(before);
   });
 
-  it("runs the local CLI twice and refuses remote, email, username and github-login matching", async () => {
-    const before = await inventory();
-    await closeProxy();
-
+  it("refuses remote, email, username and github-login matching before opening D1", () => {
     const remote = runCli([
       "--remote",
       "--persist-to",
@@ -372,60 +369,75 @@ describe("Owner identity linking", () => {
     ]);
     expect(githubLoginMatch.status).toBe(1);
     expect(githubLoginMatch.stderr).toMatch(/never matches/i);
+  });
 
-    const selfHostedConfig = runCli([
-      "--local",
-      "--config",
-      path.join(ROOT, "wrangler.toml"),
-      "--persist-to",
-      persistDir,
-      "--clerk-user-id",
-      OWNER_CLERK_ID,
-      "--github-id",
-      OWNER_GITHUB_ID,
-      "--owner-github-id",
-      OWNER_GITHUB_ID,
-    ]);
-    expect(selfHostedConfig.status).toBe(1);
-    expect(selfHostedConfig.stderr).toContain("not_hosted");
+  it("rejects the self-hosted config without changing local data", async () => {
+    const before = await inventory();
+    await closeProxy();
+    try {
+      const selfHostedConfig = runCli([
+        "--local",
+        "--config",
+        path.join(ROOT, "wrangler.toml"),
+        "--persist-to",
+        persistDir,
+        "--clerk-user-id",
+        OWNER_CLERK_ID,
+        "--github-id",
+        OWNER_GITHUB_ID,
+        "--owner-github-id",
+        OWNER_GITHUB_ID,
+      ]);
+      expect(selfHostedConfig.status).toBe(1);
+      expect(selfHostedConfig.stderr).toContain("not_hosted");
+    } finally {
+      await openProxy();
+    }
+    expect(await inventory()).toEqual(before);
+  });
 
-    const first = runCli([
-      "--local",
-      "--persist-to",
-      persistDir,
-      "--clerk-user-id",
-      OWNER_CLERK_ID,
-      "--github-id",
-      OWNER_GITHUB_ID,
-      "--github-login",
-      "satryaputra",
-      "--owner-github-id",
-      OWNER_GITHUB_ID,
-    ]);
-    expect(first.status).toBe(0);
-    expect(parseCliJson(first.stdout)).toEqual({ ok: true, userId: "user-owner", created: true });
+  it("links the same Owner idempotently through two local CLI runs", async () => {
+    const before = await inventory();
+    await closeProxy();
+    try {
+      const first = runCli([
+        "--local",
+        "--persist-to",
+        persistDir,
+        "--clerk-user-id",
+        OWNER_CLERK_ID,
+        "--github-id",
+        OWNER_GITHUB_ID,
+        "--github-login",
+        "satryaputra",
+        "--owner-github-id",
+        OWNER_GITHUB_ID,
+      ]);
+      expect(first.status).toBe(0);
+      expect(parseCliJson(first.stdout)).toEqual({ ok: true, userId: "user-owner", created: true });
 
-    const second = runCli([
-      "--local",
-      "--persist-to",
-      persistDir,
-      "--clerk-user-id",
-      OWNER_CLERK_ID,
-      "--github-id",
-      OWNER_GITHUB_ID,
-      "--github-login",
-      "satryaputra",
-      "--owner-github-id",
-      OWNER_GITHUB_ID,
-    ]);
-    expect(second.status).toBe(0);
-    expect(parseCliJson(second.stdout)).toEqual({
-      ok: true,
-      userId: "user-owner",
-      created: false,
-    });
-
-    await openProxy();
+      const second = runCli([
+        "--local",
+        "--persist-to",
+        persistDir,
+        "--clerk-user-id",
+        OWNER_CLERK_ID,
+        "--github-id",
+        OWNER_GITHUB_ID,
+        "--github-login",
+        "satryaputra",
+        "--owner-github-id",
+        OWNER_GITHUB_ID,
+      ]);
+      expect(second.status).toBe(0);
+      expect(parseCliJson(second.stdout)).toEqual({
+        ok: true,
+        userId: "user-owner",
+        created: false,
+      });
+    } finally {
+      await openProxy();
+    }
     const after = await inventory();
     expect(after.users).toEqual(before.users);
     expect(after.files).toEqual(before.files);

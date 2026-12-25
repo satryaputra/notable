@@ -579,6 +579,9 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
     try {
       const me = await request(worker, "/api/me", { host, token: sessionToken("user_alice") });
       expect(me.status).toBe(403);
+      const owner = await request(worker, "/api/me", { host, token: sessionToken("user_owner") });
+      expect(owner.status).toBe(200);
+      expect(owner.json).toMatchObject({ id: ids.owner, isAdmin: true });
     } finally {
       sql(`UPDATE users SET is_admin = 0 WHERE id = '${ids.alice}'`);
     }

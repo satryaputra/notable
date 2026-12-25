@@ -14,7 +14,7 @@ import type { Session } from "./auth";
 import * as identitiesRepo from "./db/repos/hosted-identities";
 import * as usersRepo from "./db/repos/users";
 import { resolveDeploymentConfig } from "./deployment";
-import { isGithubProvider, resolveOwnerUserId } from "./hosted-identity";
+import { isGithubProvider } from "./hosted-identity";
 import { now } from "./lib/util";
 import type { Env } from "./types";
 
@@ -181,22 +181,18 @@ export async function validateHostedSession(
     return { ok: false, reason: "unauthenticated" };
   }
 
-  const ownerGithubId = deployment.config.ownerGithubId;
-  if (ownerGithubId && githubId === ownerGithubId) {
-    const owner = await resolveOwnerUserId(env);
-    if (!owner.ok || owner.userId !== identity.user_id) {
-      return { ok: false, reason: "forbidden" };
-    }
-  }
-
   const row = await usersRepo.findById(env, identity.user_id);
   if (!row || row.disabled) return { ok: false, reason: "unauthenticated" };
-  if (row.is_admin && githubId !== ownerGithubId) {
+  // Initial linking requires exactly one admin. Once linked, a stray admin
+  // row must neither gain Owner privileges nor lock the verified Owner out.
+  if (Boolean(row.is_admin) !== (githubId === deployment.config.ownerGithubId)) {
     return { ok: false, reason: "forbidden" };
   }
 
   if ((identity.github_login ?? null) !== (githubLogin ?? null)) {
-    await identitiesRepo.updateLogin(env, identity.user_id, githubLogin, now());
+    await identitiesRepo.updateLogin(env, identity.user_id, githubLogin, now()).catch(() => {
+      // The display handle is optional and never used to authorize a session.
+    });
   }
   await recordHostedLoginBestEffort(env, row.id, clerkSessionId);
 

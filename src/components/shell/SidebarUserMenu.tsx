@@ -49,7 +49,7 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
     } else {
       toast.success("Signed out.");
     }
-    navigate("/login", { replace: true });
+    navigate(failed ? "/login?signOutFailed=1" : "/login", { replace: true });
   }
 
   return (

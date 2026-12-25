@@ -73,6 +73,13 @@ export function isImageMime(mime: string | null | undefined): boolean {
   return Boolean(mime?.toLowerCase().startsWith("image/"));
 }
 
+export function largestImageBytes(assets: readonly { contentType: string; bytes: Uint8Array }[]) {
+  return assets.reduce(
+    (max, asset) => (isImageMime(asset.contentType) ? Math.max(max, asset.bytes.byteLength) : max),
+    0,
+  );
+}
+
 function hostedLimits(env: Env): DeploymentLimits | null {
   const deployment = resolveDeploymentConfig(env);
   if (!deployment.ok || deployment.config.mode !== "hosted") return null;
@@ -306,9 +313,20 @@ export async function withQuota<T>(
 
   const needed = positive(delta);
   const holdId = await reserve(env, userId, needed);
+  // Keep live uploads and copies reserved. An interrupted request loses its
+  // timer, so the hold can still expire without manual intervention.
+  const renewal = setInterval(() => {
+    void env.DB.prepare("UPDATE hosted_quota_holds SET expires_at = ? WHERE id = ? AND user_id = ?")
+      .bind(now() + HOLD_TTL_MS, holdId, userId)
+      .run()
+      .catch(() => {
+        // Retry at the next interval before the lease expires.
+      });
+  }, HOLD_TTL_MS / 3);
   try {
     return await fn();
   } finally {
+    clearInterval(renewal);
     // An expired hold is ignored on the next reservation. Cleanup failure
     // must not turn a committed write into a retry or mask the original error.
     await releaseHold(env, userId, holdId).catch(() => {});

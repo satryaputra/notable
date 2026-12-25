@@ -722,6 +722,23 @@ describe("hosted account switching and logout", () => {
     );
   });
 
+  it("keeps the retry action available when Clerk still has a session after failed logout", async () => {
+    const client = await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<HostedLoginPage />} />
+          <Route path="/dashboard" element={<div>Dashboard home</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/login?signOutFailed=1",
+    );
+    await act(async () => {
+      client.setQueryData(keys.me, { id: "user_alice" });
+    });
+    await waitForText("Retry sign out");
+    expect(container.textContent).not.toContain("Dashboard home");
+  });
+
   it("clears local logout state when hosted signOut rejects", async () => {
     const warning = vi.spyOn(toast, "error");
     const success = vi.spyOn(toast, "success");

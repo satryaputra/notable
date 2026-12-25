@@ -50,8 +50,10 @@ import {
   uploadNoteAttachmentResponse,
 } from "../services/note-attachments";
 import {
+  assertMemberAttachmentSize,
   assertMemberDocumentSize,
   assertMemberUploadSize,
+  largestImageBytes,
   quotaErrorResponse,
   withQuota,
 } from "../services/quota";
@@ -696,6 +698,8 @@ r.post("/:id/assets", async (c) => {
 
   const nextBytes = nextManifest.assets.reduce((sum, asset) => sum + asset.size, 0);
   try {
+    const imageBytes = largestImageBytes(pending);
+    if (imageBytes) await assertMemberAttachmentSize(c.env, owner, imageBytes);
     await assertMemberDocumentSize(c.env, owner, nextBytes, row.size_bytes);
     return await withQuota(
       c.env,
@@ -783,6 +787,8 @@ r.post("/:id/assets/zip", async (c) => {
 
   const nextBytes = nextManifest.assets.reduce((sum, asset) => sum + asset.size, 0);
   try {
+    const imageBytes = largestImageBytes(pending);
+    if (imageBytes) await assertMemberAttachmentSize(c.env, owner, imageBytes);
     await assertMemberDocumentSize(c.env, owner, nextBytes, row.size_bytes);
     return await withQuota(
       c.env,

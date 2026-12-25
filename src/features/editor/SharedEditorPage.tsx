@@ -93,8 +93,7 @@ function SharedFileSession({
       setDownloadOverride({ key: downloadSourceKey, allowed });
       return allowed;
     } catch {
-      setDownloadOverride({ key: downloadSourceKey, allowed: false });
-      return false;
+      return null;
     }
   }, [token, fileId, downloadSourceKey]);
 
@@ -124,6 +123,10 @@ function SharedFileSession({
     recheckAllowDownload,
     onDownload: () => {
       void recheckAllowDownload().then((allowed) => {
+        if (allowed === null) {
+          toast.error("Could not verify download permissions. Please try again.");
+          return;
+        }
         if (!allowed) {
           toast.error("Downloads are disabled for this share");
           return;

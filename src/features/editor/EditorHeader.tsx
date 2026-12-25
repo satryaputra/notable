@@ -55,6 +55,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import { FileKindGlyph } from "@/components/icons/file-kind-icons";
 import { Kbd } from "@/components/shell/Kbd";
 import { Button } from "@/components/ui/button";
@@ -94,7 +95,7 @@ export interface EditorHeaderVisitor {
   allowDownload: boolean;
   onDownload?: () => void;
   /** Recheck the current grant before a visitor download or export. */
-  recheckAllowDownload?: () => Promise<boolean>;
+  recheckAllowDownload?: () => Promise<boolean | null>;
 }
 
 export interface EditorHeaderProps {
@@ -156,6 +157,8 @@ export function EditorHeader(props: EditorHeaderProps) {
       ...exporter,
       run: async () => {
         const allowed = await visitor.recheckAllowDownload?.();
+        if (allowed === null)
+          throw new Error("Could not verify download permissions. Please try again.");
         if (!allowed) throw new Error("Downloads are disabled for this share");
         await exporter.run();
       },
@@ -184,6 +187,7 @@ export function EditorHeader(props: EditorHeaderProps) {
       const allowed = current?.recheckAllowDownload
         ? await current.recheckAllowDownload()
         : (current?.allowDownload ?? false);
+      if (allowed === null) toast.error("Could not verify download permissions. Please try again.");
       if (!allowed || (bridgeRef.current.exporters?.length ?? 0) === 0) {
         setExportOpen(false);
         return;

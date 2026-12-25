@@ -3,6 +3,7 @@ import { DEFAULT_HOSTED_LIMITS } from "../deployment";
 import {
   allowsNoGrow,
   isImageMime,
+  largestImageBytes,
   mbToBytes,
   memberAttachmentCapBytes,
   memberDocumentCapBytes,
@@ -11,6 +12,15 @@ import {
 } from "./quota";
 
 describe("hosted quota helpers", () => {
+  it("checks the largest image in site uploads independently of the document size", () => {
+    expect(
+      largestImageBytes([
+        { contentType: "image/png", bytes: new Uint8Array(8) },
+        { contentType: "text/html", bytes: new Uint8Array(10) },
+        { contentType: "image/svg+xml", bytes: new Uint8Array(4) },
+      ]),
+    ).toBe(8);
+  });
   it("converts configured megabytes and keeps the tighter safety cap", () => {
     expect(mbToBytes(1)).toBe(1024 * 1024);
     expect(memberDocumentCapBytes(DEFAULT_HOSTED_LIMITS, SAFETY_DOCUMENT_BYTES)).toBe(

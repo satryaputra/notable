@@ -180,6 +180,20 @@ export async function browserJourney(base, fx, mode, opts) {
     await page.reload();
     await waitNote(page, "Visitor reading stays available.");
     await downloadButton.waitFor();
+    await page.route(
+      (url) => url.searchParams.get("permission") === "download",
+      (route) => route.fulfill({ status: 503 }),
+      { times: 1 },
+    );
+    await downloadButton.click();
+    await page
+      .getByText("Could not verify download permissions. Please try again.")
+      .first()
+      .waitFor();
+    check(
+      `${prefix} transient permission failure blocks download but allows retry`,
+      downloads.length === 0 && (await downloadButton.isVisible()),
+    );
     await setAllowDownload(fx.defaultFileShare.token, false);
     await downloadButton.click();
     await downloadButton.waitFor({ state: "hidden" });

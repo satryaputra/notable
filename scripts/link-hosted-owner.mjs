@@ -13,7 +13,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { getPlatformProxy } from "wrangler";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DEFAULT_CONFIG = path.join(ROOT, "wrangler.hosted.toml");
@@ -116,6 +115,7 @@ async function main() {
   const emptyEnv = path.join(emptyDir, "empty.env");
   writeFileSync(emptyEnv, "");
 
+  const { getPlatformProxy } = await import("wrangler");
   const proxy = await getPlatformProxy({
     configPath: args.config,
     persist: { path: path.join(persistTo, "v3") },

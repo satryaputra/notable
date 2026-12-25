@@ -9,21 +9,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function shareResponse(options: { allowDownload: boolean; status?: number }): Response {
-  const body = JSON.stringify({ kind: "notes", format: "markdown-v1", source: "# Hi" });
-  return new Response(body, {
-    status: options.status ?? 200,
-    headers: {
-      "content-type": "application/json",
-      "x-share-target-type": "file",
-      "x-share-allow-download": options.allowDownload ? "1" : "0",
-      "x-file-id": "file-1",
-      "x-file-name": "Note",
-      "x-file-kind": "notes",
-      "x-file-version": "1",
-      "x-file-updated-at": "1",
-      "x-file-has-thumb": "0",
-    },
+function shareResponse(options: { allowDownload: boolean }): Response {
+  return new Response(null, {
+    status: 204,
+    headers: { "x-share-allow-download": options.allowDownload ? "1" : "0" },
   });
 }
 
