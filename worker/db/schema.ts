@@ -103,19 +103,12 @@ export const hostedReservedNames = sqliteTable(
 );
 
 // ─── hosted_quota_usage ───────────────────────────────────────────────
-// Per-member committed + reserved hosted quotas. Trash is included in
-// the committed counters. See drizzle/0009_hosted_quota.sql.
+// Per-member revision protects measurements against concurrent writes.
 export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {
   user_id: text("user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
-  storage_bytes: integer("storage_bytes").notNull().default(0),
-  reserved_bytes: integer("reserved_bytes").notNull().default(0),
-  file_count: integer("file_count").notNull().default(0),
-  reserved_files: integer("reserved_files").notNull().default(0),
-  folder_count: integer("folder_count").notNull().default(0),
-  reserved_folders: integer("reserved_folders").notNull().default(0),
-  updated_at: integer("updated_at").notNull(),
+  revision: integer("revision").notNull().default(0),
 });
 
 // ─── hosted_quota_holds ───────────────────────────────────────────────

@@ -53,7 +53,7 @@ REGISTRATION_ENABLED = "false"
 # Clerk keys belong in `.dev.vars.hosted` / `--env-file`, never in this file:
 # CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY, CLERK_JWT_KEY, CLERK_ISSUER,
 # optional CLERK_API_URL, OWNER_GITHUB_ID.
-# MAX_* are parsed by the Worker but are not enforced yet (pending #22).
+# Hosted member limits. Existing safety caps apply to every account.
 MAX_STORAGE_MB = "100"
 MAX_DOCUMENT_MB = "10"
 MAX_ATTACHMENT_MB = "5"

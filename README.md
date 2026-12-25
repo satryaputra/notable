@@ -178,7 +178,7 @@ and fails closed.
 | `CLERK_JWT_KEY` | Hosted Clerk PEM public key used to verify session JWTs. Escape newlines as `\n`. |
 | `CLERK_ISSUER` | Expected Clerk token issuer for the hosted instance. |
 | `CLERK_API_URL` | Optional Clerk Backend API origin. Tests point this at a local mock; leave unset in real environments. |
-| `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted limit settings with defaults `100` / `10` / `5` / `500` / `100`. The Worker parses these settings. Changing them has no effect on existing upload caps or other write paths. [Issue #22](https://github.com/satryaputra/notable/issues/22) tracks quota enforcement. |
+| `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted member limits default to `100` / `10` / `5` / `500` / `100`. Storage includes note attachments, copies and Trash until purge. The Owner and self-hosted users retain the existing safety caps. [Issue #22](https://github.com/satryaputra/notable/issues/22) tracks the remaining usage UI. |
 
 All visitor share links are read-only in both editions. Legacy `write` rows
 are normalized to read at runtime and by migration `0005_read_only_shares.sql`;

@@ -576,6 +576,31 @@ describe("hosted member quota enforcement", () => {
     expect(await ownedFileCount("user_bob")).toBe(1);
   });
 
+  it("counts attachments on different notes together", async () => {
+    const ids: string[] = [];
+    for (const name of ["First", "Second"]) {
+      const note = await hosted("/api/files", "user_bob", {
+        method: "POST",
+        body: { name, kind: "notes" },
+      });
+      expect(note.status).toBe(200);
+      const id = (note.json as { id: string }).id;
+      ids.push(id);
+      const upload = await hosted(`/api/files/${id}/attachments?name=pic.png`, "user_bob", {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: "a".repeat(Math.floor(MB * 0.4)),
+      });
+      expect(upload.status).toBe(200);
+    }
+    const extra = await hosted(`/api/files/${ids[0]}/attachments?name=extra.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(extra.status).toBe(413);
+  });
+
   it("allows a non-growing edit at capacity and admits only one of two concurrent creates", async () => {
     const first = await hosted("/api/files", "user_alice", {
       method: "POST",

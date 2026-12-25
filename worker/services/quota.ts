@@ -195,7 +195,8 @@ export async function measureUsage(env: Env, userId: string): Promise<MeasuredUs
   const notes = owned.filter((file) => file.kind === "notes");
   let attachmentBytes = 0;
   await mapLimit(notes, MEASURE_NOTE_CONCURRENCY, async (note) => {
-    attachmentBytes += await noteAttachmentBytes(env, note.id);
+    const bytes = await noteAttachmentBytes(env, note.id);
+    attachmentBytes += bytes;
   });
 
   return {
@@ -203,45 +204,6 @@ export async function measureUsage(env: Env, userId: string): Promise<MeasuredUs
     fileCount: Number(files?.file_count ?? 0),
     folderCount: Number(folders?.folder_count ?? 0),
   };
-}
-
-async function quotaTablesReady(env: Env): Promise<boolean> {
-  try {
-    await env.DB.prepare(`SELECT user_id FROM hosted_quota_usage LIMIT 1`).first();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureUsageRow(env: Env, userId: string, ts: number): Promise<void> {
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO hosted_quota_usage (
-       user_id, storage_bytes, reserved_bytes, file_count, reserved_files,
-       folder_count, reserved_folders, updated_at
-     ) VALUES (?, 0, 0, 0, 0, 0, 0, ?)`,
-  )
-    .bind(userId, ts)
-    .run();
-}
-
-async function syncReservedFromHolds(env: Env, userId: string): Promise<void> {
-  await env.DB.prepare(
-    `UPDATE hosted_quota_usage
-     SET reserved_bytes = COALESCE((SELECT SUM(bytes) FROM hosted_quota_holds WHERE user_id = ?), 0),
-         reserved_files = COALESCE((SELECT SUM(files) FROM hosted_quota_holds WHERE user_id = ?), 0),
-         reserved_folders = COALESCE((SELECT SUM(folders) FROM hosted_quota_holds WHERE user_id = ?), 0)
-     WHERE user_id = ?`,
-  )
-    .bind(userId, userId, userId, userId)
-    .run();
-}
-
-async function reclaimExpiredHolds(env: Env, userId: string, ts: number): Promise<void> {
-  await env.DB.prepare(`DELETE FROM hosted_quota_holds WHERE user_id = ? AND expires_at <= ?`)
-    .bind(userId, ts)
-    .run();
-  await syncReservedFromHolds(env, userId);
 }
 
 function positive(delta: QuotaDelta): Required<QuotaDelta> {
@@ -252,152 +214,86 @@ function positive(delta: QuotaDelta): Required<QuotaDelta> {
   };
 }
 
-async function holdTotals(
-  env: Env,
-  userId: string,
-): Promise<{ bytes: number; files: number; folders: number; count: number }> {
-  const row = await env.DB.prepare(
-    `SELECT COALESCE(SUM(bytes), 0) AS bytes,
-            COALESCE(SUM(files), 0) AS files,
-            COALESCE(SUM(folders), 0) AS folders,
-            COUNT(*) AS count
-     FROM hosted_quota_holds WHERE user_id = ?`,
-  )
-    .bind(userId)
-    .first<{ bytes: number; files: number; folders: number; count: number }>();
-  return {
-    bytes: Number(row?.bytes ?? 0),
-    files: Number(row?.files ?? 0),
-    folders: Number(row?.folders ?? 0),
-    count: Number(row?.count ?? 0),
-  };
-}
-
-async function tryReserve(
-  env: Env,
-  userId: string,
-  delta: Required<QuotaDelta>,
-  limits: DeploymentLimits,
-): Promise<string | null> {
-  const ts = now();
-  await ensureUsageRow(env, userId, ts);
-  await reclaimExpiredHolds(env, userId, ts);
-
-  const current = await env.DB.prepare(
-    `SELECT updated_at FROM hosted_quota_usage WHERE user_id = ?`,
-  )
-    .bind(userId)
-    .first<{ updated_at: number }>();
-  const previousUpdatedAt = Number(current?.updated_at ?? ts);
-
-  const measured = await measureUsage(env, userId);
-  const holds = await holdTotals(env, userId);
-  const maxBytes = mbToBytes(limits.maxStorageMb);
-  const fits =
-    measured.storageBytes + holds.bytes + delta.bytes <= maxBytes &&
-    measured.fileCount + holds.files + delta.files <= limits.maxFiles &&
-    measured.folderCount + holds.folders + delta.folders <= limits.maxFolders &&
-    holds.count < MAX_CONCURRENT_WRITES;
-
-  if (!fits) return null;
-
-  const holdId = newId();
-  await env.DB.prepare(
-    `INSERT INTO hosted_quota_holds (id, user_id, bytes, files, folders, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(holdId, userId, delta.bytes, delta.files, delta.folders, ts, ts + HOLD_TTL_MS)
-    .run();
-
-  const reserved = await holdTotals(env, userId);
-  const claimed = await env.DB.prepare(
-    `UPDATE hosted_quota_usage
-     SET storage_bytes = ?,
-         file_count = ?,
-         folder_count = ?,
-         reserved_bytes = ?,
-         reserved_files = ?,
-         reserved_folders = ?,
-         updated_at = ?
-     WHERE user_id = ? AND updated_at = ?`,
-  )
-    .bind(
-      measured.storageBytes,
-      measured.fileCount,
-      measured.folderCount,
-      reserved.bytes,
-      reserved.files,
-      reserved.folders,
-      ts === previousUpdatedAt ? ts + 1 : ts,
-      userId,
-      previousUpdatedAt,
-    )
-    .run();
-
-  if (!claimed.meta.changes) {
-    await env.DB.prepare(`DELETE FROM hosted_quota_holds WHERE id = ?`).bind(holdId).run();
-    await syncReservedFromHolds(env, userId);
-    return null;
-  }
-  return holdId;
-}
-
+// The revision changes in the same D1 transaction as every hold insertion
+// and release. A stale measurement cannot claim space after another write.
 async function reserve(env: Env, userId: string, delta: Required<QuotaDelta>): Promise<string> {
-  if (!(await quotaTablesReady(env))) {
-    throw new QuotaError(503, "hosted quota store is unavailable");
-  }
   const limits = await requireLimits(env);
+  await env.DB.prepare("INSERT OR IGNORE INTO hosted_quota_usage (user_id) VALUES (?)")
+    .bind(userId)
+    .run();
 
   for (let attempt = 0; attempt < RESERVE_ATTEMPTS; attempt++) {
-    const holdId = await tryReserve(env, userId, delta, limits);
-    if (holdId) return holdId;
-    if (attempt < RESERVE_ATTEMPTS - 1) {
-      await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
+    const snapshot = await env.DB.prepare(
+      `SELECT u.revision, COUNT(h.id) AS count, COALESCE(SUM(h.bytes), 0) AS bytes,
+              COALESCE(SUM(h.files), 0) AS files, COALESCE(SUM(h.folders), 0) AS folders
+       FROM hosted_quota_usage u LEFT JOIN hosted_quota_holds h
+       ON h.user_id = u.user_id AND h.expires_at > ?
+       WHERE u.user_id = ? GROUP BY u.user_id, u.revision`,
+    )
+      .bind(now(), userId)
+      .first<Required<QuotaDelta> & { count: number; revision: number }>();
+    if (!snapshot) throw new QuotaError(503, "hosted quota store is unavailable");
+    if (snapshot.count >= MAX_CONCURRENT_WRITES) {
+      throw new QuotaError(429, "too many concurrent writes");
     }
-  }
 
-  const measured = await measureUsage(env, userId);
-  const holds = await holdTotals(env, userId);
-  if (holds.count >= MAX_CONCURRENT_WRITES) {
-    throw new QuotaError(429, "too many concurrent writes");
+    const measured = await measureUsage(env, userId);
+    if (delta.files && measured.fileCount + snapshot.files + delta.files > limits.maxFiles) {
+      throw new QuotaError(413, `file quota exceeded (max ${limits.maxFiles})`);
+    }
+    if (
+      delta.folders &&
+      measured.folderCount + snapshot.folders + delta.folders > limits.maxFolders
+    ) {
+      throw new QuotaError(413, `folder quota exceeded (max ${limits.maxFolders})`);
+    }
+    if (
+      delta.bytes &&
+      measured.storageBytes + snapshot.bytes + delta.bytes > mbToBytes(limits.maxStorageMb)
+    ) {
+      throw new QuotaError(413, `storage quota exceeded (max ${limits.maxStorageMb} MB)`);
+    }
+
+    const holdId = newId();
+    const ts = now();
+    const [, inserted] = await env.DB.batch([
+      env.DB.prepare("DELETE FROM hosted_quota_holds WHERE user_id = ? AND expires_at <= ?").bind(
+        userId,
+        ts,
+      ),
+      env.DB.prepare(
+        `INSERT INTO hosted_quota_holds (id, user_id, bytes, files, folders, created_at, expires_at)
+         SELECT ?, user_id, ?, ?, ?, ?, ? FROM hosted_quota_usage
+         WHERE user_id = ? AND revision = ?`,
+      ).bind(
+        holdId,
+        delta.bytes,
+        delta.files,
+        delta.folders,
+        ts,
+        ts + HOLD_TTL_MS,
+        userId,
+        snapshot.revision,
+      ),
+      env.DB.prepare(
+        "UPDATE hosted_quota_usage SET revision = revision + 1 WHERE user_id = ? AND revision = ?",
+      ).bind(userId, snapshot.revision),
+    ]);
+    if (inserted.meta.changes) return holdId;
   }
-  if (measured.fileCount + holds.files + delta.files > limits.maxFiles) {
-    throw new QuotaError(413, `file quota exceeded (max ${limits.maxFiles})`);
-  }
-  if (measured.folderCount + holds.folders + delta.folders > limits.maxFolders) {
-    throw new QuotaError(413, `folder quota exceeded (max ${limits.maxFolders})`);
-  }
-  throw new QuotaError(413, `storage quota exceeded (max ${limits.maxStorageMb} MB)`);
+  throw new QuotaError(429, "concurrent quota changes, please retry");
 }
 
 async function releaseHold(env: Env, userId: string, holdId: string): Promise<void> {
-  await env.DB.prepare(`DELETE FROM hosted_quota_holds WHERE id = ? AND user_id = ?`)
-    .bind(holdId, userId)
-    .run();
-  const measured = await measureUsage(env, userId);
-  const holds = await holdTotals(env, userId);
-  await env.DB.prepare(
-    `UPDATE hosted_quota_usage
-     SET storage_bytes = ?,
-         file_count = ?,
-         folder_count = ?,
-         reserved_bytes = ?,
-         reserved_files = ?,
-         reserved_folders = ?,
-         updated_at = ?
-     WHERE user_id = ?`,
-  )
-    .bind(
-      measured.storageBytes,
-      measured.fileCount,
-      measured.folderCount,
-      holds.bytes,
-      holds.files,
-      holds.folders,
-      now(),
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM hosted_quota_holds WHERE id = ? AND user_id = ?").bind(
+      holdId,
       userId,
-    )
-    .run();
+    ),
+    env.DB.prepare("UPDATE hosted_quota_usage SET revision = revision + 1 WHERE user_id = ?").bind(
+      userId,
+    ),
+  ]);
 }
 
 export async function withQuota<T>(
@@ -411,11 +307,10 @@ export async function withQuota<T>(
   const needed = positive(delta);
   const holdId = await reserve(env, userId, needed);
   try {
-    const result = await fn();
-    await releaseHold(env, userId, holdId);
-    return result;
-  } catch (error) {
+    return await fn();
+  } finally {
+    // An expired hold is ignored on the next reservation. Cleanup failure
+    // must not turn a committed write into a retry or mask the original error.
     await releaseHold(env, userId, holdId).catch(() => {});
-    throw error;
   }
 }

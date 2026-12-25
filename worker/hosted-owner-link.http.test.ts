@@ -573,7 +573,7 @@ beforeAll(async () => {
   await worker.stop();
   worker = null;
 
-  copyMigrations(8);
+  copyMigrations(Number.MAX_SAFE_INTEGER);
   applyMigrations();
   await startClerkApi();
   accounts.set(OWNER_CLERK_ID, {

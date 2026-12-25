@@ -1,4 +1,4 @@
--- 0009_hosted_quota — hosted member usage counters and in-flight holds.
+-- 0009_hosted_quota — hosted member usage revisions and in-flight holds.
 --
 -- Additive only. Self-hosted installs apply the tables and leave them
 -- empty because quota enforcement is skipped outside hosted member
@@ -7,13 +7,7 @@
 
 CREATE TABLE `hosted_quota_usage` (
 	`user_id` text PRIMARY KEY NOT NULL,
-	`storage_bytes` integer NOT NULL DEFAULT 0,
-	`reserved_bytes` integer NOT NULL DEFAULT 0,
-	`file_count` integer NOT NULL DEFAULT 0,
-	`reserved_files` integer NOT NULL DEFAULT 0,
-	`folder_count` integer NOT NULL DEFAULT 0,
-	`reserved_folders` integer NOT NULL DEFAULT 0,
-	`updated_at` integer NOT NULL,
+	`revision` integer NOT NULL DEFAULT 0,
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
