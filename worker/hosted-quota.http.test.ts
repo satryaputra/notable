@@ -47,8 +47,12 @@ let clerkApi: http.Server | null = null;
 let clerkApiUrl = "";
 let worker: Unstable_DevWorker | null = null;
 let selfHostedWorker: Unstable_DevWorker | null = null;
+let imageWorker: Unstable_DevWorker | null = null;
 let host = "";
 let origin = "";
+let imageHost = "";
+let imageOrigin = "";
+let imagePersistDir = "";
 
 function wranglerEnv(): NodeJS.ProcessEnv {
   return {
@@ -81,6 +85,23 @@ function sql(command: string, persist = persistDir): void {
     persist,
     "--command",
     command,
+  ]);
+}
+
+function sqlFile(contents: string, persist = persistDir): void {
+  const file = path.join(tempRoot, `seed-${Date.now()}-${Math.random().toString(16).slice(2)}.sql`);
+  writeFileSync(file, contents);
+  runWrangler([
+    "d1",
+    "execute",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    persist,
+    "--file",
+    file,
   ]);
 }
 
@@ -194,12 +215,12 @@ function signJwt(payload: Record<string, unknown>): string {
   return `${header}.${body}.${signature}`;
 }
 
-function sessionToken(clerkUserId: string): string {
+function sessionToken(clerkUserId: string, audience = origin): string {
   const now = Math.floor(Date.now() / 1000);
   return signJwt({
     sub: clerkUserId,
     iss: ISSUER,
-    azp: origin,
+    azp: audience,
     iat: now,
     nbf: now - 5,
     exp: now + 120,
@@ -306,17 +327,25 @@ function pngBytes(size: number): Buffer {
   return Buffer.concat([PNG_1X1, Buffer.alloc(size - PNG_1X1.byteLength)]);
 }
 
-function seedUser(id: string, email: string, admin: boolean): void {
+function seedUser(id: string, email: string, admin: boolean, persist = persistDir): void {
   const ts = Date.now();
   sql(
     `INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES ('${id}', '${email}', 'unusable-hosted-hash', 'Hosted', 'User', ${admin ? 1 : 0}, 0, ${ts}, ${ts}, NULL)`,
+    persist,
   );
 }
 
-function seedIdentity(userId: string, clerkUserId: string, githubId: string, login: string): void {
+function seedIdentity(
+  userId: string,
+  clerkUserId: string,
+  githubId: string,
+  login: string,
+  persist = persistDir,
+): void {
   const ts = Date.now();
   sql(
     `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('${userId}', '${clerkUserId}', '${githubId}', '${login}', ${ts}, ${ts})`,
+    persist,
   );
 }
 
@@ -325,6 +354,44 @@ function wipeMembers(): void {
   sql(
     `DELETE FROM file_storage_bytes WHERE file_id IN (SELECT id FROM files WHERE owner IN (${owners})); DELETE FROM files WHERE owner IN (${owners}); DELETE FROM folders WHERE owner IN (${owners}); DELETE FROM hosted_quota_holds WHERE user_id IN (${owners}); DELETE FROM hosted_quota_usage WHERE user_id IN (${owners}); DELETE FROM hosted_rate_limits WHERE key LIKE 'write:%';`,
   );
+  if (imagePersistDir) {
+    sql(
+      `DELETE FROM file_storage_bytes WHERE file_id IN (SELECT id FROM files WHERE owner IN (${owners})); DELETE FROM files WHERE owner IN (${owners}); DELETE FROM folders WHERE owner IN (${owners}); DELETE FROM hosted_quota_holds WHERE user_id IN (${owners}); DELETE FROM hosted_quota_usage WHERE user_id IN (${owners}); DELETE FROM hosted_rate_limits WHERE key LIKE 'write:%';`,
+      imagePersistDir,
+    );
+  }
+}
+
+function seedOwnedFiles(
+  owner: string,
+  prefix: string,
+  count: number,
+  options: { knownCounters?: boolean; persist?: string } = {},
+): void {
+  const persist = options.persist ?? persistDir;
+  const ts = Date.now();
+  const statements: string[] = [];
+  for (let start = 0; start < count; start += 50) {
+    const end = Math.min(count, start + 50);
+    const files: string[] = [];
+    const counters: string[] = [];
+    for (let i = start; i < end; i += 1) {
+      const id = `${prefix}-${i}`;
+      files.push(
+        `('${id}', '${owner}', NULL, 'Bulk ${i}', 'notes', 1, 48, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+      );
+      counters.push(`('${id}', 0, 0)`);
+    }
+    statements.push(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ${files.join(",")};`,
+    );
+    if (options.knownCounters) {
+      statements.push(
+        `INSERT INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes) VALUES ${counters.join(",")};`,
+      );
+    }
+  }
+  sqlFile(statements.join("\n"), persist);
 }
 
 async function ownedFileCount(clerkUserId: string): Promise<number> {
@@ -361,10 +428,25 @@ async function hosted(
   });
 }
 
+async function imageHosted(
+  pathname: string,
+  clerkUserId: string,
+  options: RequestOptions = {},
+): Promise<HttpResult> {
+  if (!imageWorker) throw new Error("image worker missing");
+  return await request(imageWorker, pathname, {
+    ...options,
+    host: imageHost,
+    token: sessionToken(clerkUserId, imageOrigin),
+    headers: { origin: imageOrigin, ...(options.headers ?? {}) },
+  });
+}
+
 beforeAll(async () => {
   tempRoot = mkdtempSync(path.join(tmpdir(), "notable-hosted-quota-"));
   persistDir = path.join(tempRoot, "state");
   selfHostedPersistDir = path.join(tempRoot, "self-hosted");
+  imagePersistDir = path.join(tempRoot, "image-bounds");
   assetsDir = path.join(tempRoot, "assets");
   emptyEnvFile = path.join(tempRoot, "empty.env");
   mkdirSync(assetsDir, { recursive: true });
@@ -393,6 +475,17 @@ beforeAll(async () => {
     "--persist-to",
     selfHostedPersistDir,
   ]);
+  runWrangler([
+    "d1",
+    "migrations",
+    "apply",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    imagePersistDir,
+  ]);
 
   await startClerkApi();
   accounts.set("user_owner", {
@@ -411,22 +504,29 @@ beforeAll(async () => {
     githubLogin: "bob-notes",
   });
 
-  seedUser(ids.owner, "owner@hosted-quota.test", true);
-  seedUser(ids.alice, "alice@hosted-quota.test", false);
-  seedUser(ids.bob, "bob@hosted-quota.test", false);
-  seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra");
-  seedIdentity(ids.alice, "user_alice", "2001", "alice-notes");
-  seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
-  const claimedAt = Date.now();
-  sql(
-    `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${claimedAt})`,
-  );
-  sql(
-    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('alice-notes', '${ids.alice}', NULL, ${claimedAt})`,
-  );
-  sql(
-    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('bob-notes', '${ids.bob}', NULL, ${claimedAt})`,
-  );
+  const seedHostedAccounts = (persist: string) => {
+    seedUser(ids.owner, "owner@hosted-quota.test", true, persist);
+    seedUser(ids.alice, "alice@hosted-quota.test", false, persist);
+    seedUser(ids.bob, "bob@hosted-quota.test", false, persist);
+    seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra", persist);
+    seedIdentity(ids.alice, "user_alice", "2001", "alice-notes", persist);
+    seedIdentity(ids.bob, "user_bob", "2002", "bob-notes", persist);
+    const claimedAt = Date.now();
+    sql(
+      `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${claimedAt})`,
+      persist,
+    );
+    sql(
+      `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('alice-notes', '${ids.alice}', NULL, ${claimedAt})`,
+      persist,
+    );
+    sql(
+      `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('bob-notes', '${ids.bob}', NULL, ${claimedAt})`,
+      persist,
+    );
+  };
+  seedHostedAccounts(persistDir);
+  seedHostedAccounts(imagePersistDir);
 
   const port = await getFreePort();
   host = `localhost:${port}`;
@@ -486,11 +586,46 @@ beforeAll(async () => {
       showInteractiveDevSession: false,
     },
   });
-}, 180_000);
+
+  const imagePort = await getFreePort();
+  imageHost = `localhost:${imagePort}`;
+  imageOrigin = `http://${imageHost}`;
+  imageWorker = await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
+    config: WRANGLER_CONFIG,
+    envFiles: [emptyEnvFile],
+    persistTo: imagePersistDir,
+    assets: assetsDir,
+    port: imagePort,
+    local: true,
+    vars: {
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: imageOrigin,
+      REGISTRATION_ENABLED: "false",
+      OWNER_GITHUB_ID,
+      SESSION_SECRET,
+      CLERK_SECRET_KEY: CLERK_SECRET,
+      CLERK_PUBLISHABLE_KEY: CLERK_PUBLISHABLE,
+      CLERK_JWT_KEY: JWT_KEY,
+      CLERK_ISSUER: ISSUER,
+      CLERK_API_URL: clerkApiUrl,
+      MAX_STORAGE_MB: "4",
+      MAX_DOCUMENT_MB: "2",
+      MAX_ATTACHMENT_MB: "1",
+      MAX_FILES: "8",
+      MAX_FOLDERS: "4",
+    },
+    logLevel: "none",
+    experimental: {
+      disableExperimentalWarning: true,
+      showInteractiveDevSession: false,
+    },
+  });
+}, 240_000);
 
 afterAll(async () => {
   await worker?.stop();
   await selfHostedWorker?.stop();
+  await imageWorker?.stop();
   await new Promise<void>((resolve) => clerkApi?.close(() => resolve()) ?? resolve());
   if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
 });
@@ -1071,8 +1206,8 @@ describe("hosted member quota enforcement", () => {
     expect(attachment.status).toBe(200);
 
     sql(`UPDATE file_storage_bytes SET attachment_bytes = 0 WHERE file_id = '${fileId}'`);
-    const usage = usageOf(await hosted("/api/me", "user_bob"));
-    expect(usage.storageBytes).toBe(sizeBytes + attachmentBytes);
+    const stale = usageOf(await hosted("/api/me", "user_bob"));
+    expect(stale.storageBytes).toBe(sizeBytes);
 
     const extra = await hosted(`/api/files/${fileId}/attachments?name=extra.png`, "user_bob", {
       method: "POST",
@@ -1080,6 +1215,54 @@ describe("hosted member quota enforcement", () => {
       body: pngBytes(Math.floor(MB * 0.7)),
     });
     expect(extra.status).toBe(413);
+    const listed = await hosted(`/api/files/${fileId}/attachments`, "user_bob");
+    expect((listed.json as { attachments: unknown[] }).attachments).toHaveLength(1);
+    const usage = usageOf(await hosted("/api/me", "user_bob"));
+    expect(usage.storageBytes).toBe(sizeBytes + attachmentBytes);
+  });
+
+  it("lets a member read usage and save with 500 known files without rewriting counters", async () => {
+    const created = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Live note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    seedOwnedFiles(ids.alice, "bulk-alice", 499, { knownCounters: true });
+
+    sql(`CREATE TRIGGER reject_known_storage_rewrite BEFORE UPDATE ON file_storage_bytes
+         WHEN OLD.thumb_bytes IS NOT NULL AND OLD.attachment_bytes IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'known storage counters must not be rewritten'); END;`);
+    try {
+      const me = await hosted("/api/me", "user_alice");
+      expect(me.status).toBe(200);
+      expect(usageOf(me).fileCount).toBe(500);
+
+      const readable = await hosted(`/api/files/${fileId}`, "user_alice");
+      expect(readable.status).toBe(200);
+
+      const saved = await hosted(`/api/files/${fileId}`, "user_alice", {
+        method: "PUT",
+        body: notesBlob("saved"),
+      });
+      expect(saved.status).toBe(200);
+    } finally {
+      sql("DROP TRIGGER IF EXISTS reject_known_storage_rewrite");
+    }
+  });
+
+  it("does not block Owner sign-in when legacy files have no storage counters", async () => {
+    seedOwnedFiles(ids.owner, "legacy-owner", 500);
+    sql(`CREATE TRIGGER reject_owner_storage_backfill BEFORE INSERT ON file_storage_bytes
+         BEGIN SELECT RAISE(ABORT, 'owner sign-in must not backfill storage'); END;`);
+    try {
+      const me = await hosted("/api/me", "user_owner");
+      expect(me.status).toBe(200);
+      expect(usageOf(me).fileCount).toBe(500);
+      expect(usageOf(me).limits).toBeNull();
+    } finally {
+      sql("DROP TRIGGER IF EXISTS reject_owner_storage_backfill");
+    }
   });
 
   it("does not leave an attachment or stranded usage after a failed metadata commit", async () => {
@@ -1211,6 +1394,75 @@ describe("hosted member quota enforcement", () => {
     const me = await hosted("/api/me", "user_owner");
     expect(me.status).toBe(200);
     expect(usageOf(me).limits).toBeNull();
+  });
+});
+
+describe("hosted image size boundaries", () => {
+  it("accepts an image below the cap while total storage stays higher", async () => {
+    const created = await imageHosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Below cap", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const uploaded = await imageHosted(
+      `/api/files/${fileId}/attachments?name=below.png`,
+      "user_bob",
+      {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(MB - 1),
+      },
+    );
+    expect(uploaded.status).toBe(200);
+    const usage = usageOf(await imageHosted("/api/me", "user_bob"));
+    expect(usage.limits?.maxAttachmentBytes).toBe(MB);
+    expect(usage.limits?.maxStorageBytes).toBe(4 * MB);
+    expect(usage.storageBytes).toBeLessThan(4 * MB);
+    expect(usage.storageBytes).toBeGreaterThan(MB - 1);
+  });
+
+  it("accepts an image at the cap while total storage stays higher", async () => {
+    const created = await imageHosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "At cap", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const uploaded = await imageHosted(`/api/files/${fileId}/attachments?name=at.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(MB),
+    });
+    expect(uploaded.status).toBe(200);
+    const usage = usageOf(await imageHosted("/api/me", "user_bob"));
+    expect(usage.limits?.maxStorageBytes).toBe(4 * MB);
+    expect(usage.storageBytes).toBeLessThan(4 * MB);
+    expect(usage.storageBytes).toBeGreaterThanOrEqual(MB);
+  });
+
+  it("refuses an image above the cap while total storage stays higher", async () => {
+    const created = await imageHosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Above cap", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const uploaded = await imageHosted(
+      `/api/files/${fileId}/attachments?name=above.png`,
+      "user_bob",
+      {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(MB + 1),
+      },
+    );
+    expect(uploaded.status).toBe(413);
+    const listed = await imageHosted(`/api/files/${fileId}/attachments`, "user_bob");
+    expect(listed.json).toEqual({ attachments: [] });
+    const usage = usageOf(await imageHosted("/api/me", "user_bob"));
+    expect(usage.limits?.maxStorageBytes).toBe(4 * MB);
+    expect(usage.storageBytes).toBeLessThan(MB);
   });
 });
 
