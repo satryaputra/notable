@@ -19,8 +19,8 @@ import { chunk, inIds, notTrashed } from "../db/filters";
 import * as foldersRepo from "../db/repos/folders";
 import { MAX_DEPTH } from "../db/repos/folders";
 import {
-  assertMemberEmbeddedImages,
   assertMemberMayCreateKind,
+  assertMemberStoredDocument,
   assertMemberSupportedImage,
   FilePolicyError,
   hostedFileRestrictionsApply,
@@ -263,7 +263,7 @@ export async function duplicateItems(
         const blob = await env.R2.get(r2FileKey(plan.src.id));
         if (blob) {
           try {
-            await assertMemberEmbeddedImages(env, owner, await blob.text());
+            await assertMemberStoredDocument(env, owner, await blob.text());
           } catch (error) {
             if (error instanceof FilePolicyError) {
               throw new DuplicateError(error.status, error.message);

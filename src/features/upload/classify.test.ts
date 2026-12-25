@@ -56,6 +56,7 @@ describe("sniffMatches", () => {
     expect(sniffMatches("drawio-xml", '<?xml version="1.0"?><mxfile host="x">')).toBe(true);
     expect(sniffMatches("drawio-xml", "<mxGraphModel dx='1'><root/></mxGraphModel>")).toBe(true);
     expect(sniffMatches("drawio-xml", "<rss><channel/></rss>")).toBe(false);
+    expect(sniffMatches("drawio-xml", "<rss><mxfile></mxfile></rss>")).toBe(false);
   });
 });
 

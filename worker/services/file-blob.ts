@@ -9,8 +9,8 @@ import * as filesRepo from "../db/repos/files";
 import * as sharesRepo from "../db/repos/shares";
 import * as tagsRepo from "../db/repos/tags";
 import {
-  assertMemberEmbeddedImages,
   assertMemberMayCreateKind,
+  assertMemberStoredDocument,
   FilePolicyError,
 } from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
@@ -346,7 +346,7 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
   if (validationError) return errorResponse(400, validationError);
 
   try {
-    await assertMemberEmbeddedImages(env, row.owner, parsed);
+    await assertMemberStoredDocument(env, row.owner, parsed);
     await assertMemberDocumentSize(env, row.owner, buf.byteLength, row.size_bytes);
     return await withQuota(
       env,
@@ -407,7 +407,7 @@ export async function createFile(
   } = {},
 ): Promise<FileMeta> {
   await assertMemberMayCreateKind(env, owner, kind);
-  if (opts.seed) await assertMemberEmbeddedImages(env, owner, opts.seed);
+  if (opts.seed) await assertMemberStoredDocument(env, owner, opts.seed);
   const id = newId();
   const ts = now();
   const safe = (name || "Untitled").slice(0, 200);

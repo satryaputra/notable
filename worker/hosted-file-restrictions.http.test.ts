@@ -541,6 +541,27 @@ describe("hosted member file restrictions (T07)", () => {
     );
     expect(fakeDiagram.status).toBe(400);
 
+    const substringDiagram = await hosted(
+      "/api/files/import?name=wrapped.drawio&kind=drawio",
+      "user_alice",
+      {
+        method: "POST",
+        headers: { "content-type": "application/xml" },
+        body: "<rss><mxfile></mxfile></rss>",
+      },
+    );
+    expect(substringDiagram.status).toBe(400);
+
+    const htmlAsMarkdown = await hosted("/api/files/import?name=site.md&kind=notes", "user_alice", {
+      method: "POST",
+      headers: { "content-type": "text/markdown" },
+      body: "<!doctype html><html><body>site</body></html>",
+    });
+    expect(htmlAsMarkdown.status).toBe(400);
+
+    const listedAfterImport = await hosted("/api/files", "user_alice");
+    expect((listedAfterImport.json as { files: unknown[] }).files).toHaveLength(3);
+
     const fakeScene = await hosted("/api/files/import?name=notes.excalidraw", "user_alice", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -603,6 +624,13 @@ describe("hosted member file restrictions (T07)", () => {
     });
     expect(gif.status).toBe(415);
 
+    const truncated = await hosted(`/api/files/${noteId}/attachments?name=stub.png`, "user_alice", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: PNG.subarray(0, 8),
+    });
+    expect(truncated.status).toBe(415);
+
     const oversized = Buffer.concat([PNG, Buffer.alloc(5 * MB)]);
     const tooBig = await hosted(`/api/files/${noteId}/attachments?name=huge.png`, "user_alice", {
       method: "POST",
@@ -647,9 +675,76 @@ describe("hosted member file restrictions (T07)", () => {
 
     const ok = await hosted(`/api/files/${noteId}`, "user_alice", {
       method: "PUT",
-      body: notesBlob(`![png](data:image/png;base64,${PNG.toString("base64")})`),
+      body: notesBlob(
+        `![png](data:image/png;base64,${PNG.toString("base64")})\n![jpeg](data:image/jpeg;base64,${JPEG.toString("base64")})`,
+      ),
     });
     expect(ok.status).toBe(200);
+
+    const legitimate = await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PUT",
+      body: notesBlob("# Title\n\nKeep `data:image/png;base64` as ordinary text.\n"),
+    });
+    expect(legitimate.status).toBe(200);
+
+    const nonBase64 = await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PUT",
+      body: notesBlob("![png](data:image/png,iVBORw0KGgo)"),
+    });
+    expect(nonBase64.status).toBe(415);
+
+    const truncated = await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PUT",
+      body: notesBlob(`![png](data:image/png;base64,${PNG.subarray(0, 8).toString("base64")})`),
+    });
+    expect(truncated.status).toBe(415);
+
+    const htmlSave = await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PUT",
+      body: notesBlob("<!doctype html><html><body>site</body></html>"),
+    });
+    expect(htmlSave.status).toBe(400);
+
+    const diagram = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Board", kind: "drawio" },
+    });
+    const diagramId = (diagram.json as { id: string }).id;
+    const wrapped = await hosted(`/api/files/${diagramId}`, "user_alice", {
+      method: "PUT",
+      body: JSON.stringify({ kind: "drawio", xml: "<rss><mxfile></mxfile></rss>" }),
+    });
+    expect(wrapped.status).toBe(400);
+  });
+
+  it("checks every embedded image across concurrent member saves", async () => {
+    const first = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Concurrent A", kind: "notes" },
+    });
+    const second = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Concurrent B", kind: "notes" },
+    });
+    const firstId = (first.json as { id: string }).id;
+    const secondId = (second.json as { id: string }).id;
+    const png = PNG.toString("base64");
+    const [ok, blocked] = await Promise.all([
+      hosted(`/api/files/${firstId}`, "user_alice", {
+        method: "PUT",
+        body: notesBlob(
+          `![one](data:image/png;base64,${png})\n![two](data:image/png;base64,${png})`,
+        ),
+      }),
+      hosted(`/api/files/${secondId}`, "user_alice", {
+        method: "PUT",
+        body: notesBlob(
+          `![png](data:image/png;base64,${png})\n![gif](data:image/gif;base64,${GIF.toString("base64")})`,
+        ),
+      }),
+    ]);
+    expect(ok.status).toBe(200);
+    expect(blocked.status).toBe(415);
   });
 
   it("blocks HTML sites, generic uploads, attachment copies and site assets for regular members", async () => {
@@ -767,6 +862,44 @@ describe("hosted member file restrictions (T07)", () => {
     expect(copy.status).toBe(200);
   });
 
+  it("refuses copies of notes and diagrams whose stored content fails member checks", async () => {
+    const ts = Date.now();
+    const htmlNoteId = "seeded-html-note";
+    const htmlSource = JSON.stringify({
+      kind: "notes",
+      format: "markdown-v1",
+      source: "<!doctype html><html><body>site</body></html>",
+    });
+    sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('${htmlNoteId}', '${ids.alice}', NULL, 'HTML note', 'notes', 1, ${htmlSource.length}, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+    );
+    putR2(`scenes/${htmlNoteId}.json`, Buffer.from(htmlSource));
+
+    const htmlCopy = await hosted("/api/items/duplicate", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: htmlNoteId }] },
+    });
+    expect(htmlCopy.status).toBe(400);
+
+    const wrappedId = "seeded-wrapped-diagram";
+    const wrappedXml = JSON.stringify({ kind: "drawio", xml: "<rss><mxfile></mxfile></rss>" });
+    sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('${wrappedId}', '${ids.alice}', NULL, 'Wrapped', 'drawio', 1, ${wrappedXml.length}, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+    );
+    putR2(`scenes/${wrappedId}.json`, Buffer.from(wrappedXml));
+
+    const wrappedCopy = await hosted("/api/items/duplicate", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: wrappedId }] },
+    });
+    expect(wrappedCopy.status).toBe(400);
+
+    const listed = await hosted("/api/files", "user_alice");
+    expect(
+      ((listed.json as { files: Array<{ id: string }> }).files ?? []).map((file) => file.id).sort(),
+    ).toEqual([htmlNoteId, wrappedId].sort());
+  });
+
   it("refuses nested copies of unsupported attachments and HTML sites", async () => {
     const folder = await hosted("/api/folders", "user_alice", {
       method: "POST",
@@ -865,6 +998,12 @@ describe("hosted Owner and self-hosted file capabilities", () => {
       body: GIF,
     });
     expect(gif.status).toBe(200);
+
+    const ownerMarkdown = await hosted(`/api/files/${noteId}`, "user_owner", {
+      method: "PUT",
+      body: notesBlob("<!doctype html><html><body>owner</body></html>"),
+    });
+    expect(ownerMarkdown.status).toBe(200);
   });
 
   it("keeps generic uploads and HTML sites for self-hosted users", async () => {
@@ -899,5 +1038,11 @@ describe("hosted Owner and self-hosted file capabilities", () => {
       body: GIF,
     });
     expect(gif.status).toBe(200);
+
+    const localMarkdown = await selfHosted(`/api/files/${noteId}`, cookie, {
+      method: "PUT",
+      body: notesBlob("<!doctype html><html><body>local</body></html>"),
+    });
+    expect(localMarkdown.status).toBe(200);
   });
 });

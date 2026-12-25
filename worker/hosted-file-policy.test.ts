@@ -41,6 +41,21 @@ describe("hosted member image bytes", () => {
     );
     expect(assertMemberImageBytes(PNG, "image/png", PNG.byteLength - 1)).toMatch(/too large/i);
   });
+
+  it("rejects truncated signature-only images while accepting complete fixtures", () => {
+    const pngSignature = PNG.subarray(0, 8);
+    const jpegSignature = JPEG.subarray(0, 3);
+    const webpSignature = WEBP.subarray(0, 12);
+    expect(sniffSupportedImage(pngSignature)).toBeNull();
+    expect(sniffSupportedImage(jpegSignature)).toBeNull();
+    expect(sniffSupportedImage(webpSignature)).toBeNull();
+    expect(assertMemberImageBytes(pngSignature, "image/png", 5 * 1024 * 1024)).toMatch(
+      /PNG, JPEG and WebP/i,
+    );
+    expect(sniffSupportedImage(PNG)).toBe("image/png");
+    expect(sniffSupportedImage(JPEG)).toBe("image/jpeg");
+    expect(sniffSupportedImage(WEBP)).toBe("image/webp");
+  });
 });
 
 describe("hosted member imports", () => {
@@ -56,6 +71,19 @@ describe("hosted member imports", () => {
   it("accepts draw.io XML and rejects unrelated XML", () => {
     expect(validateImportedDrawio('<mxfile host="Notable"></mxfile>')).toBeNull();
     expect(validateImportedDrawio("<mxGraphModel><root/></mxGraphModel>")).toBeNull();
+    expect(
+      validateImportedDrawio(
+        '<?xml version="1.0"?><!-- diagram --><mxfile host="Notable"></mxfile>',
+      ),
+    ).toBeNull();
     expect(validateImportedDrawio("<rss><channel/></rss>")).toMatch(/draw.io/i);
+  });
+
+  it("requires a draw.io document root rather than an mxfile substring", () => {
+    expect(validateImportedDrawio("<rss><mxfile></mxfile></rss>")).toMatch(/draw.io/i);
+    expect(validateImportedDrawio("<note>see <mxGraphModel></mxGraphModel></note>")).toMatch(
+      /draw.io/i,
+    );
+    expect(validateImportedDrawio("<mxfileHost></mxfileHost>")).toMatch(/draw.io/i);
   });
 });

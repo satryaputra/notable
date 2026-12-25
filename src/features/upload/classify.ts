@@ -18,6 +18,7 @@
 // with the same rules.
 
 import { type FileKind, MAX_FILE_UPLOAD_BYTES } from "@/lib/api/client";
+import { isDrawioDocument } from "./drawio";
 import { stripExtension } from "./naming";
 import type { DroppedEntry, PlannedJob, SiteSource } from "./types";
 
@@ -55,7 +56,7 @@ export function classifyName(filename: string): NameClass {
 
 /** Content check for names that need one. */
 export function sniffMatches(sniff: Sniff, text: string): boolean {
-  if (sniff === "drawio-xml") return /<mxfile[\s>]|<mxGraphModel[\s>]/.test(text);
+  if (sniff === "drawio-xml") return isDrawioDocument(text);
   try {
     const parsed: unknown = JSON.parse(text);
     return (
