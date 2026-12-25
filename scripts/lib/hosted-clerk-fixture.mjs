@@ -129,7 +129,13 @@ function clerkJsStub(controlUrl) {
         signIn: {
           authenticateWithRedirect: async (opts) => {
             const resp = await fetch(controlUrl + "/control/sign-in", { method: "POST" });
-            this.applySession(await resp.json());
+            const payload = await resp.json();
+            if (payload && payload.canceled) {
+              this.applySession({ signedIn: false });
+              window.location.assign("/login?canceled=1");
+              return;
+            }
+            this.applySession(payload);
             const next = (opts && (opts.redirectUrlComplete || opts.redirectUrl)) || "/dashboard";
             window.location.assign(next);
           },
@@ -158,6 +164,7 @@ export async function startHostedClerkFixture(accounts) {
   const accountMap = new Map(accounts.map((account) => [account.clerkUserId, account]));
   let currentUserId = accounts[0]?.clerkUserId ?? null;
   let signedIn = false;
+  let nextSignIn = "success";
   let origin = "http://localhost";
   const port = await getFreePort();
   const controlUrl = `http://127.0.0.1:${port}`;
@@ -230,6 +237,12 @@ export async function startHostedClerkFixture(accounts) {
       return;
     }
     if (req.method === "POST" && url.pathname === "/control/sign-in") {
+      if (nextSignIn === "cancel") {
+        nextSignIn = "success";
+        signedIn = false;
+        json(res, 200, { signedIn: false, canceled: true, clerkUserId: currentUserId });
+        return;
+      }
       signedIn = Boolean(currentUserId);
       json(res, 200, sessionPayload());
       return;
@@ -261,6 +274,10 @@ export async function startHostedClerkFixture(accounts) {
     setCurrentUser(clerkUserId) {
       currentUserId = clerkUserId;
       signedIn = false;
+      nextSignIn = "success";
+    },
+    setNextSignIn(result) {
+      nextSignIn = result === "cancel" ? "cancel" : "success";
     },
     sessionToken,
     clerkJsStub: () => clerkJsStub(controlUrl),
