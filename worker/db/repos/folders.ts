@@ -26,6 +26,20 @@ export async function findById(env: Env, owner: string, id: string): Promise<Fol
   return row ?? null;
 }
 
+export async function listByIds(
+  env: Env,
+  owner: string,
+  ids: readonly string[],
+): Promise<FolderRow[]> {
+  if (ids.length === 0) return [];
+  const db = getDb(env);
+  return await db
+    .select()
+    .from(t.folders)
+    .where(and(eq(t.folders.owner, owner), inIds(t.folders.id, ids), notTrashed(t.folders)))
+    .all();
+}
+
 export async function findByIdIncludingTrashed(
   env: Env,
   owner: string,

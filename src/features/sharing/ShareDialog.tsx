@@ -160,6 +160,18 @@ export function ShareDialog({
             <Skeleton className="h-8 w-full" />
             <Skeleton className="h-16 w-full" />
           </div>
+        ) : access.isError || !access.isSuccess || !access.data ? (
+          <div role="alert" className="mt-4 flex items-center justify-between gap-3 text-sm">
+            <span>Could not load sharing settings.</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void access.refetch()}
+              disabled={access.isFetching}
+            >
+              Retry
+            </Button>
+          </div>
         ) : (
           <>
             <div className="mt-4 grid grid-cols-2 gap-2">

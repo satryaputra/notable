@@ -51,7 +51,6 @@ export const invalidations = {
    */
   shareMutated(qc: QueryClient, targetType: ShareTargetType, targetId: string) {
     qc.invalidateQueries({ queryKey: shareListKey(targetType, targetId) });
-    qc.invalidateQueries({ queryKey: [...shareListKey(targetType, targetId), "access"] });
     qc.invalidateQueries({ queryKey: keys.sharesAll });
     qc.invalidateQueries({ queryKey: keys.files.all });
     qc.invalidateQueries({ queryKey: keys.folders.all });

@@ -3,9 +3,13 @@
 
 import { request } from "./harness.mjs";
 
-export async function verifyShareManagement(base, fx, { check }) {
+export async function verifyShareManagement(base, fx, { check, registerToken }) {
   const owner = (pathname, opts = {}) => request(base, pathname, { ...opts, cookie: fx.cookie });
   const anon = (pathname, opts = {}) => request(base, pathname, opts);
+  const remember = (token) => {
+    if (typeof token === "string" && token.length > 0) registerToken?.(token);
+    return token;
+  };
 
   const created = await owner(`/api/files/${fx.note.id}/shares`, {
     method: "POST",
@@ -16,9 +20,10 @@ export async function verifyShareManagement(base, fx, { check }) {
     created.status === 200 && !!created.json?.token,
     `status ${created.status}`,
   );
-  const token = created.json?.token;
+  const token = remember(created.json?.token);
   fx.primaryToken = token;
   fx.siblingToken = `legacy_sibling_17_${fx.now.toString(36)}`;
+  remember(fx.siblingToken);
   fx.sql(
     `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ('${fx.siblingToken}', '${fx.user.id}', 'file', '${fx.note.id}', 'read', 1, 'legacy-sibling-17', ${fx.now - 120_000}, ${fx.future}, NULL, NULL);`,
   );
@@ -66,7 +71,7 @@ export async function verifyShareManagement(base, fx, { check }) {
   );
 
   const rotated = await owner(`/api/shares/${token}/rotate`, { method: "POST", json: {} });
-  const next = rotated.json?.new?.token;
+  const next = remember(rotated.json?.new?.token);
   check(
     "regenerate invalidates only the selected token",
     rotated.status === 200 &&
@@ -77,14 +82,14 @@ export async function verifyShareManagement(base, fx, { check }) {
       (await anon(`/api/share/${fx.siblingToken}`)).status === 200,
     `status ${rotated.status}`,
   );
-  fx.primaryToken = next;
+  fx.primaryToken = remember(next);
 
   const folderShare = await owner(`/api/folders/${fx.folder.id}/shares`, {
     method: "POST",
     json: { allowDownload: true, expiresAt: fx.future, label: "acceptance-17-folder" },
   });
   check("owner can share a folder", folderShare.status === 200 && !!folderShare.json?.token);
-  fx.folderToken = folderShare.json?.token;
+  fx.folderToken = remember(folderShare.json?.token);
   const nestedAccess = await owner(`/api/files/${fx.nestedNote.id}/shares`);
   check(
     "nested file reports inherited access and cannot become Private",
@@ -127,10 +132,10 @@ export async function verifyShareManagement(base, fx, { check }) {
     method: "POST",
     json: { expiresAt: Date.now() - 60_000, label: "acceptance-17-expired" },
   });
+  const expiredToken = remember(expiredShare.json?.token);
   check(
     "an already-expired grant cannot be read",
-    expiredShare.status === 200 &&
-      (await anon(`/api/share/${expiredShare.json?.token}`)).status === 404,
+    expiredShare.status === 200 && (await anon(`/api/share/${expiredToken}`)).status === 404,
     `create=${expiredShare.status}`,
   );
 
@@ -148,6 +153,6 @@ export async function verifyShareManagement(base, fx, { check }) {
     method: "POST",
     json: { allowDownload: true, expiresAt: fx.future, label: "acceptance-17-browser" },
   });
-  fx.primaryToken = restored.json?.token;
+  fx.primaryToken = remember(restored.json?.token);
   check("browser fixture share is live again", restored.status === 200 && !!fx.primaryToken);
 }

@@ -74,16 +74,59 @@ export async function listForTarget(
 }
 
 // Newest currently-active direct grant for a target, if any. Used by
-// idempotent create so repeated Share actions reuse one token.
+// idempotent create so repeated Share actions reuse one token. Listing
+// for the dialog still uses `listForTarget` so legacy sibling tokens
+// remain visible and revocable.
 export async function findActiveDirect(
   env: Env,
   owner: string,
   targetType: ShareTargetType,
   targetId: string,
 ): Promise<ShareRow | null> {
-  const rows = await listForTarget(env, owner, targetType, targetId);
+  const db = getDb(env);
   const nowMs = Date.now();
-  return rows.find((row) => isShareActive(row, nowMs)) ?? null;
+  const row = await db
+    .select()
+    .from(t.shares)
+    .where(
+      and(
+        eq(t.shares.owner, owner),
+        eq(t.shares.target_type, targetType),
+        eq(t.shares.target_id, targetId),
+        isNull(t.shares.revoked_at),
+        or(isNull(t.shares.expires_at), gt(t.shares.expires_at, nowMs)),
+      ),
+    )
+    .orderBy(desc(t.shares.created_at))
+    .limit(1)
+    .get();
+  return row ?? null;
+}
+
+// Active grants for several targets in one read. Used when share-access
+// walks an ancestor chain so each folder is not queried on its own.
+export async function listActiveForTargets(
+  env: Env,
+  owner: string,
+  targetType: ShareTargetType,
+  targetIds: readonly string[],
+  nowMs: number,
+): Promise<ShareRow[]> {
+  if (targetIds.length === 0) return [];
+  const db = getDb(env);
+  return await db
+    .select()
+    .from(t.shares)
+    .where(
+      and(
+        eq(t.shares.owner, owner),
+        eq(t.shares.target_type, targetType),
+        inIds(t.shares.target_id, targetIds),
+        isNull(t.shares.revoked_at),
+        or(isNull(t.shares.expires_at), gt(t.shares.expires_at, nowMs)),
+      ),
+    )
+    .all();
 }
 
 // Owner's full share inventory for /shares page. Joins the target name

@@ -80,7 +80,11 @@ async function main() {
 
     const fx = await createFixture(worker.base, creds.email, creds.password, sql);
     collectTokens(fx, (t) => redactor.add(t));
-    await verifyShareManagement(worker.base, fx, { check });
+    await verifyShareManagement(worker.base, fx, {
+      check,
+      registerToken: (token) => redactor.add(token),
+    });
+    collectTokens(fx, (t) => redactor.add(t));
     if (!HTTP_ONLY) {
       await browserJourney(worker.base, fx, {
         check,

@@ -66,11 +66,21 @@ async function inheritedFromAncestors(
   ancestorIds: string[],
   nowMs: number,
 ): Promise<InheritedGrant[]> {
+  if (ancestorIds.length === 0) return [];
+
+  // Two independent reads: active ancestor grants, then folder names.
+  // Keep this at a pair of batched queries so a deep nest cannot fan
+  // out one D1 round-trip per ancestor.
+  const [shareRows, folders] = await Promise.all([
+    sharesRepo.listActiveForTargets(env, owner, "folder", ancestorIds, nowMs),
+    foldersRepo.listByIds(env, owner, ancestorIds),
+  ]);
+  const activeFolderIds = new Set(shareRows.map((row) => row.target_id));
+  const foldersById = new Map(folders.map((folder) => [folder.id, folder]));
   const inherited: InheritedGrant[] = [];
   for (const folderId of ancestorIds) {
-    const rows = await sharesRepo.listForTarget(env, owner, "folder", folderId);
-    if (!rows.some((r) => isShareActive(r, nowMs))) continue;
-    const folder = await foldersRepo.findById(env, owner, folderId);
+    if (!activeFolderIds.has(folderId)) continue;
+    const folder = foldersById.get(folderId);
     if (!folder) continue;
     inherited.push({ folderId: folder.id, folderName: folder.name });
   }

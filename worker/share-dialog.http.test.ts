@@ -355,6 +355,49 @@ describe("share dialog owner API", () => {
     expect(listed.json).toMatchObject({ tokens: [], access: "private", inherited: [] });
   });
 
+  it("reuses the newest active grant after history and still lists legacy siblings", async () => {
+    const fileId = await createNote("History reuse note");
+    const history = Array.from({ length: 8 }, (_, i) => {
+      const revoked = `('revoked_hist_${fileId.slice(0, 6)}_${i}', '${ownerId}', 'file', '${fileId}', 'read', 1, 'revoked-hist', ${Date.now() - 200_000 - i}, NULL, ${Date.now() - 100_000}, NULL)`;
+      const expired = `('expired_hist_${fileId.slice(0, 6)}_${i}', '${ownerId}', 'file', '${fileId}', 'read', 1, 'expired-hist', ${Date.now() - 180_000 - i}, ${Date.now() - 60_000}, NULL, NULL)`;
+      return `${revoked}, ${expired}`;
+    }).join(", ");
+    sqlRows(
+      `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ${history}`,
+    );
+
+    const created = await owner(`/api/files/${fileId}/shares`, {
+      method: "POST",
+      body: { allowDownload: true, expiresAt: Date.now() + 7 * DAY, label: "newest-active" },
+    });
+    expect(created.status).toBe(200);
+    const newest = (created.json as { token: string }).token;
+
+    const olderSibling = `legacy_older_${fileId.slice(0, 8)}`;
+    insertShare({
+      token: olderSibling,
+      targetType: "file",
+      targetId: fileId,
+      label: "legacy-older-sibling",
+      expiresAt: Date.now() + 7 * DAY,
+    });
+
+    const repeated = await owner(`/api/files/${fileId}/shares`, {
+      method: "POST",
+      body: { allowDownload: true, label: "repeat-after-history" },
+    });
+    expect(repeated.status).toBe(200);
+    expect((repeated.json as { token: string }).token).toBe(newest);
+
+    const listed = await owner(`/api/files/${fileId}/shares`);
+    const tokens = (listed.json as { tokens: Array<{ token: string }> }).tokens.map((t) => t.token);
+    expect(tokens).toContain(newest);
+    expect(tokens).toContain(olderSibling);
+    expect(tokens.some((token) => token.startsWith("revoked_hist_"))).toBe(false);
+    expect((await request(`/api/share/${newest}`)).status).toBe(200);
+    expect((await request(`/api/share/${olderSibling}`)).status).toBe(200);
+  });
+
   it("explains inherited access and blocks a false Private state", async () => {
     const folderId = await createFolder("Shared parent");
     const nestedId = await createFolder("Nested child", folderId);
@@ -392,6 +435,37 @@ describe("share dialog owner API", () => {
 
     const folderListed = await owner(`/api/folders/${nestedId}/shares`);
     expect((folderListed.json as { canMakePrivate: boolean }).canMakePrivate).toBe(false);
+  });
+
+  it("reports inherited grants from every shared ancestor in one access read", async () => {
+    const parentId = await createFolder("Shared grandparent");
+    const nestedId = await createFolder("Shared parent", parentId);
+    const fileId = await createNote("Deep inherited note", nestedId);
+    expect(
+      (
+        await owner(`/api/folders/${parentId}/shares`, {
+          method: "POST",
+          body: { allowDownload: true },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await owner(`/api/folders/${nestedId}/shares`, {
+          method: "POST",
+          body: { allowDownload: true },
+        })
+      ).status,
+    ).toBe(200);
+
+    const listed = await owner(`/api/files/${fileId}/shares`);
+    expect(listed.status).toBe(200);
+    const inherited = (
+      listed.json as { inherited: Array<{ folderId: string; folderName: string }> }
+    ).inherited;
+    expect(inherited.map((g) => g.folderId)).toEqual([nestedId, parentId]);
+    expect(inherited.map((g) => g.folderName)).toEqual(["Shared parent", "Shared grandparent"]);
+    expect((listed.json as { canMakePrivate: boolean }).canMakePrivate).toBe(false);
   });
 
   it("expires links, keeps older sibling links, and issues a fresh token after expiry", async () => {

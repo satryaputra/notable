@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { shareListKey } from "@/lib/api/query-keys";
+import { ShareDialog } from "./ShareDialog";
+
+const FILE_ID = "file-share-dialog-1";
+
+const sharedState = {
+  tokens: [
+    {
+      token: "tok_live_share_dialog",
+      targetType: "file" as const,
+      targetId: FILE_ID,
+      permission: "read" as const,
+      allowDownload: true,
+      label: "primary",
+      createdAt: Date.now(),
+      expiresAt: null,
+      lastAccessedAt: null,
+    },
+  ],
+  access: "share" as const,
+  inherited: [],
+  canMakePrivate: true,
+};
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function pageText() {
+  return document.body.textContent ?? "";
+}
+
+function accessButtons() {
+  return [...document.body.querySelectorAll("button")].filter((el) => {
+    const text = el.textContent ?? "";
+    return (
+      text.includes("Only you can open this item") || text.includes("Anyone with the link can view")
+    );
+  });
+}
+
+function hasRetry() {
+  return [...document.body.querySelectorAll("button")].some((el) =>
+    (el.textContent ?? "").includes("Retry"),
+  );
+}
+
+let container: HTMLDivElement;
+let root: Root;
+let fetchMock: ReturnType<typeof vi.fn>;
+let accessStatus: number;
+let accessBody: unknown;
+
+async function render(ui: ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, refetchOnWindowFocus: false },
+      mutations: { retry: false },
+    },
+  });
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </QueryClientProvider>,
+    );
+  });
+  return client;
+}
+
+async function waitFor(predicate: () => boolean, label: string) {
+  const started = Date.now();
+  while (Date.now() - started < 2000) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+  throw new Error(`timeout waiting for ${label}\n${pageText()}`);
+}
+
+describe("ShareDialog access query", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    accessStatus = 500;
+    accessBody = { error: "share access unavailable" };
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/api/files/${FILE_ID}/shares`)) {
+        return json(accessBody, accessStatus);
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows retry and hides access actions when the access request fails", async () => {
+    await render(
+      <ShareDialog
+        open
+        onOpenChange={() => undefined}
+        targetType="file"
+        targetId={FILE_ID}
+        targetName="Failed note"
+      />,
+    );
+    await waitFor(() => hasRetry(), "retry after failed access");
+    expect(pageText()).toMatch(/could not load sharing/i);
+    expect(accessButtons()).toHaveLength(0);
+    expect(pageText()).not.toContain("Copy link");
+  });
+
+  it("gates access actions on a stale error until retry succeeds", async () => {
+    accessStatus = 200;
+    accessBody = sharedState;
+    const client = await render(
+      <ShareDialog
+        open
+        onOpenChange={() => undefined}
+        targetType="file"
+        targetId={FILE_ID}
+        targetName="Shared note"
+      />,
+    );
+    await waitFor(() => pageText().includes("Copy link"), "share controls");
+    expect(accessButtons().length).toBeGreaterThan(0);
+
+    accessStatus = 500;
+    accessBody = { error: "share access unavailable" };
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: [...shareListKey("file", FILE_ID), "access"] });
+    });
+    await waitFor(() => hasRetry(), "retry after stale access error");
+    expect(accessButtons()).toHaveLength(0);
+    expect(pageText()).not.toContain("Copy link");
+
+    accessStatus = 200;
+    accessBody = sharedState;
+    const retry = [...document.body.querySelectorAll("button")].find((el) =>
+      (el.textContent ?? "").includes("Retry"),
+    );
+    expect(retry).toBeTruthy();
+    await act(async () => {
+      retry?.click();
+    });
+    await waitFor(() => pageText().includes("Copy link"), "share controls after retry");
+    expect(accessButtons().length).toBeGreaterThan(0);
+    expect(hasRetry()).toBe(false);
+  });
+});
