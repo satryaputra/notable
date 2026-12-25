@@ -102,6 +102,43 @@ export const hostedReservedNames = sqliteTable(
   (t) => [index("hosted_reserved_names_user_id").on(t.user_id)],
 );
 
+// ─── hosted_quota_usage ───────────────────────────────────────────────
+// Per-member committed + reserved hosted quotas. Trash is included in
+// the committed counters. See drizzle/0009_hosted_quota.sql.
+export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {
+  user_id: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  storage_bytes: integer("storage_bytes").notNull().default(0),
+  reserved_bytes: integer("reserved_bytes").notNull().default(0),
+  file_count: integer("file_count").notNull().default(0),
+  reserved_files: integer("reserved_files").notNull().default(0),
+  folder_count: integer("folder_count").notNull().default(0),
+  reserved_folders: integer("reserved_folders").notNull().default(0),
+  updated_at: integer("updated_at").notNull(),
+});
+
+// ─── hosted_quota_holds ───────────────────────────────────────────────
+// In-flight reservations so concurrent writes cannot overshoot a limit.
+export const hostedQuotaHolds = sqliteTable(
+  "hosted_quota_holds",
+  {
+    id: text("id").primaryKey(),
+    user_id: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bytes: integer("bytes").notNull().default(0),
+    files: integer("files").notNull().default(0),
+    folders: integer("folders").notNull().default(0),
+    created_at: integer("created_at").notNull(),
+    expires_at: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("hosted_quota_holds_user_id").on(t.user_id),
+    index("hosted_quota_holds_expires_at").on(t.expires_at),
+  ],
+);
+
 // ─── invites ──────────────────────────────────────────────────────────
 // Single-use, optionally-expiring registration tokens. `created_by` cascades
 // so deleting a user cleans up their invites; `used_by_user_id` is set-null

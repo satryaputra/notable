@@ -40,7 +40,12 @@ import type {
 } from "../types";
 import { rowToFolderMeta, rowToMeta } from "../types";
 import { deleteFileObjects } from "./delete-cascade";
-import { copyNoteAttachments, rewriteNoteBlobAttachmentUrls } from "./note-attachments";
+import {
+  copyNoteAttachments,
+  listNoteAttachments,
+  rewriteNoteBlobAttachmentUrls,
+} from "./note-attachments";
+import { assertMemberAttachmentSize, assertMemberDocumentSize, withQuota } from "./quota";
 import { r2StaticSitePrefix } from "./static-site";
 
 type SqliteBatchItem = BatchItem<"sqlite">;
@@ -51,6 +56,11 @@ export const MAX_DUPLICATE_FILES = MAX_BULK_ITEMS;
 // R2 fan-out per request. Keeps a big folder copy fast without
 // stampeding the bucket or the Worker's concurrent-subrequest limit.
 const R2_CONCURRENCY = 6;
+
+interface FilePlan {
+  src: FileRow;
+  row: FileRow;
+}
 
 export class DuplicateError extends Error {
   constructor(
@@ -187,10 +197,6 @@ export async function duplicateItems(
     }
   }
 
-  interface FilePlan {
-    src: FileRow;
-    row: FileRow;
-  }
   const plans: FilePlan[] = [];
   const planFile = (src: FileRow, folderId: string | null, name: string) => {
     plans.push({
@@ -219,6 +225,37 @@ export async function duplicateItems(
   for (const src of nestedFiles) {
     planFile(src, folderIdMap.get(src.folder_id ?? "") ?? null, src.name);
   }
+
+  let copyBytes = 0;
+  for (const plan of plans) {
+    await assertMemberDocumentSize(env, owner, plan.src.size_bytes);
+    copyBytes += plan.src.size_bytes;
+    if (plan.src.kind === "notes") {
+      const attachments = await listNoteAttachments(env, plan.src.id);
+      for (const attachment of attachments) {
+        await assertMemberAttachmentSize(env, owner, attachment.sizeBytes);
+        copyBytes += attachment.sizeBytes;
+      }
+    }
+  }
+
+  return await withQuota(
+    env,
+    owner,
+    { bytes: copyBytes, files: plans.length, folders: newFolders.length },
+    async () => duplicatePlannedItems(env, owner, ts, plans, newFolders, folderIdMap),
+  );
+}
+
+async function duplicatePlannedItems(
+  env: Env,
+  owner: string,
+  ts: number,
+  plans: { src: FileRow; row: FileRow }[],
+  newFolders: FolderRow[],
+  folderIdMap: Map<string, string>,
+): Promise<DuplicateResult> {
+  const db = getDb(env);
 
   // ── Copy R2 objects ──
   const written: FilePlan[] = [];

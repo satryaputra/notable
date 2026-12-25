@@ -25,6 +25,7 @@ import { ownerSites, sharedSites } from "./routes/render";
 import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/shares";
 import tagsRoutes from "./routes/tags";
 import trashRoutes from "./routes/trash";
+import { QuotaError } from "./services/quota";
 import { purgeExpired } from "./services/trash";
 
 const app = new Hono<AppEnv>();
@@ -75,6 +76,12 @@ app.route("/api/folders/:id/shares", folderSharesNested);
 // distinguish those without per-route OPTIONS bookkeeping, so we
 // preserve the more important case (404) and accept that some 405s
 // surface as 404. The SPA never relies on the distinction.
+app.onError((err) => {
+  if (err instanceof QuotaError) return errorResponse(err.status, err.message);
+  console.error(err);
+  return new Response("Internal Server Error", { status: 500 });
+});
+
 app.notFound(
   () =>
     new Response(JSON.stringify({ error: "not found" }), {

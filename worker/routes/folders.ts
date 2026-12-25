@@ -16,6 +16,7 @@ import { now } from "../lib/util";
 import { requireSession } from "../middleware/auth";
 import { parseJson } from "../middleware/body";
 import type { AppEnv } from "../middleware/types";
+import { withQuota } from "../services/quota";
 import { trashItems } from "../services/trash";
 import type { FolderMeta, FolderRow } from "../types";
 import { rowToFolderMeta } from "../types";
@@ -95,7 +96,9 @@ r.post("/", async (c) => {
     status: meta.status ?? null,
     pinned_at: meta.pinned_at ?? null,
   };
-  await foldersRepo.insert(c.env, row);
+  await withQuota(c.env, owner, { folders: 1 }, async () => {
+    await foldersRepo.insert(c.env, row);
+  });
 
   const tags = Array.isArray(body.tags)
     ? await tagsRepo.replaceForEntity(c.env, owner, "folder", id, body.tags)

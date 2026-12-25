@@ -15,6 +15,7 @@ import { newId } from "../lib/crypto";
 import { errorResponse, jsonResponse, rawObjectResponse, safeMime } from "../lib/responses";
 import type { Env, NoteAttachmentPublic } from "../types";
 import { MAX_UPLOAD_BYTES } from "./file-blob";
+import { assertMemberAttachmentSize, QuotaError, withQuota } from "./quota";
 
 export function r2NoteAttachmentPrefix(noteId: string): string {
   return `note-attachments/${noteId}/`;
@@ -95,6 +96,7 @@ export async function uploadNoteAttachmentResponse(
   env: Env,
   noteId: string,
   request: Request,
+  owner?: string,
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const name = (params.get("name") || "").trim();
@@ -110,13 +112,28 @@ export async function uploadNoteAttachmentResponse(
 
   const mime = safeMime(request.headers.get("content-type"));
   if (!mime.startsWith("image/")) return errorResponse(415, "expected an image");
-  const meta = await createNoteAttachment(env, noteId, {
-    name,
-    mime,
-    size,
-    body: request.body,
-  });
-  return jsonResponse(meta);
+  try {
+    if (owner) await assertMemberAttachmentSize(env, owner, size);
+    const meta = owner
+      ? await withQuota(env, owner, { bytes: size }, async () =>
+          createNoteAttachment(env, noteId, {
+            name,
+            mime,
+            size,
+            body: request.body,
+          }),
+        )
+      : await createNoteAttachment(env, noteId, {
+          name,
+          mime,
+          size,
+          body: request.body,
+        });
+    return jsonResponse(meta);
+  } catch (error) {
+    if (error instanceof QuotaError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 }
 
 export async function getNoteAttachment(
