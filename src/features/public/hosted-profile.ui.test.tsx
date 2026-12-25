@@ -171,8 +171,15 @@ describe("hosted public profile UI", () => {
         });
       }
       if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
-      if (url.includes("/api/public/home") || url.includes("/api/public/satryaputra")) {
-        return json(ownerProfile);
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(ownerProfile);
+      if (url.includes("/api/public/satryaputra")) return json(ownerProfile);
+      if (url.includes("/api/public/home")) {
+        return json({
+          username: "home",
+          avatarUrl: "https://avatars.githubusercontent.com/u/2004",
+          canonicalPath: "/home",
+          items: [],
+        });
       }
       if (url.includes("/api/public/alice-notes/items/receipt-runbook")) {
         return json({
@@ -214,6 +221,20 @@ describe("hosted public profile UI", () => {
     expect(container.textContent).toContain("View architecture");
     expect(container.textContent).toContain("Sign in");
     expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === "/api/public")).toBe(true);
+  });
+
+  it("loads a claimed username home from its own profile address", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/home",
+    );
+    await waitForText("home's public files");
+    expect(container.textContent).toContain("No public files yet.");
+    expect(container.textContent).not.toContain("satryaputra's public files");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === "/api/public/home")).toBe(true);
   });
 
   it("lets an incomplete member keep browsing a public profile", async () => {
@@ -257,7 +278,7 @@ describe("hosted public profile UI", () => {
         });
       }
       if (url.includes("/api/me")) return json(memberMe);
-      if (url.includes("/api/public/home")) return json(ownerProfile);
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(ownerProfile);
       return json({ error: "unexpected" }, 500);
     });
     await render(

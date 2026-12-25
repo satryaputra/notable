@@ -37,6 +37,7 @@ const ids = {
   alice: "user-alice-profile",
   hidden: "user-hidden-profile",
   empty: "user-empty-profile",
+  home: "user-home-profile",
 };
 
 function wranglerEnv(): NodeJS.ProcessEnv {
@@ -167,10 +168,12 @@ beforeAll(async () => {
   seedUser(ids.alice, "alice@hosted-profile.test", false);
   seedUser(ids.hidden, "hidden@hosted-profile.test", false, true);
   seedUser(ids.empty, "empty@hosted-profile.test", false);
+  seedUser(ids.home, "home@hosted-profile.test", false);
   seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra");
   seedIdentity(ids.alice, "user_alice", "2001", "alice-notes");
   seedIdentity(ids.hidden, "user_hidden", "2002", "hidden-notes");
   seedIdentity(ids.empty, "user_empty", "2003", "empty-notes");
+  seedIdentity(ids.home, "user_home", "2004", "home");
   sql(
     `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${claimedAt})`,
   );
@@ -182,6 +185,9 @@ beforeAll(async () => {
   );
   sql(
     `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('empty-notes', '${ids.empty}', NULL, ${claimedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('home', '${ids.home}', NULL, ${claimedAt})`,
   );
   sql(
     `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('retired-name', NULL, ${claimedAt}, ${claimedAt})`,
@@ -269,11 +275,32 @@ function seedFile(
   kind: string,
   folderId: string | null = null,
   size = 120,
+  hasThumb = false,
 ): void {
   const ts = Date.now();
   sql(
-    `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('${id}', '${owner}', ${folderId ? `'${folderId}'` : "NULL"}, '${name}', '${kind}', 1, ${size}, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+    `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('${id}', '${owner}', ${folderId ? `'${folderId}'` : "NULL"}, '${name}', '${kind}', 1, ${size}, NULL, ${hasThumb ? 1 : 0}, ${hasThumb ? ts : 0}, ${ts}, ${ts}, NULL, NULL, NULL)`,
   );
+}
+
+function putThumb(fileId: string, svg: string): void {
+  const file = path.join(tempRoot, `${fileId}.svg`);
+  writeFileSync(file, svg);
+  runWrangler([
+    "r2",
+    "object",
+    "put",
+    `notable-self-hosted/thumbs/${fileId}.svg`,
+    "--file",
+    file,
+    "--content-type",
+    "image/svg+xml",
+    "--local",
+    "--persist-to",
+    persistDir,
+    "--config",
+    WRANGLER_CONFIG,
+  ]);
 }
 
 function seedPublication(
@@ -282,10 +309,11 @@ function seedPublication(
   targetType: "file" | "folder",
   targetId: string,
   slug: string,
+  source: "direct" | "inherited" = "direct",
 ): void {
   const ts = Date.now();
   sql(
-    `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('${id}', '${owner}', '${targetType}', '${targetId}', '${slug}', 1, 'direct', NULL, NULL, ${ts}, ${ts})`,
+    `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('${id}', '${owner}', '${targetType}', '${targetId}', '${slug}', 1, '${source}', NULL, NULL, ${ts}, ${ts})`,
   );
 }
 
@@ -300,6 +328,8 @@ describe("hosted public profile landing (T13)", () => {
     expect(home.body).toContain("Try free");
     expect(home.body).toContain("Self hosted");
     expect(home.body).toContain("View architecture");
+    expect(home.body).toContain("M84 102H144");
+    expect(home.body).toContain("Cloudflare");
     expect(home.body).toContain("Sign in");
     expect(home.body).toMatch(/rel=["']canonical["']/);
     expect(home.body).toMatch(/property=["']og:title["']/);
@@ -420,5 +450,494 @@ describe("hosted public profile landing (T13)", () => {
     expect(signed.body).not.toContain("Copy profile link");
     expect(signed.headers["cache-control"] ?? "").toMatch(/public/);
     expect(String(signed.headers["set-cookie"] ?? "")).toBe("");
+  });
+
+  it("serves the Owner landing from a distinct API root and keeps username home", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFile("file-home", ids.home, "Home sketch", "excalidraw", null, 64);
+    seedPublication("pub-home", ids.home, "file", "file-home", "home-sketch");
+
+    const landing = await request(worker, "/api/public", { host });
+    expect(landing.status).toBe(200);
+    expect(JSON.parse(landing.body)).toMatchObject({
+      username: "satryaputra",
+      canonicalPath: "/satryaputra",
+    });
+
+    const named = await request(worker, "/api/public/home", { host });
+    expect(named.status).toBe(200);
+    expect(JSON.parse(named.body)).toMatchObject({
+      username: "home",
+      canonicalPath: "/home",
+    });
+    expect(named.body).toContain("Home sketch");
+    expect(named.body).not.toContain("satryaputra");
+
+    const page = await request(worker, "/home", { host });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain("home");
+    expect(page.body).toContain("Home sketch");
+    expect(page.body).toContain('id="root"');
+    const canonical =
+      /rel=["']canonical["'][^>]*href=["']([^"']+)["']|href=["']([^"']+)["'][^>]*rel=["']canonical["']/;
+    expect(canonical.exec(page.body)?.[1] ?? canonical.exec(page.body)?.[2]).toBe(`${origin}/home`);
+  });
+
+  it("keeps hosted root SPA assets and SSR profile routing distinct", async () => {
+    if (!worker) throw new Error("worker missing");
+    const root = await request(worker, "/", { host });
+    expect(root.status).toBe(200);
+    expect(root.body).toContain("No public files yet.");
+    expect(root.body).toContain('id="root"');
+    expect(root.body).toContain("/src/main.tsx");
+
+    const owner = await request(worker, "/satryaputra", { host });
+    expect(owner.status).toBe(200);
+    expect(owner.body).toContain("satryaputra");
+
+    const login = await request(worker, "/login", { host });
+    expect(login.status).toBe(200);
+    expect(login.body).toContain('id="root"');
+    expect(login.body).not.toContain("No public files yet.");
+
+    const dashboard = await request(worker, "/dashboard", { host });
+    expect(dashboard.body).toContain('id="root"');
+    expect(dashboard.body).not.toContain("Try free");
+  });
+});
+
+describe("hosted public profile thumbnails (T14)", () => {
+  const thumbSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>';
+
+  it("serves a live published thumbnail for the resolved profile owner", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFile("file-thumb-ok", ids.alice, "Thumb note", "notes", null, 90, true);
+    seedPublication("pub-thumb-ok", ids.alice, "file", "file-thumb-ok", "thumb-note");
+    putThumb("file-thumb-ok", thumbSvg);
+
+    const thumb = await request(worker, "/api/public/alice-notes/thumbs/file-thumb-ok", { host });
+    expect(thumb.status).toBe(200);
+    expect(thumb.headers["content-type"] ?? "").toMatch(/image\/svg\+xml/);
+    expect(thumb.body).toContain("<svg");
+    expect(thumb.headers["cache-control"] ?? "").toMatch(/no-store/);
+  });
+
+  it("refuses a thumbnail requested through an unrelated public profile", async () => {
+    if (!worker) throw new Error("worker missing");
+    const leaked = await request(worker, "/api/public/empty-notes/thumbs/file-thumb-ok", { host });
+    expect(leaked.status).toBe(404);
+    expect(leaked.body).toContain(UNAVAILABLE);
+    expect(leaked.body).not.toContain("<svg");
+  });
+
+  it("refuses a thumbnail when the profile owner is hidden", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFile("file-thumb-hidden", ids.hidden, "Hidden thumb", "notes", null, 40, true);
+    seedPublication("pub-thumb-hidden", ids.hidden, "file", "file-thumb-hidden", "hidden-thumb");
+    putThumb("file-thumb-hidden", thumbSvg);
+
+    const hidden = await request(worker, "/api/public/hidden-notes/thumbs/file-thumb-hidden", {
+      host,
+    });
+    expect(hidden.status).toBe(404);
+    expect(hidden.body).toContain(UNAVAILABLE);
+    expect(hidden.body).not.toContain("<svg");
+  });
+
+  it("stops serving a warmed thumbnail after trash or withdrawal", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFile("file-thumb-trash", ids.alice, "Trash thumb", "notes", null, 40, true);
+    seedPublication("pub-thumb-trash", ids.alice, "file", "file-thumb-trash", "trash-thumb");
+    putThumb("file-thumb-trash", thumbSvg);
+    seedFile("file-thumb-withdraw", ids.alice, "Withdraw thumb", "notes", null, 40, true);
+    seedPublication(
+      "pub-thumb-withdraw",
+      ids.alice,
+      "file",
+      "file-thumb-withdraw",
+      "withdraw-thumb",
+    );
+    putThumb("file-thumb-withdraw", thumbSvg);
+
+    const warmedTrash = await request(worker, "/api/public/alice-notes/thumbs/file-thumb-trash", {
+      host,
+    });
+    const warmedWithdraw = await request(
+      worker,
+      "/api/public/alice-notes/thumbs/file-thumb-withdraw",
+      { host },
+    );
+    expect(warmedTrash.status).toBe(200);
+    expect(warmedWithdraw.status).toBe(200);
+
+    sql(`UPDATE files SET deleted_at = ${Date.now()} WHERE id = 'file-thumb-trash'`);
+    sql(`DELETE FROM hosted_publications WHERE id = 'pub-thumb-withdraw'`);
+
+    const trashed = await request(worker, "/api/public/alice-notes/thumbs/file-thumb-trash", {
+      host,
+    });
+    const withdrawn = await request(worker, "/api/public/alice-notes/thumbs/file-thumb-withdraw", {
+      host,
+    });
+    expect(trashed.status).toBe(404);
+    expect(withdrawn.status).toBe(404);
+    expect(trashed.body).toContain(UNAVAILABLE);
+    expect(withdrawn.body).toBe(trashed.body);
+    expect(trashed.body).not.toContain("<svg");
+  });
+
+  it("serves an inherited live thumbnail and hides it when the ancestor is withdrawn", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFolder("folder-thumb-parent", ids.alice, "Thumb folder");
+    seedFile(
+      "file-thumb-nested",
+      ids.alice,
+      "Nested thumb",
+      "notes",
+      "folder-thumb-parent",
+      40,
+      true,
+    );
+    seedPublication("pub-thumb-parent", ids.alice, "folder", "folder-thumb-parent", "thumb-folder");
+    putThumb("file-thumb-nested", thumbSvg);
+
+    const nested = await request(worker, "/api/public/alice-notes/thumbs/file-thumb-nested", {
+      host,
+    });
+    expect(nested.status).toBe(200);
+    expect(nested.body).toContain("<svg");
+
+    sql(`DELETE FROM hosted_publications WHERE id = 'pub-thumb-parent'`);
+    const withdrawn = await request(worker, "/api/public/alice-notes/thumbs/file-thumb-nested", {
+      host,
+    });
+    expect(withdrawn.status).toBe(404);
+    expect(withdrawn.body).toContain(UNAVAILABLE);
+  });
+});
+
+describe("hosted public profile inherited publications", () => {
+  const thumbSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>';
+
+  async function listedSlugs(): Promise<string[]> {
+    if (!worker) throw new Error("worker missing");
+    const profile = await request(worker, "/api/public/alice-notes", { host });
+    expect(profile.status).toBe(200);
+    return (JSON.parse(profile.body) as { items: Array<{ slug: string }> }).items.map(
+      (item) => item.slug,
+    );
+  }
+
+  it("keeps live inherited children reachable while the ancestor stays published", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFolder("folder-inherit-live", ids.alice, "Live inherited folder");
+    seedFile(
+      "file-inherit-live",
+      ids.alice,
+      "Live inherited note",
+      "notes",
+      "folder-inherit-live",
+      40,
+      true,
+    );
+    seedPublication(
+      "pub-inherit-live-folder",
+      ids.alice,
+      "folder",
+      "folder-inherit-live",
+      "live-inherited-folder",
+    );
+    seedPublication(
+      "pub-inherit-live-file",
+      ids.alice,
+      "file",
+      "file-inherit-live",
+      "live-inherited-note",
+      "inherited",
+    );
+    putThumb("file-inherit-live", thumbSvg);
+
+    const slugs = await listedSlugs();
+    expect(slugs).toContain("live-inherited-folder");
+    expect(slugs).not.toContain("live-inherited-note");
+
+    const item = await request(worker, "/api/public/alice-notes/items/live-inherited-note", {
+      host,
+    });
+    expect(item.status).toBe(200);
+    expect(JSON.parse(item.body)).toMatchObject({
+      slug: "live-inherited-note",
+      name: "Live inherited note",
+    });
+
+    const page = await request(worker, "/alice-notes/live-inherited-note", { host });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain("Live inherited note");
+
+    const thumb = await request(worker, "/api/public/alice-notes/thumbs/file-inherit-live", {
+      host,
+    });
+    expect(thumb.status).toBe(200);
+    expect(thumb.body).toContain("<svg");
+  });
+
+  it("stops stale inherited rows from authorizing listing, slug or thumbnail after ancestor withdrawal", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFolder("folder-inherit-stale", ids.alice, "Stale inherited folder");
+    seedFile(
+      "file-inherit-stale",
+      ids.alice,
+      "Stale inherited note",
+      "notes",
+      "folder-inherit-stale",
+      40,
+      true,
+    );
+    seedPublication(
+      "pub-inherit-stale-folder",
+      ids.alice,
+      "folder",
+      "folder-inherit-stale",
+      "stale-inherited-folder",
+    );
+    seedPublication(
+      "pub-inherit-stale-file",
+      ids.alice,
+      "file",
+      "file-inherit-stale",
+      "stale-inherited-note",
+      "inherited",
+    );
+    putThumb("file-inherit-stale", thumbSvg);
+
+    const liveThumb = await request(worker, "/api/public/alice-notes/thumbs/file-inherit-stale", {
+      host,
+    });
+    expect(liveThumb.status).toBe(200);
+
+    sql(`DELETE FROM hosted_publications WHERE id = 'pub-inherit-stale-folder'`);
+
+    const slugs = await listedSlugs();
+    expect(slugs).not.toContain("stale-inherited-folder");
+    expect(slugs).not.toContain("stale-inherited-note");
+
+    const html = await request(worker, "/alice-notes", { host });
+    expect(html.status).toBe(200);
+    expect(html.body).not.toContain("Stale inherited note");
+    expect(html.body).not.toContain("Stale inherited folder");
+
+    const item = await request(worker, "/api/public/alice-notes/items/stale-inherited-note", {
+      host,
+    });
+    const page = await request(worker, "/alice-notes/stale-inherited-note", { host });
+    const thumb = await request(worker, "/api/public/alice-notes/thumbs/file-inherit-stale", {
+      host,
+    });
+    expect(item.status).toBe(404);
+    expect(page.status).toBe(404);
+    expect(thumb.status).toBe(404);
+    expect(item.body).toContain(UNAVAILABLE);
+    expect(page.body).toContain(UNAVAILABLE);
+    expect(thumb.body).toContain(UNAVAILABLE);
+    expect(thumb.body).not.toContain("<svg");
+  });
+
+  it("rejects nested inherited folders and files after the ancestor is withdrawn", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFolder("folder-inherit-root", ids.alice, "Nested inherit root");
+    seedFolder("folder-inherit-child", ids.alice, "Nested inherit child", "folder-inherit-root");
+    seedFile(
+      "file-inherit-deep",
+      ids.alice,
+      "Deep inherited note",
+      "notes",
+      "folder-inherit-child",
+      40,
+      true,
+    );
+    seedPublication(
+      "pub-inherit-root",
+      ids.alice,
+      "folder",
+      "folder-inherit-root",
+      "nested-inherit-root",
+    );
+    seedPublication(
+      "pub-inherit-child",
+      ids.alice,
+      "folder",
+      "folder-inherit-child",
+      "nested-inherit-child",
+      "inherited",
+    );
+    seedPublication(
+      "pub-inherit-deep",
+      ids.alice,
+      "file",
+      "file-inherit-deep",
+      "deep-inherited-note",
+      "inherited",
+    );
+    putThumb("file-inherit-deep", thumbSvg);
+
+    const liveChild = await request(worker, "/api/public/alice-notes/items/nested-inherit-child", {
+      host,
+    });
+    const liveDeep = await request(worker, "/api/public/alice-notes/items/deep-inherited-note", {
+      host,
+    });
+    expect(liveChild.status).toBe(200);
+    expect(liveDeep.status).toBe(200);
+
+    sql(`DELETE FROM hosted_publications WHERE id = 'pub-inherit-root'`);
+
+    const slugs = await listedSlugs();
+    expect(slugs).not.toContain("nested-inherit-root");
+    expect(slugs).not.toContain("nested-inherit-child");
+    expect(slugs).not.toContain("deep-inherited-note");
+
+    const childItem = await request(worker, "/api/public/alice-notes/items/nested-inherit-child", {
+      host,
+    });
+    const deepItem = await request(worker, "/api/public/alice-notes/items/deep-inherited-note", {
+      host,
+    });
+    const childPage = await request(worker, "/alice-notes/nested-inherit-child", { host });
+    const deepPage = await request(worker, "/alice-notes/deep-inherited-note", { host });
+    const thumb = await request(worker, "/api/public/alice-notes/thumbs/file-inherit-deep", {
+      host,
+    });
+    expect(childItem.status).toBe(404);
+    expect(deepItem.status).toBe(404);
+    expect(childPage.status).toBe(404);
+    expect(deepPage.status).toBe(404);
+    expect(thumb.status).toBe(404);
+    expect(childItem.body).toContain(UNAVAILABLE);
+    expect(thumb.body).not.toContain("<svg");
+  });
+
+  it("keeps a live direct grant after the ancestor folder is withdrawn", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFolder("folder-direct-keep", ids.alice, "Direct keep folder");
+    seedFile(
+      "file-direct-keep",
+      ids.alice,
+      "Direct keep note",
+      "notes",
+      "folder-direct-keep",
+      40,
+      true,
+    );
+    seedPublication(
+      "pub-direct-keep-folder",
+      ids.alice,
+      "folder",
+      "folder-direct-keep",
+      "direct-keep-folder",
+    );
+    seedPublication(
+      "pub-direct-keep-file",
+      ids.alice,
+      "file",
+      "file-direct-keep",
+      "direct-keep-note",
+    );
+    putThumb("file-direct-keep", thumbSvg);
+
+    sql(`DELETE FROM hosted_publications WHERE id = 'pub-direct-keep-folder'`);
+
+    const slugs = await listedSlugs();
+    expect(slugs).not.toContain("direct-keep-folder");
+    expect(slugs).toContain("direct-keep-note");
+
+    const html = await request(worker, "/alice-notes", { host });
+    expect(html.body).toContain("Direct keep note");
+    expect(html.body).not.toContain("Direct keep folder");
+
+    const item = await request(worker, "/api/public/alice-notes/items/direct-keep-note", { host });
+    const page = await request(worker, "/alice-notes/direct-keep-note", { host });
+    const thumb = await request(worker, "/api/public/alice-notes/thumbs/file-direct-keep", {
+      host,
+    });
+    expect(item.status).toBe(200);
+    expect(page.status).toBe(200);
+    expect(thumb.status).toBe(200);
+    expect(JSON.parse(item.body)).toMatchObject({
+      slug: "direct-keep-note",
+      name: "Direct keep note",
+    });
+    expect(thumb.body).toContain("<svg");
+  });
+});
+
+describe("hosted public profile listing scale", () => {
+  it("lists a large profile with public root visibility and live counts", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFolder("folder-scale-root", ids.alice, "Scale folder");
+    seedFolder("folder-scale-nested", ids.alice, "Nested scale", "folder-scale-root");
+    seedFile(
+      "file-scale-nested",
+      ids.alice,
+      "Nested scale note",
+      "notes",
+      "folder-scale-nested",
+      32,
+    );
+    seedFile("file-scale-trashed", ids.alice, "Trashed child", "notes", "folder-scale-root", 16);
+    seedPublication("pub-scale-root", ids.alice, "folder", "folder-scale-root", "scale-folder");
+    seedPublication(
+      "pub-scale-nested-file",
+      ids.alice,
+      "file",
+      "file-scale-nested",
+      "nested-scale-note",
+    );
+    sql(`UPDATE files SET deleted_at = ${Date.now()} WHERE id = 'file-scale-trashed'`);
+
+    const values: string[] = [];
+    const pubs: string[] = [];
+    const ts = Date.now();
+    for (let i = 0; i < 120; i += 1) {
+      const id = `file-scale-${i}`;
+      values.push(
+        `('${id}', '${ids.alice}', NULL, 'Scale note ${i}', 'notes', 1, ${40 + i}, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+      );
+      pubs.push(
+        `('pub-scale-${i}', '${ids.alice}', 'file', '${id}', 'scale-note-${i}', 1, 'direct', NULL, NULL, ${ts}, ${ts})`,
+      );
+    }
+    sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ${values.join(",")}`,
+    );
+    sql(
+      `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ${pubs.join(",")}`,
+    );
+
+    const started = Date.now();
+    const profile = await request(worker, "/api/public/alice-notes", { host });
+    const elapsed = Date.now() - started;
+    expect(profile.status).toBe(200);
+    const payload = JSON.parse(profile.body) as {
+      items: Array<{ slug: string; itemCount: number | null; name: string }>;
+    };
+    const slugs = payload.items.map((item) => item.slug);
+    expect(slugs).toContain("scale-folder");
+    expect(slugs).toContain("scale-note-0");
+    expect(slugs).toContain("scale-note-119");
+    expect(slugs).not.toContain("nested-scale-note");
+    expect(payload.items.find((item) => item.slug === "scale-folder")?.itemCount).toBe(1);
+    expect(payload.items.some((item) => item.name === "Trashed child")).toBe(false);
+    expect(payload.items.length).toBeGreaterThanOrEqual(122);
+    expect(elapsed).toBeLessThan(8_000);
+
+    const item = await request(worker, "/api/public/alice-notes/items/scale-note-119", { host });
+    expect(item.status).toBe(200);
+    expect(JSON.parse(item.body)).toMatchObject({ slug: "scale-note-119", name: "Scale note 119" });
+
+    const html = await request(worker, "/alice-notes", { host });
+    expect(html.status).toBe(200);
+    expect(html.body).toContain("Scale folder");
+    expect(html.body).toContain("1 item");
+    expect(html.body).not.toContain("Nested scale note");
   });
 });
