@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { changeOwnPassword } from "../auth";
 import * as usersRepo from "../db/repos/users";
 import { resolveDeploymentConfig } from "../deployment";
+import { workspaceFileCapabilities } from "../hosted-file-policy";
 import { hostedOnboardingState } from "../hosted-onboarding";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { requireSession } from "../middleware/auth";
@@ -36,6 +37,7 @@ r.get("/", requireSession, async (c) => {
           avatarUrl: null,
           githubLogin: null,
         };
+  const capabilities = await workspaceFileCapabilities(c.env, row.id);
   return jsonResponse({
     id: row.id,
     email: row.email,
@@ -43,6 +45,7 @@ r.get("/", requireSession, async (c) => {
     lastName: row.last_name,
     isAdmin: row.is_admin,
     expiresAt: session.expiresAt,
+    capabilities,
     ...hosted,
   });
 });

@@ -56,6 +56,7 @@ describe("sniffMatches", () => {
     expect(sniffMatches("drawio-xml", '<?xml version="1.0"?><mxfile host="x">')).toBe(true);
     expect(sniffMatches("drawio-xml", "<mxGraphModel dx='1'><root/></mxGraphModel>")).toBe(true);
     expect(sniffMatches("drawio-xml", "<rss><channel/></rss>")).toBe(false);
+    expect(sniffMatches("drawio-xml", "<rss><mxfile></mxfile></rss>")).toBe(false);
   });
 });
 
@@ -155,6 +156,20 @@ describe("planEntries", () => {
     expect(jobs.map((j) => [j.kind, j.dirPath.join("/"), j.name])).toEqual([
       ["notes", "top", "x"],
       ["static-site", "top", "inner"],
+    ]);
+  });
+
+  it("refuses generic files and HTML sites when hosted member restrictions apply", () => {
+    const jobs = planEntries(
+      [entry("Retro.md"), entry("photo.PNG"), entry("page.html"), entry("site.zip")],
+      () => undefined,
+      { restrictMemberUploads: true },
+    );
+    expect(jobs.map((j) => [j.kind, j.name, j.reason ?? null])).toEqual([
+      ["notes", "Retro", null],
+      ["file", "photo.PNG", "This file type is not available for hosted members"],
+      ["static-site", "page", "HTML sites are not available for hosted members"],
+      ["static-site", "site", "HTML sites are not available for hosted members"],
     ]);
   });
 });

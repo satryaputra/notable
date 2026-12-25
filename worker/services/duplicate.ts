@@ -18,6 +18,13 @@ import { type DB, getDb, t } from "../db/client";
 import { chunk, inIds, notTrashed } from "../db/filters";
 import * as foldersRepo from "../db/repos/folders";
 import { MAX_DEPTH } from "../db/repos/folders";
+import {
+  assertMemberMayCreateKind,
+  assertMemberStoredDocument,
+  assertMemberSupportedImage,
+  FilePolicyError,
+  hostedFileRestrictionsApply,
+} from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
 import {
   checkFolderMove,
@@ -43,6 +50,7 @@ import { deleteFileObjects } from "./delete-cascade";
 import {
   copyNoteAttachments,
   listNoteAttachments,
+  r2NoteAttachmentKey,
   rewriteNoteBlobAttachmentUrls,
 } from "./note-attachments";
 import {
@@ -237,6 +245,54 @@ export async function duplicateItems(
   }
   for (const src of nestedFiles) {
     planFile(src, folderIdMap.get(src.folder_id ?? "") ?? null, src.name);
+  }
+
+  if (await hostedFileRestrictionsApply(env, owner)) {
+    for (const plan of plans) {
+      try {
+        await assertMemberMayCreateKind(env, plan.src.owner, plan.src.kind);
+      } catch (error) {
+        if (error instanceof FilePolicyError) throw new DuplicateError(error.status, error.message);
+        throw error;
+      }
+      if (
+        plan.src.kind === "notes" ||
+        plan.src.kind === "excalidraw" ||
+        plan.src.kind === "drawio"
+      ) {
+        const blob = await env.R2.get(r2FileKey(plan.src.id));
+        if (blob) {
+          try {
+            await assertMemberStoredDocument(env, owner, await blob.text());
+          } catch (error) {
+            if (error instanceof FilePolicyError) {
+              throw new DuplicateError(error.status, error.message);
+            }
+            throw error;
+          }
+        }
+      }
+      if (plan.src.kind === "notes") {
+        const attachments = await listNoteAttachments(env, plan.src.id);
+        for (const attachment of attachments) {
+          const obj = await env.R2.get(r2NoteAttachmentKey(plan.src.id, attachment.id));
+          if (!obj) continue;
+          try {
+            await assertMemberSupportedImage(
+              env,
+              owner,
+              new Uint8Array(await obj.arrayBuffer()),
+              attachment.mime,
+            );
+          } catch (error) {
+            if (error instanceof FilePolicyError) {
+              throw new DuplicateError(error.status, error.message);
+            }
+            throw error;
+          }
+        }
+      }
+    }
   }
 
   let copyBytes = 0;
