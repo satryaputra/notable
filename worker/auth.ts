@@ -15,8 +15,9 @@
 // admin manages their password via the UI; the env var is only consulted
 // again if no row exists for that email.
 
+import { validateHostedSession } from "./clerk-session";
 import * as usersRepo from "./db/repos/users";
-import { localAuthAllowed } from "./deployment";
+import { localAuthAllowed, resolveDeploymentConfig } from "./deployment";
 import { hmacSha256, newId, timingSafeEqual } from "./lib/crypto";
 import { now } from "./lib/util";
 import { hashPassword, verifyPassword } from "./passwords";
@@ -49,8 +50,14 @@ export function clearSessionCookie(): string {
 
 // Parses, verifies HMAC + expiry, then loads the user row. Returns null if
 // the cookie is missing, tampered, expired, or refers to a missing/disabled
-// user. Local password sessions never authenticate a hosted deployment.
+// user. Hosted deployments authenticate only through a verified Clerk
+// GitHub session; legacy local cookies never succeed there.
 export async function validateSession(req: Request, env: Env): Promise<Session | null> {
+  const deployment = resolveDeploymentConfig(env);
+  if (deployment.ok && deployment.config.mode === "hosted") {
+    const hosted = await validateHostedSession(req, env);
+    return hosted.ok ? hosted.session : null;
+  }
   if (!localAuthAllowed(env)) return null;
 
   const cookie = req.headers.get("cookie") || "";

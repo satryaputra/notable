@@ -14,10 +14,12 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { NotableSplash } from "@/components/NotableLogo";
 import { useMe } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
+import { safeInternalPath } from "@/lib/hosted-navigation";
 import { AppRoutes } from "./routes";
 
 const PUBLIC_PATHS = ["/login"] as const;
-const PUBLIC_PREFIXES = ["/share/", "/invite/"] as const;
+const PUBLIC_PREFIXES = ["/share/", "/invite/", "/login/"] as const;
 
 function isPublicPath(pathname: string): boolean {
   if (PUBLIC_PATHS.includes(pathname as (typeof PUBLIC_PATHS)[number])) return true;
@@ -26,6 +28,7 @@ function isPublicPath(pathname: string): boolean {
 
 export default function App() {
   const me = useMe();
+  const config = usePublicConfig();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -37,10 +40,11 @@ export default function App() {
   useEffect(() => {
     if (!anonymous) return;
     if (isPublicPath(location.pathname)) return;
-    navigate(`/login?next=${encodeURIComponent(location.pathname + location.search)}`, {
+    const next = safeInternalPath(location.pathname + location.search, config.data?.mode);
+    navigate(`/login?next=${encodeURIComponent(next)}`, {
       replace: true,
     });
-  }, [anonymous, location.pathname, location.search, navigate]);
+  }, [anonymous, config.data?.mode, location.pathname, location.search, navigate]);
 
   // First boot only: render the splash while the very first session
   // probe is in flight. Later refetches (a query reset by logout, a

@@ -1,0 +1,698 @@
+import { execFileSync } from "node:child_process";
+import { createSign, generateKeyPairSync } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { type Unstable_DevWorker, unstable_dev } from "wrangler";
+
+// Worker HTTP acceptance tests for hosted Clerk GitHub authentication
+// (T02, T03 closed registration, T04, T06). Tokens are minted locally
+// against a disposable RSA key. Clerk Backend API calls go to a local
+// mock; these tests never contact Clerk or GitHub.
+
+const ROOT = process.cwd();
+const WRANGLER_BIN = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
+const WRANGLER_CONFIG = path.join(ROOT, "wrangler.toml");
+
+const SESSION_SECRET = "hosted-auth-session-secret-0123456789abcdef";
+const CLERK_SECRET = "sk_test_hosted_http_fixture_not_a_real_secret";
+const CLERK_PUBLISHABLE = "pk_test_hosted_http_fixture";
+const ISSUER = "https://clerk.hosted-http.test";
+const OWNER_GITHUB_ID = "9001";
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const JWT_KEY = publicKey.export({ type: "spki", format: "pem" }).toString().replace(/\n/g, "\\n");
+
+type ClerkAccount = {
+  clerkUserId: string;
+  githubId: string;
+  githubLogin: string;
+  verified: boolean;
+  extraProviders?: Array<{ provider: string; githubId: string; verified: boolean }>;
+};
+
+const accounts = new Map<string, ClerkAccount>();
+
+let tempRoot = "";
+let persistDir = "";
+let assetsDir = "";
+let emptyEnvFile = "";
+let clerkApi: http.Server | null = null;
+let clerkApiUrl = "";
+let worker: Unstable_DevWorker | null = null;
+let host = "";
+let origin = "";
+
+const ids = {
+  owner: "user-owner-hosted",
+  alice: "user-alice-hosted",
+  bob: "user-bob-hosted",
+  disabled: "user-disabled-hosted",
+};
+
+function wranglerEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    CI: "1",
+    NODE_ENV: "production",
+    WRANGLER_SEND_METRICS: "false",
+    NO_UPDATE_NOTIFIER: "1",
+  };
+}
+
+function runWrangler(args: string[]): string {
+  return execFileSync(process.execPath, [WRANGLER_BIN, ...args], {
+    cwd: ROOT,
+    env: wranglerEnv(),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function sql(command: string): void {
+  runWrangler([
+    "d1",
+    "execute",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    persistDir,
+    "--command",
+    command,
+  ]);
+}
+
+function sqlRows<T>(command: string): T[] {
+  const output = runWrangler([
+    "d1",
+    "execute",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    persistDir,
+    "--command",
+    command,
+    "--json",
+  ]);
+  const start = output.indexOf("[");
+  const parsed = JSON.parse(output.slice(start)) as Array<{ results: T[] }>;
+  return parsed[0]?.results ?? [];
+}
+
+function userCount(): number {
+  return sqlRows<{ count: number }>("SELECT COUNT(*) AS count FROM users")[0]?.count ?? 0;
+}
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function clerkUserJson(account: ClerkAccount) {
+  const github = account.githubId
+    ? {
+        id: `idn_${account.clerkUserId}`,
+        object: "external_account",
+        provider: "oauth_github",
+        identification_id: `idn_${account.clerkUserId}`,
+        provider_user_id: account.githubId,
+        approved_scopes: "read:user",
+        email_address: `${account.githubLogin}@users.noreply.github.test`,
+        first_name: account.githubLogin,
+        last_name: "",
+        image_url: "",
+        username: account.githubLogin,
+        phone_number: null,
+        public_metadata: {},
+        label: null,
+        verification: {
+          status: account.verified ? "verified" : "unverified",
+          strategy: "oauth_github",
+        },
+      }
+    : null;
+  const extras = (account.extraProviders ?? []).map((extra, index) => ({
+    id: `idn_extra_${index}`,
+    object: "external_account",
+    provider: extra.provider,
+    identification_id: `idn_extra_${index}`,
+    provider_user_id: extra.githubId,
+    approved_scopes: "",
+    email_address: "",
+    first_name: "",
+    last_name: "",
+    image_url: "",
+    username: null,
+    phone_number: null,
+    public_metadata: {},
+    label: null,
+    verification: {
+      status: extra.verified ? "verified" : "unverified",
+      strategy: extra.provider,
+    },
+  }));
+  return {
+    id: account.clerkUserId,
+    object: "user",
+    password_enabled: false,
+    totp_enabled: false,
+    backup_code_enabled: false,
+    two_factor_enabled: false,
+    banned: false,
+    locked: false,
+    created_at: 1,
+    updated_at: 1,
+    image_url: "",
+    has_image: false,
+    primary_email_address_id: null,
+    primary_phone_number_id: null,
+    primary_web3_wallet_id: null,
+    last_sign_in_at: 1,
+    external_id: null,
+    username: account.githubLogin,
+    first_name: account.githubLogin,
+    last_name: "",
+    public_metadata: {},
+    private_metadata: {},
+    unsafe_metadata: {},
+    email_addresses: [],
+    phone_numbers: [],
+    web3_wallets: [],
+    external_accounts: [...(github ? [github] : []), ...extras],
+    enterprise_accounts: [],
+    last_active_at: 1,
+    create_organization_enabled: false,
+    create_organizations_limit: 0,
+    delete_self_enabled: true,
+    legal_accepted_at: null,
+    locale: null,
+  };
+}
+
+async function startClerkApi(): Promise<void> {
+  const port = await getFreePort();
+  clerkApiUrl = `http://127.0.0.1:${port}`;
+  clerkApi = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", clerkApiUrl);
+    const match = /^\/v1\/users\/([^/]+)$/.exec(url.pathname);
+    if (req.method === "GET" && match) {
+      const account = accounts.get(decodeURIComponent(match[1]));
+      if (!account) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ errors: [{ message: "not found" }] }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(clerkUserJson(account)));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ errors: [{ message: "not found" }] }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    clerkApi?.once("error", reject);
+    clerkApi?.listen(port, "127.0.0.1", () => resolve());
+  });
+}
+
+function signJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(
+    JSON.stringify({ alg: "RS256", typ: "JWT", cat: "cl_B7d4PD111AAA" }),
+  ).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  // Worker tsconfig loads Cloudflare types, which shadow Node's crypto.Sign.
+  const signer = createSign("RSA-SHA256");
+  signer.update(`${header}.${body}`);
+  // @ts-expect-error Node Sign.sign accepts a KeyObject; Worker types hide that overload.
+  const signature = signer.sign(privateKey).toString("base64url");
+  return `${header}.${body}.${signature}`;
+}
+
+function sessionToken(clerkUserId: string, overrides: Record<string, unknown> = {}): string {
+  const now = Math.floor(Date.now() / 1000);
+  return signJwt({
+    sub: clerkUserId,
+    iss: ISSUER,
+    azp: origin,
+    iat: now,
+    nbf: now - 5,
+    exp: now + 60,
+    sid: `sess_${clerkUserId}`,
+    ...overrides,
+  });
+}
+
+async function startWorker(vars: Record<string, string>): Promise<Unstable_DevWorker> {
+  const port = await getFreePort();
+  return await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
+    config: WRANGLER_CONFIG,
+    envFiles: [emptyEnvFile],
+    persistTo: persistDir,
+    assets: assetsDir,
+    port,
+    local: true,
+    vars,
+    logLevel: "none",
+    experimental: {
+      disableExperimentalWarning: true,
+      showInteractiveDevSession: false,
+    },
+  });
+}
+
+interface RequestOptions {
+  method?: string;
+  host?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  cookie?: string;
+  token?: string;
+}
+
+interface HttpResult {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+  json: unknown;
+}
+
+function request(
+  target: Unstable_DevWorker,
+  pathname: string,
+  options: RequestOptions = {},
+): Promise<HttpResult> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    if (options.host) headers.host = options.host;
+    if (options.cookie) headers.cookie = options.cookie;
+    if (options.token) headers.authorization = `Bearer ${options.token}`;
+
+    let payload: string | undefined;
+    if (options.body !== undefined) {
+      payload = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
+      if (!headers["content-type"]) headers["content-type"] = "application/json";
+      headers["content-length"] = String(Buffer.byteLength(payload));
+    }
+
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: target.port,
+        path: pathname,
+        method: options.method ?? "GET",
+        headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const body = Buffer.concat(chunks).toString("utf8");
+          let json: unknown = null;
+          try {
+            json = JSON.parse(body);
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body, json });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
+}
+
+function seedUser(id: string, email: string, admin: boolean, disabled = false): void {
+  const ts = Date.now();
+  sql(
+    `INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES ('${id}', '${email}', 'unusable-hosted-hash', 'Hosted', 'User', ${admin ? 1 : 0}, ${disabled ? 1 : 0}, ${ts}, ${ts}, NULL)`,
+  );
+}
+
+function seedIdentity(userId: string, clerkUserId: string, githubId: string, login: string): void {
+  const ts = Date.now();
+  sql(
+    `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('${userId}', '${clerkUserId}', '${githubId}', '${login}', ${ts}, ${ts})`,
+  );
+}
+
+beforeAll(async () => {
+  tempRoot = mkdtempSync(path.join(tmpdir(), "notable-hosted-auth-"));
+  persistDir = path.join(tempRoot, "state");
+  assetsDir = path.join(tempRoot, "assets");
+  emptyEnvFile = path.join(tempRoot, "empty.env");
+  mkdirSync(assetsDir, { recursive: true });
+  writeFileSync(path.join(assetsDir, "index.html"), "<!doctype html><title>Notable</title>");
+  writeFileSync(emptyEnvFile, "");
+
+  runWrangler([
+    "d1",
+    "migrations",
+    "apply",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    persistDir,
+  ]);
+
+  await startClerkApi();
+
+  accounts.set("user_owner", {
+    clerkUserId: "user_owner",
+    githubId: OWNER_GITHUB_ID,
+    githubLogin: "satryaputra",
+    verified: true,
+  });
+  accounts.set("user_alice", {
+    clerkUserId: "user_alice",
+    githubId: "2001",
+    githubLogin: "alice-notes",
+    verified: true,
+  });
+  accounts.set("user_bob", {
+    clerkUserId: "user_bob",
+    githubId: "2002",
+    githubLogin: "bob-notes",
+    verified: true,
+  });
+  accounts.set("user_disabled", {
+    clerkUserId: "user_disabled",
+    githubId: "2003",
+    githubLogin: "disabled-notes",
+    verified: true,
+  });
+  accounts.set("user_unlinked", {
+    clerkUserId: "user_unlinked",
+    githubId: "3001",
+    githubLogin: "new-github",
+    verified: true,
+  });
+  accounts.set("user_unverified", {
+    clerkUserId: "user_unverified",
+    githubId: "2001",
+    githubLogin: "alice-notes",
+    verified: false,
+  });
+  accounts.set("user_google_only", {
+    clerkUserId: "user_google_only",
+    githubId: "",
+    githubLogin: "google-only",
+    verified: false,
+    extraProviders: [{ provider: "oauth_google", githubId: "g-1", verified: true }],
+  });
+
+  seedUser(ids.owner, "owner@hosted-http.test", true);
+  seedUser(ids.alice, "alice@hosted-http.test", false);
+  seedUser(ids.bob, "bob@hosted-http.test", false);
+  seedUser(ids.disabled, "disabled@hosted-http.test", false, true);
+  seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra");
+  seedIdentity(ids.alice, "user_alice", "2001", "alice-notes");
+  seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
+  seedIdentity(ids.disabled, "user_disabled", "2003", "disabled-notes");
+
+  worker = await startWorker({
+    DEPLOYMENT_MODE: "hosted",
+    HOSTED_DOMAIN: "http://localhost:0",
+    REGISTRATION_ENABLED: "false",
+    OWNER_GITHUB_ID,
+    SESSION_SECRET,
+    CLERK_SECRET_KEY: CLERK_SECRET,
+    CLERK_PUBLISHABLE_KEY: CLERK_PUBLISHABLE,
+    CLERK_JWT_KEY: JWT_KEY,
+    CLERK_ISSUER: ISSUER,
+    CLERK_API_URL: clerkApiUrl,
+  });
+  // Restart with the actual origin once the port is known.
+  await worker.stop();
+  const port = await getFreePort();
+  host = `localhost:${port}`;
+  origin = `http://${host}`;
+  worker = await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
+    config: WRANGLER_CONFIG,
+    envFiles: [emptyEnvFile],
+    persistTo: persistDir,
+    assets: assetsDir,
+    port,
+    local: true,
+    vars: {
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: origin,
+      REGISTRATION_ENABLED: "false",
+      OWNER_GITHUB_ID,
+      SESSION_SECRET,
+      CLERK_SECRET_KEY: CLERK_SECRET,
+      CLERK_PUBLISHABLE_KEY: CLERK_PUBLISHABLE,
+      CLERK_JWT_KEY: JWT_KEY,
+      CLERK_ISSUER: ISSUER,
+      CLERK_API_URL: clerkApiUrl,
+    },
+    logLevel: "none",
+    experimental: {
+      disableExperimentalWarning: true,
+      showInteractiveDevSession: false,
+    },
+  });
+}, 180_000);
+
+afterAll(async () => {
+  await worker?.stop();
+  await new Promise<void>((resolve) => clerkApi?.close(() => resolve()) ?? resolve());
+  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+});
+
+describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
+  it("publishes the Clerk publishable key and keeps secrets off the client config", async () => {
+    if (!worker) throw new Error("worker missing");
+    const config = await request(worker, "/api/config", { host });
+    expect(config.status).toBe(200);
+    expect(config.json).toEqual({
+      mode: "hosted",
+      hostedDomain: host,
+      registrationEnabled: false,
+      clerkPublishableKey: CLERK_PUBLISHABLE,
+    });
+    expect(config.body).not.toContain(CLERK_SECRET);
+    expect(config.body).not.toContain(SESSION_SECRET);
+  });
+
+  it("lets a linked member open their workspace and protected media", async () => {
+    if (!worker) throw new Error("worker missing");
+    const token = sessionToken("user_alice");
+    const me = await request(worker, "/api/me", { host, token, headers: { origin } });
+    expect(me.status).toBe(200);
+    expect(me.json).toMatchObject({
+      id: ids.alice,
+      email: "alice@hosted-http.test",
+      isAdmin: false,
+    });
+
+    const created = await request(worker, "/api/files", {
+      method: "POST",
+      host,
+      token,
+      headers: { origin },
+      body: { name: "Alice note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+
+    const thumbPut = await request(worker, `/api/files/${fileId}/thumb`, {
+      method: "PUT",
+      host,
+      token,
+      headers: { origin, "content-type": "image/svg+xml" },
+      body: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+    expect(thumbPut.status).toBe(200);
+
+    const thumb = await request(worker, `/api/files/${fileId}/thumb`, {
+      host,
+      cookie: `__session=${token}`,
+    });
+    expect(thumb.status).toBe(200);
+    expect(thumb.headers["content-type"]).toContain("image/svg+xml");
+  });
+
+  it("keeps two linked members in separate workspaces", async () => {
+    if (!worker) throw new Error("worker missing");
+    const alice = sessionToken("user_alice");
+    const bob = sessionToken("user_bob");
+
+    const created = await request(worker, "/api/files", {
+      method: "POST",
+      host,
+      token: alice,
+      headers: { origin },
+      body: { name: "Alice private", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+
+    const aliceFiles = await request(worker, "/api/files", { host, token: alice });
+    const bobFiles = await request(worker, "/api/files", { host, token: bob });
+    expect(aliceFiles.status).toBe(200);
+    expect(bobFiles.status).toBe(200);
+    const aliceIds = ((aliceFiles.json as { files: Array<{ id: string }> }).files ?? []).map(
+      (file) => file.id,
+    );
+    const bobIds = ((bobFiles.json as { files: Array<{ id: string }> }).files ?? []).map(
+      (file) => file.id,
+    );
+    expect(aliceIds).toContain(fileId);
+    expect(bobIds).not.toContain(fileId);
+
+    const stolen = await request(worker, `/api/files/${fileId}`, { host, token: bob });
+    expect(stolen.status).toBe(404);
+
+    const stolenThumb = await request(worker, `/api/files/${fileId}/thumb`, { host, token: bob });
+    expect(stolenThumb.status).toBe(404);
+
+    const bobMe = await request(worker, "/api/me", { host, token: bob });
+    expect((bobMe.json as { id: string }).id).toBe(ids.bob);
+    expect((bobMe.json as { isAdmin: boolean }).isAdmin).toBe(false);
+  });
+
+  it("keeps Owner privileges on the linked Owner and never remaps by GitHub handle", async () => {
+    if (!worker) throw new Error("worker missing");
+    const owner = accounts.get("user_owner");
+    if (!owner) throw new Error("owner fixture missing");
+    owner.githubLogin = "renamed-owner";
+    accounts.set("user_owner", owner);
+
+    const me = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_owner"),
+    });
+    expect(me.status).toBe(200);
+    expect(me.json).toMatchObject({ id: ids.owner, isAdmin: true });
+
+    const identity = sqlRows<{ user_id: string; github_id: string }>(
+      "SELECT user_id, github_id FROM hosted_identities WHERE clerk_user_id = 'user_owner'",
+    )[0];
+    expect(identity).toEqual({ user_id: ids.owner, github_id: OWNER_GITHUB_ID });
+  });
+
+  it("rejects invalid, expired, wrong-issuer and wrong-origin sessions", async () => {
+    if (!worker) throw new Error("worker missing");
+    const expired = sessionToken("user_alice", { exp: Math.floor(Date.now() / 1000) - 30 });
+    const wrongIssuer = sessionToken("user_alice", { iss: "https://evil.example" });
+    const wrongAzp = sessionToken("user_alice", { azp: "http://localhost:9" });
+
+    for (const token of ["not-a-jwt", expired, wrongIssuer, wrongAzp]) {
+      const me = await request(worker, "/api/me", { host, token, headers: { origin } });
+      expect(me.status).toBe(401);
+    }
+
+    const cookieSession = await request(worker, "/api/me", {
+      host,
+      cookie: "inkwell_session=legacy.1.sig",
+    });
+    expect(cookieSession.status).toBe(401);
+  });
+
+  it("rejects unlinked GitHub identities while registration is closed", async () => {
+    if (!worker) throw new Error("worker missing");
+    const before = userCount();
+    const me = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_unlinked"),
+    });
+    expect(me.status).toBe(403);
+    expect(userCount()).toBe(before);
+  });
+
+  it("rejects unverified or non-GitHub provider identities", async () => {
+    if (!worker) throw new Error("worker missing");
+    const unverified = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_unverified"),
+    });
+    expect(unverified.status).toBe(401);
+
+    const google = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_google_only"),
+    });
+    expect(google.status).toBe(401);
+  });
+
+  it("rejects a disabled linked account", async () => {
+    if (!worker) throw new Error("worker missing");
+    const me = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_disabled"),
+    });
+    expect(me.status).toBe(401);
+  });
+
+  it("still rejects password, invite and password-change routes in hosted mode", async () => {
+    if (!worker) throw new Error("worker missing");
+    const login = await request(worker, "/api/auth/login", {
+      method: "POST",
+      host,
+      headers: { origin },
+      body: { email: "alice@hosted-http.test", password: "whatever-password" },
+    });
+    expect(login.status).toBe(403);
+
+    const password = await request(worker, "/api/me/password", {
+      method: "POST",
+      host,
+      token: sessionToken("user_alice"),
+      body: { currentPassword: "a", newPassword: "bbbbbbbb" },
+    });
+    expect(password.status).toBe(403);
+  });
+
+  it("fails closed when Clerk hosted credentials are missing", async () => {
+    const port = await getFreePort();
+    const missingHost = `localhost:${port}`;
+    const missingOrigin = `http://${missingHost}`;
+    const missing = await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
+      config: WRANGLER_CONFIG,
+      envFiles: [emptyEnvFile],
+      persistTo: persistDir,
+      assets: assetsDir,
+      port,
+      local: true,
+      vars: {
+        DEPLOYMENT_MODE: "hosted",
+        HOSTED_DOMAIN: missingOrigin,
+        REGISTRATION_ENABLED: "false",
+        SESSION_SECRET,
+      },
+      logLevel: "none",
+      experimental: {
+        disableExperimentalWarning: true,
+        showInteractiveDevSession: false,
+      },
+    });
+    try {
+      const me = await request(missing, "/api/me", {
+        host: missingHost,
+        token: sessionToken("user_alice"),
+      });
+      expect(me.status).toBe(401);
+    } finally {
+      await missing.stop();
+    }
+  });
+});

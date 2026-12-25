@@ -11,6 +11,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Link, useLocation } from "react-router-dom";
+import { useWorkspaceHomePath } from "@/data/config";
 import { NewMenu } from "@/features/pages/NewMenu";
 import { cn } from "@/lib/utils";
 import { openPalette } from "./shellStore";
@@ -44,6 +45,7 @@ function BarLink({
 
 export function MobileBottomBar() {
   const { pathname } = useLocation();
+  const homePath = useWorkspaceHomePath();
   return (
     <nav
       aria-label="Primary"
@@ -51,7 +53,7 @@ export function MobileBottomBar() {
         "flex shrink-0 items-stretch border-t border-border bg-sidebar/95 pb-[env(safe-area-inset-bottom)] backdrop-blur",
       )}
     >
-      <BarLink to="/" icon={Home01Icon} label="Home" active={pathname === "/"} />
+      <BarLink to={homePath} icon={Home01Icon} label="Home" active={pathname === homePath} />
       <BarLink
         to="/recents"
         icon={Clock01Icon}

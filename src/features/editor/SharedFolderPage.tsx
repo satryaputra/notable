@@ -27,6 +27,7 @@ import { SkeletonGrid } from "@/components/SkeletonGrid";
 import { Surface } from "@/components/Surface";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
+import { useWorkspaceHomePath } from "@/data/config";
 import { authorizedVisitorPayload, useSharedFolder } from "@/data/shares";
 import {
   type CollectionItem,
@@ -85,6 +86,7 @@ export default function SharedFolderPage({ preloaded }: SharedFolderProps = {}) 
 function SharedFolderExplorer({ token, payload }: { token: string; payload: FolderSharePayload }) {
   const navigate = useNavigate();
   const me = useMe();
+  const homePath = useWorkspaceHomePath();
   const [search, setSearch] = useSearchParams();
   const { share, root } = payload;
   const [allowDownload, setAllowDownload] = useState(share.allowDownload);
@@ -212,12 +214,16 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4">
-        <Link to="/" className="flex items-center text-foreground" aria-label="Notable">
+        <Link
+          to={me.data ? homePath : "/"}
+          className="flex items-center text-foreground"
+          aria-label="Notable"
+        >
           <NotableLogo />
         </Link>
         <span className="min-w-0 flex-1" />
         {me.data ? (
-          <Button variant="ghost" size="sm" nativeButton={false} render={<Link to="/" />}>
+          <Button variant="ghost" size="sm" nativeButton={false} render={<Link to={homePath} />}>
             Open Notable
           </Button>
         ) : me.data === null ? (

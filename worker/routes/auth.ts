@@ -52,13 +52,13 @@ r.post("/login", requireSelfHostedLocalAuth, async (c) => {
   );
 });
 
-r.post(
-  "/logout",
-  () =>
-    new Response(null, {
-      status: 204,
-      headers: { "set-cookie": clearSessionCookie() },
-    }),
-);
+r.post("/logout", () => {
+  // Hosted Clerk sessions are cleared by the client SDK. Always expire a
+  // leftover local cookie so a mixed browser cannot keep private state.
+  return new Response(null, {
+    status: 204,
+    headers: { "set-cookie": clearSessionCookie() },
+  });
+});
 
 export default r;

@@ -13,7 +13,12 @@ const r = new Hono<AppEnv>();
 r.get("/", (c) => {
   const deployment = resolveDeploymentConfig(c.env);
   if (!deployment.ok) return errorResponse(503, "deployment configuration invalid");
-  return jsonResponse(publicDeploymentConfig(deployment.config));
+  const published = publicDeploymentConfig(deployment.config);
+  if (deployment.config.mode !== "hosted") return jsonResponse(published);
+  return jsonResponse({
+    ...published,
+    clerkPublishableKey: c.env.CLERK_PUBLISHABLE_KEY?.trim() || null,
+  });
 });
 
 export default r;

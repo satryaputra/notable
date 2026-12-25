@@ -13,6 +13,8 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import { AppShell } from "@/components/shell/AppShell";
+import { usePublicConfig, useWorkspaceHomePath } from "@/data/config";
+import { HostedSsoCallbackPage } from "@/features/auth/HostedSsoCallbackPage";
 import { InviteAcceptPage } from "@/features/auth/InviteAcceptPage";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { FilesPage } from "@/features/pages/FilesPage";
@@ -49,10 +51,12 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/login/sso-callback" element={<HostedSsoCallbackPage />} />
       <Route path="/invite/:token" element={<InviteAcceptPage />} />
 
       <Route element={<AppShell />}>
-        <Route path="/" element={<HomePage />} />
+        <Route path="/" element={<WorkspaceHomeRoute />} />
+        <Route path="/dashboard" element={<HomePage />} />
         <Route path="/recents" element={<RecentsPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
         <Route path="/folders/:folderId" element={<FolderPage />} />
@@ -89,9 +93,20 @@ export function AppRoutes() {
       {/* Legacy folder-share child URLs (`.../scenes/:sceneId`) redirect
           to the renamed form. The share token itself is unchanged. */}
       <Route path="/share/:token/scenes/:sceneId" element={<LegacyFolderShareFileRedirect />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<HomeFallback />} />
     </Routes>
   );
+}
+
+function WorkspaceHomeRoute() {
+  const config = usePublicConfig();
+  if (config.data?.mode === "hosted") return <Navigate to="/dashboard" replace />;
+  return <HomePage />;
+}
+
+function HomeFallback() {
+  const homePath = useWorkspaceHomePath();
+  return <Navigate to={homePath} replace />;
 }
 
 const RETIRED_SETTINGS_SECTIONS = new Set(["explorer", "shortcuts", "editors", "tags"]);
@@ -110,7 +125,8 @@ function SettingsSectionRoute() {
 // not clutter the back stack.
 function LegacyFileRedirect() {
   const { id } = useParams<{ id: string }>();
-  return <Navigate to={id ? `/f/${id}` : "/"} replace />;
+  const homePath = useWorkspaceHomePath();
+  return <Navigate to={id ? `/f/${id}` : homePath} replace />;
 }
 
 // Pre-rebrand `/account` URL — preferences and security used to live
@@ -123,6 +139,7 @@ function LegacyAccountRedirect() {
 // Same idea for the folder-share child URL.
 function LegacyFolderShareFileRedirect() {
   const { token, sceneId } = useParams<{ token: string; sceneId: string }>();
-  if (!token) return <Navigate to="/" replace />;
+  const homePath = useWorkspaceHomePath();
+  if (!token) return <Navigate to={homePath} replace />;
   return <Navigate to={sceneId ? `/share/${token}/files/${sceneId}` : `/share/${token}`} replace />;
 }

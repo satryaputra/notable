@@ -10,3 +10,16 @@ DEPLOYMENT_MODE=hosted
 HOSTED_DOMAIN=http://localhost:5113
 REGISTRATION_ENABLED=false
 SESSION_SECRET=local-hosted-development-session-secret-not-for-production
+
+# Clerk hosted GitHub sign-in. Replace the placeholders with values from a
+# Clerk development instance. Never commit real secrets.
+# CLERK_PUBLISHABLE_KEY=pk_test_replace_me
+# CLERK_SECRET_KEY=sk_test_replace_me
+# PEM public key from Clerk Dashboard → API keys → JWT public key.
+# Escape newlines as \n when storing the value on one line.
+# CLERK_JWT_KEY="-----BEGIN PUBLIC KEY-----\nreplace_me\n-----END PUBLIC KEY-----"
+# CLERK_ISSUER=https://your-instance.clerk.accounts.dev
+# Optional override used only by deterministic tests against a local mock:
+# CLERK_API_URL=http://127.0.0.1:0
+# Stable GitHub numeric user ID of the sole hosted Owner. Never a username.
+# OWNER_GITHUB_ID=

@@ -6,10 +6,49 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLogin } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import { AuthShell } from "@/features/auth/AuthShell";
+import { HostedLoginPage } from "@/features/auth/HostedLoginPage";
 import { errorMessage } from "@/lib/errors";
+import { safeInternalPath } from "@/lib/hosted-navigation";
 
 export function LoginPage() {
+  const config = usePublicConfig();
+  if (config.isPending) {
+    return (
+      <AuthShell title="Sign in" description="Loading sign-in options…">
+        <p className="text-sm text-muted-foreground">Loading configuration…</p>
+      </AuthShell>
+    );
+  }
+  if (config.isError) {
+    return (
+      <AuthShell title="Sign in" description="The workspace configuration could not be loaded.">
+        <p role="alert" className="text-sm text-destructive">
+          Refresh the page and try again.
+        </p>
+      </AuthShell>
+    );
+  }
+  if (config.data?.mode === "hosted") {
+    if (!config.data.clerkPublishableKey) {
+      return (
+        <AuthShell
+          title="Sign in"
+          description="Hosted GitHub sign-in is not configured for this workspace."
+        >
+          <p role="alert" className="text-sm text-destructive">
+            Ask the operator to set the Clerk publishable key.
+          </p>
+        </AuthShell>
+      );
+    }
+    return <HostedLoginPage />;
+  }
+  return <SelfHostedLoginPage />;
+}
+
+function SelfHostedLoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
@@ -17,7 +56,7 @@ export function LoginPage() {
   const passwordRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const next = params.get("next") || "/";
+  const next = safeInternalPath(params.get("next"), "self-hosted");
   const login = useLogin();
 
   async function submit(e: FormEvent) {

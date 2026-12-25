@@ -15,6 +15,7 @@ import { Link } from "react-router-dom";
 import { NotableMark } from "@/components/NotableLogo";
 import { Surface } from "@/components/Surface";
 import { Button } from "@/components/ui/button";
+import { useWorkspaceHomePath } from "@/data/config";
 
 export function EditorLoadingState({ label }: { label: string }) {
   return (
@@ -28,6 +29,7 @@ export function EditorLoadingState({ label }: { label: string }) {
 }
 
 export function EditorErrorState({ message }: { message: string }) {
+  const homePath = useWorkspaceHomePath();
   return (
     <Surface variant="page" className="grid place-items-center px-4">
       <div className="flex max-w-sm flex-col items-center gap-3 rounded-xl bg-card p-6 text-center text-card-foreground ring-1 ring-border">
@@ -36,7 +38,7 @@ export function EditorErrorState({ message }: { message: string }) {
           <div className="font-display text-xl font-medium">Couldn't load this file</div>
           <p className="text-sm text-muted-foreground">{message}</p>
         </div>
-        <Button variant="outline" size="sm" nativeButton={false} render={<Link to="/" />}>
+        <Button variant="outline" size="sm" nativeButton={false} render={<Link to={homePath} />}>
           <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
           Back to dashboard
         </Button>

@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
+import { useHostedSignOut } from "@/app/ClerkHostedProvider";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,11 +28,13 @@ import { userDisplayName } from "@/lib/user";
 export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?: () => void }) {
   const navigate = useNavigate();
   const logout = useLogout();
+  const hostedSignOut = useHostedSignOut();
   const { resolved, toggle } = useTheme();
   const name = userDisplayName(user);
 
   async function signOut() {
     try {
+      await hostedSignOut.signOut();
       await logout.mutateAsync();
     } catch {
       // Best-effort — the local cache is cleared either way.

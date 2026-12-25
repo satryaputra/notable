@@ -17,7 +17,7 @@
 //   - mounts useGlobalHotkeys (so single-key shortcuts never run in editors)
 //   - registers the app command set (features/actions/itemCommands)
 //   - publishes { route, currentFolderId } to the command context
-//     (currentFolderId: null on "/", "/recents" and "/projects", the id on
+//     (currentFolderId: null on "/", "/dashboard", "/recents" and "/projects", the id on
 //     /folders/:id, undefined elsewhere)
 //   - clears the selection when the route changes
 //   - mounts CommandPalette, ShortcutSheet, DialogHost and UploadTray
@@ -56,7 +56,14 @@ export function useShell() {
 }
 
 function currentFolderFromPath(pathname: string): string | null | undefined {
-  if (pathname === "/" || pathname === "/recents" || pathname === "/projects") return null;
+  if (
+    pathname === "/" ||
+    pathname === "/dashboard" ||
+    pathname === "/recents" ||
+    pathname === "/projects"
+  ) {
+    return null;
+  }
   const m = matchPath("/folders/:folderId", pathname);
   return m?.params.folderId ?? undefined;
 }

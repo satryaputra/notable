@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useInvitePeek } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import { AuthShell } from "@/features/auth/AuthShell";
 import { type ApiError, invites, type MeResponse, type User } from "@/lib/api/client";
 import { keys } from "@/lib/api/query-keys";
@@ -18,8 +19,10 @@ export function InviteAcceptPage() {
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const config = usePublicConfig();
+  const hosted = config.data?.mode === "hosted";
 
-  const peek = useInvitePeek(token);
+  const peek = useInvitePeek(hosted ? undefined : token);
 
   const accept = useMutation<
     User,
@@ -52,6 +55,29 @@ export function InviteAcceptPage() {
   const [err, setErr] = useState<string | null>(null);
   const [mismatch, setMismatch] = useState(false);
   const confirmRef = useRef<HTMLInputElement>(null);
+
+  if (config.isPending) {
+    return (
+      <AuthShell title="Checking invite" description="Just a moment…">
+        <div className="flex items-center justify-center py-6 text-muted-foreground">
+          <HugeiconsIcon icon={Loading03Icon} strokeWidth={2} className="size-4 animate-spin" />
+        </div>
+      </AuthShell>
+    );
+  }
+
+  if (hosted) {
+    return (
+      <AuthShell
+        title="Invitations are closed"
+        description="Hosted Notable signs in with GitHub. Existing connected accounts can continue."
+      >
+        <Button variant="outline" className="w-full" onClick={() => navigate("/login")}>
+          Continue with GitHub
+        </Button>
+      </AuthShell>
+    );
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();

@@ -359,6 +359,7 @@ describe("hosted mode on a local loopback origin (T02)", () => {
       mode: "hosted",
       hostedDomain: host,
       registrationEnabled: false,
+      clerkPublishableKey: null,
     });
     expect(config.body).not.toContain(ADMIN_PASSWORD);
     expect(config.body).not.toContain(SESSION_SECRET);
@@ -499,6 +500,7 @@ describe("hosted production origin uses HTTPS exactly (T02)", () => {
       mode: "hosted",
       hostedDomain: "notable.satryaputra.com",
       registrationEnabled: false,
+      clerkPublishableKey: null,
     });
 
     const wrongPort = await request(worker, "/api/config", {

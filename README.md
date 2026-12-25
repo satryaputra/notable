@@ -172,7 +172,12 @@ and fails closed.
 | `DEPLOYMENT_MODE` | Absent defaults to `self-hosted`. Only exact `self-hosted` or `hosted` are accepted; anything else fails closed with `503`. |
 | `HOSTED_DOMAIN` | Required in hosted mode: a hostname (defaults to `https://`) or an explicit origin. `http://` is allowed only for loopback (`localhost`, `127.0.0.1`, `[::1]`). An explicit port is optional and recommended for local development. The Worker validates the request scheme, hostname, port and `Host` header exactly, and rejects a supplied mismatched browser `Origin` on `/api/*`. |
 | `REGISTRATION_ENABLED` | `false` by default; only the exact value `true` opens hosted registration. Keep it closed until hosted release checks pass. |
-| `OWNER_GITHUB_ID` | Reserved for the sole hosted Owner identity. Never exposed to the client. |
+| `OWNER_GITHUB_ID` | Stable GitHub numeric user ID of the sole hosted Owner. Never exposed to the client. |
+| `CLERK_PUBLISHABLE_KEY` | Hosted only. Safe to expose to the browser through `GET /api/config`. |
+| `CLERK_SECRET_KEY` | Hosted Worker secret. Never expose it to the client. |
+| `CLERK_JWT_KEY` | Hosted Clerk PEM public key used to verify session JWTs. Escape newlines as `\n`. |
+| `CLERK_ISSUER` | Expected Clerk token issuer for the hosted instance. |
+| `CLERK_API_URL` | Optional Clerk Backend API origin. Tests point this at a local mock; leave unset in real environments. |
 | `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted limit settings with defaults `100` / `10` / `5` / `500` / `100`. The Worker parses these settings. Changing them has no effect on existing upload caps or other write paths. [Issue #22](https://github.com/satryaputra/notable/issues/22) tracks quota enforcement. |
 
 All visitor share links are read-only in both editions. Legacy `write` rows
@@ -201,9 +206,11 @@ The plan is to open `notable.satryaputra.com` to new members through GitHub
 sign-in with Clerk. The existing Worker, domain, D1 database and R2 bucket
 stay in place. Only development and migration rehearsals use isolated resources.
 
-This release prepares hosted mode. The live site still uses local login because
-[hosted sign-in](https://github.com/satryaputra/notable/issues/18) and the
-Owner account link are pending. Switching now would lock the Owner out.
+This checkout implements [hosted GitHub sign-in](https://github.com/satryaputra/notable/issues/18)
+for already linked identities. The live production site still uses local login
+because Owner linking ([issue #19](https://github.com/satryaputra/notable/issues/19))
+and hosted production config are pending. Switching production now would lock
+the Owner out.
 
 Before opening registration:
 
@@ -232,11 +239,52 @@ Before opening registration:
   assets. Wrong scheme, host, port or `Host` receives `403`, and a mismatched
   `Origin` on hosted `/api/*` receives `403`. Missing/invalid hosted config
   returns `503` instead of falling back to self-hosted behavior.
-- Hosted mode rejects legacy `inkwell_session` cookies, password login, invite
-  peek/acceptance and password changes at the API. It never falls back to local
-  password authentication.
-- `GET /api/config` exposes only `{ mode, hostedDomain, registrationEnabled }`
-  and never includes secrets, raw env or bindings.
+- Hosted mode authenticates with a Clerk session (`__session` cookie or
+  `Authorization: Bearer`). The Worker verifies the session JWT with
+  `@clerk/backend` (`jwtKey`, `issuer`, `authorizedParties`), loads the Clerk
+  user, and requires a verified GitHub external account. It then resolves the
+  stable GitHub provider ID onto a D1 `hosted_identities` row. Legacy
+  `inkwell_session` cookies, password login, invite peek/acceptance and
+  password changes are rejected. There is no local fallback.
+- Unlinked GitHub identities cannot create a workspace while
+  `REGISTRATION_ENABLED` is not `true`. A GitHub handle change updates only
+  the stored login attribute; ownership stays on `user_id` / `github_id`.
+- Successful hosted sign-in opens `/dashboard` or a validated internal
+  destination. Home links, commands and fallbacks use `/dashboard` in hosted
+  mode. Logout and account switching clear Clerk and the private query cache.
+- `GET /api/config` in hosted mode adds `clerkPublishableKey` and never
+  includes secrets, raw env or bindings. Self-hosted config is unchanged and
+  does not load Clerk.
+
+### Hosted GitHub callback (real development instance)
+
+Deterministic tests mint local JWTs and mock the Clerk Backend API. Exercise
+the real GitHub redirect separately:
+
+1. Create a Clerk development instance. Enable GitHub as the only sign-in
+   method. Disable email/password and other social providers. Keep sign-up
+   restricted if the dashboard allows it; Notable still refuses unlinked
+   identities while registration is closed.
+2. Add GitHub OAuth credentials in Clerk. Copy the Clerk **Authorization
+   Callback URL** into the GitHub OAuth app.
+3. In Clerk, set allowed origins and redirect URLs to
+   `http://localhost:5113`, including `/login` and `/login/sso-callback`.
+4. Put the development values from `.dev.vars.hosted.example` into a local
+   untracked env file used by `pnpm dev:hosted`. Set `CLERK_ISSUER` to the
+   instance Frontend API URL and `CLERK_JWT_KEY` to the PEM public key.
+5. Apply `drizzle/0006_hosted_identities.sql` with
+   `pnpm db:migrate:hosted:local`. Linking an existing Owner is
+   [issue #19](https://github.com/satryaputra/notable/issues/19) through
+   `linkHostedWorkspaceIdentity`; do not match by email, username or first
+   login.
+6. Open `http://localhost:5113/login`, choose **Continue with GitHub**, and
+   confirm the return lands on `/dashboard` or the original internal path.
+   Canceling the GitHub screen must return to a usable `/login` page.
+
+Issue #19 binds a configured verified GitHub ID and Clerk subject to an
+existing internal user ID. `linkHostedWorkspaceIdentity` fails closed on
+`owner_mismatch`, `ambiguous_owner`, `collision` or a missing user, and is
+idempotent for the same triple.
 - Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`). CI
   builds both client variants but never deploys the hosted one. Registration
   stays closed until release checks pass.
@@ -253,7 +301,8 @@ D1/R2 storage under `.wrangler/hosted` (separate from normal local dev's
 `.wrangler/state` and from production) and loads `.dev.vars.hosted.example`
 with `--env-file` instead of your root `.dev.vars`. Local hosted mode uses
 `HOSTED_DOMAIN=http://localhost:5113` (the Vite origin, forwarded with the
-browser's Host header) and keeps registration closed. Hosted Vite deliberately
+browser's Host header) and keeps registration closed. Add Clerk development
+keys to that hosted env file before exercising a real GitHub callback. Hosted Vite deliberately
 ignores `WORKER_ORIGIN`, so your normal self-hosted override cannot point it at
 the default local Worker or data. Normal `pnpm dev` / `pnpm dev:worker` (ports
 `3838` / `8888`) remain unchanged.

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useChangePassword } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import type { User } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
 import { userDisplayName, userInitials } from "@/lib/user";
@@ -26,6 +27,8 @@ type Field = "current" | "next" | "confirm";
 
 export function ProfileSection({ user }: { user: User }) {
   const change = useChangePassword();
+  const config = usePublicConfig();
+  const hosted = config.data?.mode === "hosted";
   const [values, setValues] = useState<Record<Field, string>>({
     current: "",
     next: "",
@@ -99,25 +102,31 @@ export function ProfileSection({ user }: { user: User }) {
         </span>
       </div>
 
-      <form
-        onSubmit={submit}
-        noValidate
-        className="border-t border-border pt-4"
-        aria-label="Change password"
-      >
-        <h3 className="mb-3 text-[13px] font-semibold">Change password</h3>
-        <div className="grid max-w-md gap-3">
-          {field("current", "Current password", "current-password")}
-          {field("next", "New password (8+ characters)", "new-password")}
-          {field("confirm", "Confirm new password", "new-password")}
-        </div>
-        <div className="mt-4 flex items-center gap-3">
-          <Button type="submit" disabled={change.isPending}>
-            {change.isPending ? "Updating…" : "Update password"}
-          </Button>
-          {errors.form ? <span className="text-xs text-destructive">{errors.form}</span> : null}
-        </div>
-      </form>
+      {hosted ? (
+        <p className="border-t border-border pt-4 text-[13px] text-muted-foreground">
+          This workspace signs in with GitHub. Password changes are not available.
+        </p>
+      ) : (
+        <form
+          onSubmit={submit}
+          noValidate
+          className="border-t border-border pt-4"
+          aria-label="Change password"
+        >
+          <h3 className="mb-3 text-[13px] font-semibold">Change password</h3>
+          <div className="grid max-w-md gap-3">
+            {field("current", "Current password", "current-password")}
+            {field("next", "New password (8+ characters)", "new-password")}
+            {field("confirm", "Confirm new password", "new-password")}
+          </div>
+          <div className="mt-4 flex items-center gap-3">
+            <Button type="submit" disabled={change.isPending}>
+              {change.isPending ? "Updating…" : "Update password"}
+            </Button>
+            {errors.form ? <span className="text-xs text-destructive">{errors.form}</span> : null}
+          </div>
+        </form>
+      )}
     </SettingsCard>
   );
 }

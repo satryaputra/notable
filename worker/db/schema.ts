@@ -53,6 +53,28 @@ export const users = sqliteTable(
   ],
 );
 
+// ─── hosted_identities ────────────────────────────────────────────────
+// Clerk subject + verified GitHub provider ID bound to the original
+// workspace user. Unique on all three keys so a GitHub rename cannot
+// move ownership. See drizzle/0006_hosted_identities.sql.
+export const hostedIdentities = sqliteTable(
+  "hosted_identities",
+  {
+    user_id: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clerk_user_id: text("clerk_user_id").notNull(),
+    github_id: text("github_id").notNull(),
+    github_login: text("github_login"),
+    created_at: integer("created_at").notNull(),
+    updated_at: integer("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("hosted_identities_clerk_user_id").on(t.clerk_user_id),
+    uniqueIndex("hosted_identities_github_id").on(t.github_id),
+  ],
+);
+
 // ─── invites ──────────────────────────────────────────────────────────
 // Single-use, optionally-expiring registration tokens. `created_by` cascades
 // so deleting a user cleans up their invites; `used_by_user_id` is set-null

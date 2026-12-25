@@ -11,6 +11,11 @@ import type * as t from "./db/schema";
 import type { DeploymentEnv } from "./deployment";
 
 export interface Env extends DeploymentEnv {
+  CLERK_SECRET_KEY?: string;
+  CLERK_PUBLISHABLE_KEY?: string;
+  CLERK_JWT_KEY?: string;
+  CLERK_ISSUER?: string;
+  CLERK_API_URL?: string;
   ASSETS: Fetcher;
   R2: R2Bucket;
   DB: D1Database;
