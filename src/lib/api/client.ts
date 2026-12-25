@@ -10,14 +10,14 @@ export interface User {
   firstName: string;
   lastName: string;
   isAdmin: boolean;
+  username?: string | null;
+  avatarUrl?: string | null;
 }
 
 export interface MeResponse extends User {
   expiresAt: number;
-  username?: string | null;
   onboardingComplete?: boolean;
   suggestedUsername?: string | null;
-  avatarUrl?: string | null;
   githubLogin?: string | null;
 }
 
