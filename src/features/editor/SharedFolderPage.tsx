@@ -10,8 +10,10 @@
 // registry. Double-click / tap / Enter opens: files at
 // /share/:token/files/:fileId (SharedEditorPage in folder-share mode),
 // sub-folders in place via `?folder=<id>` so browser back/forward walk
-// the subtree. Read-only for every permission: edit links grant editing
-// of the files themselves (inside the editor), not create/delete here.
+// the subtree. The selected Grid/List view travels as `?view=grid|list`
+// and is echoed on file URLs so header Back can restore the exact folder
+// and view. Read-only for every permission: edit links grant editing of
+// the files themselves (inside the editor), not create/delete here.
 
 import {
   Download01Icon,
@@ -37,11 +39,18 @@ import {
   folderToCollectionItem,
   ItemCollection,
 } from "@/features/collection";
-import { folderPath } from "@/features/folders/FolderTree";
 import type { FolderMeta, FolderSharePayload } from "@/lib/api/client";
 import { shares } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
+import { type CollectionLayout, useCollectionLayout } from "@/lib/explorerPrefs";
 import { expiresPhrase } from "@/lib/format";
+import {
+  parseShareView,
+  resolveSharedFolderId,
+  sharedFileUrl,
+  sharedFolderTrail,
+  shareViewParam,
+} from "./shared/shareNavigation";
 import { downloadShareZip } from "./shared/shareZip";
 
 interface SharedFolderProps {
@@ -92,24 +101,37 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   }, [payload.folders, root]);
 
   // Current folder (inside the subtree; anything else falls back to root).
-  const folderParam = search.get("folder");
-  const folderId =
-    folderParam && allFolders.some((f) => f.id === folderParam) ? folderParam : root.id;
+  const folderId = resolveSharedFolderId(search.get("folder"), root, payload.folders);
   const current = allFolders.find((f) => f.id === folderId) ?? root;
-  const path = useMemo(() => {
-    const p = folderPath(allFolders, folderId);
-    const i = p.findIndex((f) => f.id === root.id);
-    return i >= 0 ? p.slice(i) : [root];
-  }, [allFolders, folderId, root]);
+  const path = useMemo(
+    () => sharedFolderTrail(root, payload.folders, folderId),
+    [root, payload.folders, folderId],
+  );
+
+  const [prefLayout, setPrefLayout] = useCollectionLayout();
+  const layout: CollectionLayout = parseShareView(search.get("view")) ?? prefLayout;
 
   const goFolder = useCallback(
     (id: string) => {
       const next = new URLSearchParams(search);
       if (id === root.id) next.delete("folder");
       else next.set("folder", id);
+      next.set("view", shareViewParam(layout));
       setSearch(next);
     },
-    [search, setSearch, root.id],
+    [search, setSearch, root.id, layout],
+  );
+
+  const changeLayout = useCallback(
+    (nextLayout: CollectionLayout) => {
+      setPrefLayout(nextLayout);
+      const next = new URLSearchParams(search);
+      if (current.id === root.id) next.delete("folder");
+      else next.set("folder", current.id);
+      next.set("view", shareViewParam(nextLayout));
+      setSearch(next, { replace: true });
+    },
+    [search, setSearch, setPrefLayout, current.id, root.id],
   );
 
   const items = useMemo<CollectionItem[]>(() => {
@@ -139,9 +161,16 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   const open = useCallback(
     (item: CollectionItem) => {
       if (item.type === "folder") goFolder(item.id);
-      else navigate(`/share/${token}/files/${item.id}`);
+      else
+        navigate(
+          sharedFileUrl(token, item.id, {
+            rootId: root.id,
+            folderId: current.id,
+            layout,
+          }),
+        );
     },
-    [goFolder, navigate, token],
+    [goFolder, navigate, token, root.id, current.id, layout],
   );
 
   const downloadAll = useCallback(async () => {
@@ -266,6 +295,9 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
           <ItemCollection
             items={items}
             readOnly
+            layout={layout}
+            onLayoutChange={changeLayout}
+            layoutLabels={{ cards: "Grid" }}
             onOpen={open}
             scope={`share:${token}:${folderId}`}
             ariaLabel={current.name}

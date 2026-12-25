@@ -8,6 +8,8 @@ import { defineConfig } from "vite";
 // asset bundles (owner-minted and share-token-minted respectively); see
 // worker/routes/render.ts. In production the Worker serves the built SPA
 // directly via the [assets] binding.
+const workerOrigin = process.env.WORKER_ORIGIN ?? "http://127.0.0.1:8888";
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -20,15 +22,15 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8888",
+        target: workerOrigin,
         changeOrigin: true,
       },
       "/sites": {
-        target: "http://127.0.0.1:8888",
+        target: workerOrigin,
         changeOrigin: true,
       },
       "/shared": {
-        target: "http://127.0.0.1:8888",
+        target: workerOrigin,
         changeOrigin: true,
       },
     },
