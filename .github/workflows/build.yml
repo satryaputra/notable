@@ -38,5 +38,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build application
+      - name: Build self-hosted application
         run: pnpm build
+
+      - name: Build hosted application
+        run: pnpm build:hosted

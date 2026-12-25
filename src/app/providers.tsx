@@ -7,11 +7,15 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { type ReactNode, useState } from "react";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, useLocation } from "react-router-dom";
+import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
+import { NotableSplash } from "@/components/NotableLogo";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { usePublicConfig } from "@/data/config";
 import { NotesPreferencesProvider } from "@/features/editor/notes/preferences";
 import { createQueryClient } from "@/lib/api/query-client";
+import { isPublicVisitorPath, rememberDeploymentMode } from "@/lib/hosted-navigation";
 import { ThemeProvider } from "@/lib/theme";
 
 export function AppProviders({ children }: { children: ReactNode }) {
@@ -25,7 +29,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
         <ThemeProvider>
           <NotesPreferencesProvider>
             <TooltipProvider>
-              {children}
+              <HostedAuthGate>{children}</HostedAuthGate>
               <Toaster position="bottom-right" />
               {import.meta.env.DEV && import.meta.env.VITE_ENABLE_QUERY_DEVTOOLS === "true" && (
                 <ReactQueryDevtools buttonPosition="bottom-left" />
@@ -36,4 +40,20 @@ export function AppProviders({ children }: { children: ReactNode }) {
       </BrowserRouter>
     </QueryClientProvider>
   );
+}
+
+export function HostedAuthGate({ children }: { children: ReactNode }) {
+  const config = usePublicConfig();
+  const location = useLocation();
+  rememberDeploymentMode(config.data?.mode);
+  const visitor = isPublicVisitorPath(location.pathname);
+  if (config.isPending && !visitor) return <NotableSplash />;
+  if (config.data?.mode === "hosted" && config.data.clerkPublishableKey) {
+    return (
+      <ClerkHostedProvider publishableKey={config.data.clerkPublishableKey}>
+        {children}
+      </ClerkHostedProvider>
+    );
+  }
+  return children;
 }

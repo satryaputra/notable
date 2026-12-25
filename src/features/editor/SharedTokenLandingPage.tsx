@@ -13,53 +13,47 @@
 //
 // We deliberately do NOT do the same redirect for folder shares (a
 // folder share never resolves to a single previewable artifact) or
-// for non-static-site file shares (those need the in-app editor for
-// view/edit semantics). The analogous redirect for folder-share
-// CHILDREN that happen to be static-site files lives in
-// `SharedEditorPage` — it can't run here because the dispatcher
-// doesn't see the child fileId.
+// for non-static-site file shares (those need the in-app read-only
+// viewer). The analogous redirect for folder-share CHILDREN that happen
+// to be static-site files lives in `SharedEditorPage` - it can't run
+// here because the dispatcher doesn't see the child fileId.
 
-import { useQuery } from "@tanstack/react-query";
+import { useRef } from "react";
 import { useParams } from "react-router-dom";
 import { EmptyState } from "@/components/EmptyState";
 import { Surface } from "@/components/Surface";
-import { shares } from "@/lib/api/client";
-import { keys } from "@/lib/api/query-keys";
+import { authorizedVisitorPayload, useSharedPeek } from "@/data/shares";
 import { errorMessage } from "@/lib/errors";
-
 import { SharedEditorPage } from "./SharedEditorPage";
 import SharedFolderPage from "./SharedFolderPage";
 import { SharedStaticSitePreviewRedirect } from "./StaticSitePreviewRedirect";
+import { useShareRobots } from "./shared/useShareRobots";
 
 export function SharedTokenLandingPage() {
   const { token = "" } = useParams<{ token: string }>();
+  useShareRobots();
+  const mountedAtRef = useRef(Date.now());
+  const peek = useSharedPeek(token);
+  // Hide cached visitor content while authorization is in flight, including
+  // tab-focus revalidation. A previous success must not stay visible if the
+  // link was revoked while the tab was in the background.
+  const data = authorizedVisitorPayload(peek, mountedAtRef.current);
 
-  const peek = useQuery({
-    queryKey: keys.publicShare.token(token),
-    queryFn: () => shares.peek(token),
-    enabled: !!token,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
-
-  // While loading, render nothing — the children show their own
-  // skeletons after re-mount, and a top-level skeleton would just flash.
-  if (peek.isPending) return null;
-
-  if (peek.isError) {
-    return (
-      <Surface variant="page" className="grid place-items-center px-4">
-        <EmptyState
-          title="Couldn't open this link"
-          body={errorMessage(peek.error, "could not open this link")}
-        />
-      </Surface>
-    );
+  // While loading or revalidating, render nothing - the children show their
+  // own skeletons after re-mount, and a top-level skeleton would just flash.
+  if (!data) {
+    if (peek.isError && !peek.isFetching) {
+      return (
+        <Surface variant="page" className="grid place-items-center px-4">
+          <EmptyState
+            title="Couldn't open this link"
+            body={errorMessage(peek.error, "could not open this link")}
+          />
+        </Surface>
+      );
+    }
+    return null;
   }
-
-  const data = peek.data;
-  if (!data) return null;
   if (data.type === "folder") {
     return <SharedFolderPage preloaded={data.payload} />;
   }

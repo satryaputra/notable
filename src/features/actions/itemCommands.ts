@@ -70,6 +70,7 @@ import type { ItemRef } from "@/lib/api/client";
 import { type Command, type CommandContext, registerCommands } from "@/lib/commands/registry";
 import { emitCommandSignal, requestQuickLook } from "@/lib/commands/signals";
 import { CREATE_TYPES, FILE_KIND_LABELS } from "@/lib/fileKinds";
+import { currentWorkspaceHomePath } from "@/lib/hosted-navigation";
 import { clearSelection } from "@/lib/selection";
 import { undoLast } from "@/lib/undo";
 import { getClipboard } from "./clipboard";
@@ -206,7 +207,7 @@ export function registerAppCommands(_opts?: { isAdmin: () => boolean }): () => v
       icon: Home01Icon,
       keys: ["g h"],
       group: "navigate",
-      run: () => go("/"),
+      run: () => go(currentWorkspaceHomePath()),
     },
     {
       id: "nav.recents",

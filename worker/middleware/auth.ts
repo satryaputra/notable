@@ -9,10 +9,27 @@
 
 import type { MiddlewareHandler } from "hono";
 import { validateSession } from "../auth";
+import { validateHostedSession } from "../clerk-session";
+import { resolveDeploymentConfig } from "../deployment";
 import { errorResponse } from "../lib/responses";
 import type { AppEnv } from "./types";
 
 export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (deployment.ok && deployment.config.mode === "hosted") {
+    const hosted = await validateHostedSession(c.req.raw, c.env);
+    if (!hosted.ok) {
+      if (hosted.reason === "unlinked") {
+        return errorResponse(403, "registration is closed");
+      }
+      if (hosted.reason === "forbidden") return errorResponse(403, "forbidden");
+      return errorResponse(401, "not authenticated");
+    }
+    c.set("session", hosted.session);
+    await next();
+    return;
+  }
+
   const session = await validateSession(c.req.raw, c.env);
   if (!session) return errorResponse(401, "not authenticated");
   c.set("session", session);

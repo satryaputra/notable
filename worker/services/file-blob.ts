@@ -23,7 +23,21 @@ import type {
   StaticSiteFileBlob,
 } from "../types";
 import { rowToMeta } from "../types";
-import { emptyManifest, isStaticSiteBlob, validateManifest, writeSeedSite } from "./static-site";
+import {
+  assertMemberDocumentSize,
+  assertMemberUploadSize,
+  initFileStorageBytes,
+  QuotaError,
+  withQuota,
+} from "./quota";
+import {
+  buildSeedAsset,
+  deleteAllStaticSiteAssets,
+  emptyManifest,
+  isStaticSiteBlob,
+  validateManifest,
+  writeSeedSite,
+} from "./static-site";
 
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 /** Hard cap for generic uploads (`POST /api/files/upload`). Matches the
@@ -197,19 +211,95 @@ export async function writeR2Blob(
   env: Env,
   id: string,
   body: ArrayBuffer | Uint8Array,
-): Promise<void> {
-  await env.R2.put(r2FileKey(id), body, {
+): Promise<R2Object | null> {
+  return await env.R2.put(r2FileKey(id), body, {
     httpMetadata: { contentType: "application/json" },
   });
 }
 
-// ─── Shared PUT pipeline (used by owner + share-token writes) ──────
+function r2BlobRecoverKey(id: string, token: string): string {
+  return `write-recover/${id}/${token}/blob`;
+}
+
+async function copyR2Object(
+  env: Env,
+  from: string,
+  to: string,
+  onlyIfEtag?: string,
+): Promise<"copied" | "missing" | "precondition_failed"> {
+  const obj = await env.R2.get(from);
+  if (!obj) return "missing";
+  const put = await env.R2.put(to, obj.body, {
+    httpMetadata: obj.httpMetadata,
+    customMetadata: obj.customMetadata,
+    ...(onlyIfEtag ? { onlyIf: { etagMatches: onlyIfEtag } } : {}),
+  });
+  return put === null ? "precondition_failed" : "copied";
+}
+
+interface BlobWriteSnapshot {
+  restore: (writtenEtag?: string) => Promise<void>;
+  discard: () => Promise<void>;
+}
+
+async function snapshotFileBlob(env: Env, id: string): Promise<BlobWriteSnapshot> {
+  const live = r2FileKey(id);
+  const recoverKey = r2BlobRecoverKey(id, newId());
+  const hadPrevious = (await copyR2Object(env, live, recoverKey)) === "copied";
+  return {
+    async restore(writtenEtag?: string) {
+      if (hadPrevious) {
+        const result = await copyR2Object(env, recoverKey, live, writtenEtag);
+        if (result === "missing") throw new Error("file blob snapshot missing");
+        // `precondition_failed` means a newer write already replaced `live`;
+        // leave the newer write intact.
+        return;
+      }
+      if (writtenEtag) {
+        const current = await env.R2.head(live);
+        if (!current || current.etag !== writtenEtag) return;
+      }
+      await env.R2.delete(live);
+    },
+    async discard() {
+      if (hadPrevious) await env.R2.delete(recoverKey).catch(() => {});
+    },
+  };
+}
+
+async function commitFileBlobWrite(
+  env: Env,
+  row: FileRow,
+  body: ArrayBuffer | Uint8Array,
+  patch: { version: number; size_bytes: number; updated_at: number },
+): Promise<void> {
+  const snapshot = await snapshotFileBlob(env, row.id);
+  let written: R2Object | null = null;
+  let blobWritten = false;
+  try {
+    written = await writeR2Blob(env, row.id, body);
+    blobWritten = true;
+    await filesRepo.updateMeta(env, row.owner, row.id, patch);
+    await snapshot.discard();
+  } catch (error) {
+    try {
+      if (blobWritten) {
+        await snapshot.restore(written?.etag);
+      }
+      await snapshot.discard();
+    } catch {
+      // Leave the recovery copy if restore itself fails.
+    }
+    throw error;
+  }
+}
+
+// ─── Owner PUT pipeline ─────────────────────────────────────────
 //
-// Owner endpoint and the two share-token write paths (file share write,
-// folder-share child write) all run the same body-validate + R2 write +
-// version bump + JSON response, so the implementation lives in one
-// place. `row` must already be loaded; the caller is responsible for
-// authorization (owner check, share-token resolution, etc.).
+// The owner update endpoint runs body-validate + R2 write + version bump +
+// JSON response in one place. `row` must already be loaded; the caller is
+// responsible for authorization. Share-token writes are rejected before
+// reaching this function.
 export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise<Response> {
   // Static-site manifests are server-managed — owners mutate the site
   // through the dedicated /api/files/:id/assets* endpoints, which keep
@@ -250,42 +340,51 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
   const validationError = validateBlobForKind(row.kind, parsed);
   if (validationError) return errorResponse(400, validationError);
 
-  await writeR2Blob(env, row.id, buf);
+  try {
+    await assertMemberDocumentSize(env, row.owner, buf.byteLength, row.size_bytes);
+    return await withQuota(
+      env,
+      row.owner,
+      { bytes: Math.max(0, buf.byteLength - row.size_bytes) },
+      async () => {
+        const ts = now();
+        const nextVersion = row.version + 1;
+        await commitFileBlobWrite(env, row, buf, {
+          version: nextVersion,
+          size_bytes: buf.byteLength,
+          updated_at: ts,
+        });
 
-  const ts = now();
-  const nextVersion = row.version + 1;
-  await filesRepo.updateMeta(env, row.owner, row.id, {
-    version: nextVersion,
-    size_bytes: buf.byteLength,
-    updated_at: ts,
-  });
-
-  const tags = await tagsRepo.listForEntity(env, "file", row.id);
-  const shareMap = await sharesRepo.countActiveByTarget(env, row.owner, "file", [row.id]);
-  return jsonResponse({
-    id: row.id,
-    folderId: row.folder_id ?? null,
-    name: row.name,
-    kind: row.kind,
-    tags,
-    version: nextVersion,
-    sizeBytes: buf.byteLength,
-    mime: row.mime ?? null,
-    hasThumb: row.has_thumb,
-    thumbUpdatedAt: row.thumb_updated_at,
-    activeShareCount: shareMap.get(row.id) ?? 0,
-    starredAt: row.starred_at ?? null,
-    createdAt: row.created_at,
-    updatedAt: ts,
-  } satisfies FileMeta);
+        const tags = await tagsRepo.listForEntity(env, "file", row.id);
+        const shareMap = await sharesRepo.countActiveByTarget(env, row.owner, "file", [row.id]);
+        return jsonResponse({
+          id: row.id,
+          folderId: row.folder_id ?? null,
+          name: row.name,
+          kind: row.kind,
+          tags,
+          version: nextVersion,
+          sizeBytes: buf.byteLength,
+          mime: row.mime ?? null,
+          hasThumb: row.has_thumb,
+          thumbUpdatedAt: row.thumb_updated_at,
+          activeShareCount: shareMap.get(row.id) ?? 0,
+          starredAt: row.starred_at ?? null,
+          createdAt: row.created_at,
+          updatedAt: ts,
+        } satisfies FileMeta);
+      },
+    );
+  } catch (error) {
+    if (error instanceof QuotaError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 }
 
 // Create a file: one R2 seed blob plus the D1 row, in that order.
 //
-// Used by the owner create endpoint, the owner `.excalidraw` import
-// endpoint, and the folder-share write endpoint (where the share's
-// `owner` is the file's `owner`). `folderId === null` creates at the
-// root level.
+// Used by the owner create endpoint and the owner `.excalidraw` import
+// endpoint. `folderId === null` creates at the root level.
 export async function createFile(
   env: Env,
   owner: string,
@@ -303,58 +402,75 @@ export async function createFile(
   const id = newId();
   const ts = now();
   const safe = (name || "Untitled").slice(0, 200);
+  const seedBytes =
+    kind === "static-site"
+      ? buildSeedAsset(safe).bytes.byteLength
+      : new TextEncoder().encode(JSON.stringify(opts.seed ?? seedManifestForKind(kind, safe)))
+          .byteLength;
 
-  // Static-site uses a two-phase seed: write the seed asset to R2
-  // first, then `writeSeedSite` builds the canonical manifest and
-  // writes it to the standard blob key. The other kinds bundle the
-  // seed and the manifest into one JSON blob.
-  let totalBytes: number;
-  if (kind === "static-site") {
-    const seeded = await writeSeedSite(env, id, safe);
-    totalBytes = seeded.bytes;
-  } else {
-    const seed = opts.seed ?? seedManifestForKind(kind, safe);
-    const seedBytes = new TextEncoder().encode(JSON.stringify(seed));
-    await writeR2Blob(env, id, seedBytes);
-    totalBytes = seedBytes.byteLength;
-  }
+  await assertMemberDocumentSize(env, owner, seedBytes);
+  return await withQuota(env, owner, { bytes: seedBytes, files: 1 }, async () => {
+    // Static-site uses a two-phase seed: write the seed asset to R2
+    // first, then `writeSeedSite` builds the canonical manifest and
+    // writes it to the standard blob key. The other kinds bundle the
+    // seed and the manifest into one JSON blob.
+    let totalBytes: number;
+    try {
+      if (kind === "static-site") {
+        const seeded = await writeSeedSite(env, id, safe);
+        totalBytes = seeded.bytes;
+      } else {
+        const seed = opts.seed ?? seedManifestForKind(kind, safe);
+        const encoded = new TextEncoder().encode(JSON.stringify(seed));
+        await writeR2Blob(env, id, encoded);
+        totalBytes = encoded.byteLength;
+      }
 
-  await filesRepo.insert(env, {
-    id,
-    owner,
-    folder_id: folderId,
-    name: safe,
-    kind,
-    version: 1,
-    size_bytes: totalBytes,
-    mime: null,
-    has_thumb: false,
-    thumb_updated_at: 0,
-    created_at: ts,
-    updated_at: ts,
-    deleted_at: null,
-    trashed_via: null,
-    starred_at: null,
+      await filesRepo.insert(env, {
+        id,
+        owner,
+        folder_id: folderId,
+        name: safe,
+        kind,
+        version: 1,
+        size_bytes: totalBytes,
+        mime: null,
+        has_thumb: false,
+        thumb_updated_at: 0,
+        created_at: ts,
+        updated_at: ts,
+        deleted_at: null,
+        trashed_via: null,
+        starred_at: null,
+      });
+    } catch (error) {
+      await env.R2.delete(r2FileKey(id)).catch(() => {});
+      if (kind === "static-site") await deleteAllStaticSiteAssets(env, id);
+      throw error;
+    }
+    await initFileStorageBytes(env, id);
+
+    const tags = opts.tags
+      ? await tagsRepo.replaceForEntity(env, owner, "file", id, opts.tags)
+      : [];
+
+    return {
+      id,
+      folderId,
+      name: safe,
+      kind,
+      tags,
+      version: 1,
+      sizeBytes: totalBytes,
+      mime: null,
+      hasThumb: false,
+      thumbUpdatedAt: 0,
+      activeShareCount: 0,
+      starredAt: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
   });
-
-  const tags = opts.tags ? await tagsRepo.replaceForEntity(env, owner, "file", id, opts.tags) : [];
-
-  return {
-    id,
-    folderId,
-    name: safe,
-    kind,
-    tags,
-    version: 1,
-    sizeBytes: totalBytes,
-    mime: null,
-    hasThumb: false,
-    thumbUpdatedAt: 0,
-    activeShareCount: 0,
-    starredAt: null,
-    createdAt: ts,
-    updatedAt: ts,
-  };
 }
 
 // Create a generic uploaded file (`kind = "file"`): the bytes are streamed
@@ -372,33 +488,37 @@ export async function createUploadedFile(
   const id = newId();
   const ts = now();
   const safe = (name || "Untitled").trim().slice(0, 200) || "Untitled";
-  await env.R2.put(r2FileKey(id), upload.body ?? new Uint8Array(0), {
-    httpMetadata: { contentType: upload.mime },
+  await assertMemberUploadSize(env, owner, upload.size, upload.mime);
+  return await withQuota(env, owner, { bytes: upload.size, files: 1 }, async () => {
+    await env.R2.put(r2FileKey(id), upload.body ?? new Uint8Array(0), {
+      httpMetadata: { contentType: upload.mime },
+    });
+    const row: FileRow = {
+      id,
+      owner,
+      folder_id: folderId,
+      name: safe,
+      kind: "file",
+      version: 1,
+      size_bytes: upload.size,
+      mime: upload.mime,
+      has_thumb: false,
+      thumb_updated_at: 0,
+      created_at: ts,
+      updated_at: ts,
+      deleted_at: null,
+      trashed_via: null,
+      starred_at: null,
+    };
+    try {
+      await filesRepo.insert(env, row);
+    } catch (e) {
+      await env.R2.delete(r2FileKey(id)).catch(() => {});
+      throw e;
+    }
+    await initFileStorageBytes(env, id);
+    return rowToMeta(row);
   });
-  const row: FileRow = {
-    id,
-    owner,
-    folder_id: folderId,
-    name: safe,
-    kind: "file",
-    version: 1,
-    size_bytes: upload.size,
-    mime: upload.mime,
-    has_thumb: false,
-    thumb_updated_at: 0,
-    created_at: ts,
-    updated_at: ts,
-    deleted_at: null,
-    trashed_via: null,
-    starred_at: null,
-  };
-  try {
-    await filesRepo.insert(env, row);
-  } catch (e) {
-    await env.R2.delete(r2FileKey(id)).catch(() => {});
-    throw e;
-  }
-  return rowToMeta(row);
 }
 
 // ─── Rename: mirror new name into excalidraw appState ───────────────
@@ -415,23 +535,36 @@ export async function mirrorRenameIntoExcalidrawBlob(
   env: Env,
   row: FileRow,
   nextName: string,
-): Promise<void> {
-  if (row.kind !== "excalidraw") return;
+): Promise<number> {
+  if (row.kind !== "excalidraw") return row.size_bytes;
   const obj = await env.R2.get(r2FileKey(row.id));
-  if (!obj) return;
+  if (!obj) return row.size_bytes;
   let parsed: FileBlob | null = null;
   try {
     parsed = JSON.parse(await obj.text()) as FileBlob;
   } catch {
     parsed = null;
   }
-  if (!parsed) return;
+  if (!parsed) return row.size_bytes;
   const excalidraw = parsed as ExcalidrawFileBlob;
   const nextBlob: FileBlob = {
     ...excalidraw,
     appState: { ...(excalidraw.appState ?? {}), name: nextName },
   };
-  await env.R2.put(r2FileKey(row.id), JSON.stringify(nextBlob), {
-    httpMetadata: { contentType: "application/json" },
-  });
+  const encoded = new TextEncoder().encode(JSON.stringify(nextBlob));
+  await assertMemberDocumentSize(env, row.owner, encoded.byteLength, row.size_bytes);
+  await withQuota(
+    env,
+    row.owner,
+    { bytes: Math.max(0, encoded.byteLength - row.size_bytes) },
+    async () => {
+      await env.R2.put(r2FileKey(row.id), encoded, {
+        httpMetadata: { contentType: "application/json" },
+      });
+      if (encoded.byteLength !== row.size_bytes) {
+        await filesRepo.updateMeta(env, row.owner, row.id, { size_bytes: encoded.byteLength });
+      }
+    },
+  );
+  return encoded.byteLength;
 }

@@ -36,26 +36,30 @@ const THEMES: ReadonlyArray<{ value: ThemeMode; label: string; icon: typeof SunI
   { value: "system", label: "System", icon: ComputerIcon },
 ];
 
-export function MarkdownEditorChrome() {
+export function MarkdownEditorChrome({ readOnly = false }: { readOnly?: boolean }) {
   const { mode, setMode } = useNotesPreferences();
   return (
     <>
-      <EditorTool
-        icon={PencilEdit02Icon}
-        label="Write"
-        title="Rich text editing"
-        aria-pressed={mode === "write"}
-        onClick={() => setMode("write")}
-        data-testid="markdown-mode-write"
-      />
-      <EditorTool
-        icon={CodeIcon}
-        label="Source"
-        title="Raw Markdown"
-        aria-pressed={mode === "source"}
-        onClick={() => setMode("source")}
-        data-testid="markdown-mode-source"
-      />
+      {readOnly ? null : (
+        <>
+          <EditorTool
+            icon={PencilEdit02Icon}
+            label="Write"
+            title="Rich text editing"
+            aria-pressed={mode === "write"}
+            onClick={() => setMode("write")}
+            data-testid="markdown-mode-write"
+          />
+          <EditorTool
+            icon={CodeIcon}
+            label="Source"
+            title="Raw Markdown"
+            aria-pressed={mode === "source"}
+            onClick={() => setMode("source")}
+            data-testid="markdown-mode-source"
+          />
+        </>
+      )}
       <DisplayPopover />
     </>
   );

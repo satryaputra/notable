@@ -1,0 +1,920 @@
+import { execFileSync } from "node:child_process";
+import { createSign, generateKeyPairSync } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Unstable_DevWorker, unstable_dev } from "wrangler";
+
+const ROOT = process.cwd();
+const WRANGLER_BIN = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
+const WRANGLER_CONFIG = path.join(ROOT, "wrangler.toml");
+
+const SESSION_SECRET = "hosted-quota-session-secret-0123456789abcdef";
+const CLERK_SECRET = "sk_test_hosted_quota_fixture_not_a_real_secret";
+const CLERK_PUBLISHABLE = "pk_test_hosted_quota_fixture";
+const ISSUER = "https://clerk.hosted-quota.test";
+const OWNER_GITHUB_ID = "9001";
+const ADMIN_EMAIL = "admin@quota-self-hosted.test";
+const ADMIN_PASSWORD = "admin-password-123";
+const MB = 1024 * 1024;
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const JWT_KEY = publicKey.export({ type: "spki", format: "pem" }).toString().replace(/\n/g, "\\n");
+
+type ClerkAccount = {
+  clerkUserId: string;
+  githubId: string;
+  githubLogin: string;
+};
+
+const accounts = new Map<string, ClerkAccount>();
+const ids = {
+  owner: "user-owner-quota",
+  alice: "user-alice-quota",
+  bob: "user-bob-quota",
+};
+
+let tempRoot = "";
+let persistDir = "";
+let selfHostedPersistDir = "";
+let assetsDir = "";
+let emptyEnvFile = "";
+let clerkApi: http.Server | null = null;
+let clerkApiUrl = "";
+let worker: Unstable_DevWorker | null = null;
+let selfHostedWorker: Unstable_DevWorker | null = null;
+let host = "";
+let origin = "";
+
+function wranglerEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    CI: "1",
+    NODE_ENV: "production",
+    WRANGLER_SEND_METRICS: "false",
+    NO_UPDATE_NOTIFIER: "1",
+  };
+}
+
+function runWrangler(args: string[]): string {
+  return execFileSync(process.execPath, [WRANGLER_BIN, ...args], {
+    cwd: ROOT,
+    env: wranglerEnv(),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function sql(command: string, persist = persistDir): void {
+  runWrangler([
+    "d1",
+    "execute",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    persist,
+    "--command",
+    command,
+  ]);
+}
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function clerkUserJson(account: ClerkAccount) {
+  return {
+    id: account.clerkUserId,
+    object: "user",
+    password_enabled: false,
+    totp_enabled: false,
+    backup_code_enabled: false,
+    two_factor_enabled: false,
+    banned: false,
+    locked: false,
+    created_at: 1,
+    updated_at: 1,
+    image_url: "",
+    has_image: false,
+    primary_email_address_id: null,
+    primary_phone_number_id: null,
+    primary_web3_wallet_id: null,
+    last_sign_in_at: 1,
+    external_id: null,
+    username: account.githubLogin,
+    first_name: account.githubLogin,
+    last_name: "",
+    public_metadata: {},
+    private_metadata: {},
+    unsafe_metadata: {},
+    email_addresses: [],
+    phone_numbers: [],
+    web3_wallets: [],
+    external_accounts: [
+      {
+        id: `idn_${account.clerkUserId}`,
+        object: "external_account",
+        provider: "oauth_github",
+        identification_id: `idn_${account.clerkUserId}`,
+        provider_user_id: account.githubId,
+        approved_scopes: "read:user",
+        email_address: `${account.githubLogin}@users.noreply.github.test`,
+        first_name: account.githubLogin,
+        last_name: "",
+        image_url: "",
+        username: account.githubLogin,
+        phone_number: null,
+        public_metadata: {},
+        label: null,
+        verification: {
+          status: "verified",
+          strategy: "oauth_github",
+        },
+      },
+    ],
+    enterprise_accounts: [],
+    last_active_at: 1,
+    create_organization_enabled: false,
+    create_organizations_limit: 0,
+    delete_self_enabled: true,
+    legal_accepted_at: null,
+    locale: null,
+  };
+}
+
+async function startClerkApi(): Promise<void> {
+  const port = await getFreePort();
+  clerkApiUrl = `http://127.0.0.1:${port}`;
+  clerkApi = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", clerkApiUrl);
+    const match = /^\/v1\/users\/([^/]+)$/.exec(url.pathname);
+    if (req.method === "GET" && match) {
+      const account = accounts.get(decodeURIComponent(match[1]));
+      if (!account) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ errors: [{ message: "not found" }] }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(clerkUserJson(account)));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ errors: [{ message: "not found" }] }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    clerkApi?.once("error", reject);
+    clerkApi?.listen(port, "127.0.0.1", () => resolve());
+  });
+}
+
+function signJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(
+    JSON.stringify({ alg: "RS256", typ: "JWT", cat: "cl_B7d4PD111AAA" }),
+  ).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signer = createSign("RSA-SHA256");
+  signer.update(`${header}.${body}`);
+  // @ts-expect-error Node Sign.sign accepts a KeyObject; Worker types hide that overload.
+  const signature = signer.sign(privateKey).toString("base64url");
+  return `${header}.${body}.${signature}`;
+}
+
+function sessionToken(clerkUserId: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  return signJwt({
+    sub: clerkUserId,
+    iss: ISSUER,
+    azp: origin,
+    iat: now,
+    nbf: now - 5,
+    exp: now + 120,
+    sid: `sess_${clerkUserId}`,
+  });
+}
+
+interface RequestOptions {
+  method?: string;
+  host?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  cookie?: string;
+  token?: string;
+}
+
+interface HttpResult {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+  json: unknown;
+}
+
+function request(
+  target: Unstable_DevWorker,
+  pathname: string,
+  options: RequestOptions = {},
+): Promise<HttpResult> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    if (options.host) headers.host = options.host;
+    if (options.cookie) headers.cookie = options.cookie;
+    if (options.token) headers.authorization = `Bearer ${options.token}`;
+
+    let payload: string | undefined;
+    if (options.body !== undefined) {
+      payload = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
+      if (!headers["content-type"]) headers["content-type"] = "application/json";
+      headers["content-length"] = String(Buffer.byteLength(payload));
+    }
+
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: target.port,
+        path: pathname,
+        method: options.method ?? "GET",
+        headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const body = Buffer.concat(chunks).toString("utf8");
+          let json: unknown = null;
+          try {
+            json = JSON.parse(body);
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body, json });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
+}
+
+function seedUser(id: string, email: string, admin: boolean): void {
+  const ts = Date.now();
+  sql(
+    `INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES ('${id}', '${email}', 'unusable-hosted-hash', 'Hosted', 'User', ${admin ? 1 : 0}, 0, ${ts}, ${ts}, NULL)`,
+  );
+}
+
+function seedIdentity(userId: string, clerkUserId: string, githubId: string, login: string): void {
+  const ts = Date.now();
+  sql(
+    `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('${userId}', '${clerkUserId}', '${githubId}', '${login}', ${ts}, ${ts})`,
+  );
+}
+
+function wipeMembers(): void {
+  const owners = `'${ids.alice}', '${ids.bob}', '${ids.owner}'`;
+  sql(
+    `DELETE FROM file_storage_bytes WHERE file_id IN (SELECT id FROM files WHERE owner IN (${owners})); DELETE FROM files WHERE owner IN (${owners}); DELETE FROM folders WHERE owner IN (${owners}); DELETE FROM hosted_quota_holds WHERE user_id IN (${owners}); DELETE FROM hosted_quota_usage WHERE user_id IN (${owners});`,
+  );
+}
+
+async function ownedFileCount(clerkUserId: string): Promise<number> {
+  const live = await hosted("/api/files", clerkUserId);
+  const trash = await hosted("/api/trash", clerkUserId);
+  const liveFiles = (live.json as { files?: unknown[] }).files ?? [];
+  const trashItems = (trash.json as { items?: Array<{ type: string }> }).items ?? [];
+  return liveFiles.length + trashItems.filter((item) => item.type === "file").length;
+}
+
+async function ownedFolderCount(clerkUserId: string): Promise<number> {
+  const live = await hosted("/api/folders", clerkUserId);
+  const trash = await hosted("/api/trash", clerkUserId);
+  const liveFolders = (live.json as { folders?: unknown[] }).folders ?? [];
+  const trashItems = (trash.json as { items?: Array<{ type: string }> }).items ?? [];
+  return liveFolders.length + trashItems.filter((item) => item.type === "folder").length;
+}
+
+function notesBlob(source: string): string {
+  return JSON.stringify({ kind: "notes", format: "markdown-v1", source });
+}
+
+async function hosted(
+  pathname: string,
+  clerkUserId: string,
+  options: RequestOptions = {},
+): Promise<HttpResult> {
+  if (!worker) throw new Error("worker missing");
+  return await request(worker, pathname, {
+    ...options,
+    host,
+    token: sessionToken(clerkUserId),
+    headers: { origin, ...(options.headers ?? {}) },
+  });
+}
+
+beforeAll(async () => {
+  tempRoot = mkdtempSync(path.join(tmpdir(), "notable-hosted-quota-"));
+  persistDir = path.join(tempRoot, "state");
+  selfHostedPersistDir = path.join(tempRoot, "self-hosted");
+  assetsDir = path.join(tempRoot, "assets");
+  emptyEnvFile = path.join(tempRoot, "empty.env");
+  mkdirSync(assetsDir, { recursive: true });
+  writeFileSync(path.join(assetsDir, "index.html"), "<!doctype html><title>Notable</title>");
+  writeFileSync(emptyEnvFile, "");
+
+  runWrangler([
+    "d1",
+    "migrations",
+    "apply",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    persistDir,
+  ]);
+  runWrangler([
+    "d1",
+    "migrations",
+    "apply",
+    "DB",
+    "--config",
+    WRANGLER_CONFIG,
+    "--local",
+    "--persist-to",
+    selfHostedPersistDir,
+  ]);
+
+  await startClerkApi();
+  accounts.set("user_owner", {
+    clerkUserId: "user_owner",
+    githubId: OWNER_GITHUB_ID,
+    githubLogin: "satryaputra",
+  });
+  accounts.set("user_alice", {
+    clerkUserId: "user_alice",
+    githubId: "2001",
+    githubLogin: "alice-notes",
+  });
+  accounts.set("user_bob", {
+    clerkUserId: "user_bob",
+    githubId: "2002",
+    githubLogin: "bob-notes",
+  });
+
+  seedUser(ids.owner, "owner@hosted-quota.test", true);
+  seedUser(ids.alice, "alice@hosted-quota.test", false);
+  seedUser(ids.bob, "bob@hosted-quota.test", false);
+  seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra");
+  seedIdentity(ids.alice, "user_alice", "2001", "alice-notes");
+  seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
+
+  const port = await getFreePort();
+  host = `localhost:${port}`;
+  origin = `http://${host}`;
+  worker = await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
+    config: WRANGLER_CONFIG,
+    envFiles: [emptyEnvFile],
+    persistTo: persistDir,
+    assets: assetsDir,
+    port,
+    local: true,
+    vars: {
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: origin,
+      REGISTRATION_ENABLED: "false",
+      OWNER_GITHUB_ID,
+      SESSION_SECRET,
+      CLERK_SECRET_KEY: CLERK_SECRET,
+      CLERK_PUBLISHABLE_KEY: CLERK_PUBLISHABLE,
+      CLERK_JWT_KEY: JWT_KEY,
+      CLERK_ISSUER: ISSUER,
+      CLERK_API_URL: clerkApiUrl,
+      MAX_STORAGE_MB: "1",
+      MAX_DOCUMENT_MB: "1",
+      MAX_ATTACHMENT_MB: "1",
+      MAX_FILES: "2",
+      MAX_FOLDERS: "1",
+    },
+    logLevel: "none",
+    experimental: {
+      disableExperimentalWarning: true,
+      showInteractiveDevSession: false,
+    },
+  });
+
+  const selfPort = await getFreePort();
+  selfHostedWorker = await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
+    config: WRANGLER_CONFIG,
+    envFiles: [emptyEnvFile],
+    persistTo: selfHostedPersistDir,
+    assets: assetsDir,
+    port: selfPort,
+    local: true,
+    vars: {
+      SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
+      SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
+      SESSION_SECRET,
+      MAX_STORAGE_MB: "1",
+      MAX_DOCUMENT_MB: "1",
+      MAX_ATTACHMENT_MB: "1",
+      MAX_FILES: "2",
+      MAX_FOLDERS: "1",
+    },
+    logLevel: "none",
+    experimental: {
+      disableExperimentalWarning: true,
+      showInteractiveDevSession: false,
+    },
+  });
+}, 180_000);
+
+afterAll(async () => {
+  await worker?.stop();
+  await selfHostedWorker?.stop();
+  await new Promise<void>((resolve) => clerkApi?.close(() => resolve()) ?? resolve());
+  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  wipeMembers();
+}, 60_000);
+
+describe("hosted member quota enforcement", () => {
+  it("enforces file and folder counts and still counts Trash until purge", async () => {
+    const first = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "One", kind: "notes" },
+    });
+    const second = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Two", kind: "notes" },
+    });
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+
+    const blocked = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Three", kind: "notes" },
+    });
+    expect(blocked.status).toBe(413);
+    expect(await ownedFileCount("user_alice")).toBe(2);
+
+    const firstId = (first.json as { id: string }).id;
+    const trashed = await hosted(`/api/files/${firstId}`, "user_alice", { method: "DELETE" });
+    expect(trashed.status).toBe(200);
+    const stillBlocked = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "After trash", kind: "notes" },
+    });
+    expect(stillBlocked.status).toBe(413);
+    expect(await ownedFileCount("user_alice")).toBe(2);
+
+    const purged = await hosted("/api/items/purge", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: firstId }] },
+    });
+    expect(purged.status).toBe(200);
+    const afterPurge = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "After purge", kind: "notes" },
+    });
+    expect(afterPurge.status).toBe(200);
+
+    const folder = await hosted("/api/folders", "user_alice", {
+      method: "POST",
+      body: { name: "Only folder" },
+    });
+    expect(folder.status).toBe(200);
+    const extraFolder = await hosted("/api/folders", "user_alice", {
+      method: "POST",
+      body: { name: "Too many" },
+    });
+    expect(extraFolder.status).toBe(413);
+    expect(await ownedFolderCount("user_alice")).toBe(1);
+  });
+
+  it("refuses oversized documents and attachments without creating or overwriting data", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Doc", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const original = await hosted(`/api/files/${fileId}`, "user_bob");
+    expect(original.status).toBe(200);
+
+    const oversized = await hosted(`/api/files/${fileId}`, "user_bob", {
+      method: "PUT",
+      body: notesBlob("x".repeat(MB + 64)),
+    });
+    expect(oversized.status).toBe(413);
+    const afterRefuse = await hosted(`/api/files/${fileId}`, "user_bob");
+    expect(afterRefuse.status).toBe(200);
+    expect(afterRefuse.body).toBe(original.body);
+
+    const upload = await hosted("/api/files/upload?name=too-big.txt", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "y".repeat(MB + 8),
+    });
+    expect(upload.status).toBe(413);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=big.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "z".repeat(MB + 8),
+    });
+    expect(attachment.status).toBe(413);
+    const listed = await hosted(`/api/files/${fileId}/attachments`, "user_bob");
+    expect(listed.status).toBe(200);
+    expect(listed.json).toEqual({ attachments: [] });
+  });
+
+  it("counts attachment bytes toward storage and refuses copies that would exceed a limit", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.7)),
+    });
+    expect(attachment.status).toBe(200);
+
+    const upload = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.4)),
+    });
+    expect(upload.status).toBe(413);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+
+    const copy = await hosted("/api/items/duplicate", "user_bob", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(copy.status).toBe(413);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+  });
+
+  it("reserves storage before accepting simultaneous uploads", async () => {
+    const responses = await Promise.all(
+      ["first", "second"].map((name) =>
+        hosted(`/api/files/upload?name=${name}.bin`, "user_bob", {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: "b".repeat(Math.floor(MB * 0.6)),
+        }),
+      ),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 413]);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+  });
+
+  it("counts thumbnail bytes toward storage and reserves only replacement growth", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Thumb note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.7)),
+    });
+    expect(thumb.status).toBe(200);
+
+    const upload = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.4)),
+    });
+    expect(upload.status).toBe(413);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+
+    const shrunk = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "s".repeat(Math.floor(MB * 0.2)),
+    });
+    expect(shrunk.status).toBe(200);
+
+    const filled = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.75)),
+    });
+    expect(filled.status).toBe(200);
+
+    const tooBig = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "x".repeat(Math.floor(MB * 0.5)),
+    });
+    expect(tooBig.status).toBe(413);
+    const kept = await hosted(`/api/files/${fileId}/thumb`, "user_bob");
+    expect(kept.status).toBe(200);
+    expect(kept.body.length).toBe(Math.floor(MB * 0.2));
+
+    const smaller = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "n".repeat(Math.floor(MB * 0.1)),
+    });
+    expect(smaller.status).toBe(200);
+  });
+
+  it("backfills preexisting attachment and thumbnail bytes from R2", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Legacy", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.45)),
+    });
+    expect(attachment.status).toBe(200);
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(thumb.status).toBe(200);
+
+    sql(`DELETE FROM file_storage_bytes WHERE file_id = '${fileId}'`);
+
+    const extra = await hosted(`/api/files/${fileId}/attachments?name=extra.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(extra.status).toBe(413);
+  });
+
+  it("reclaims thumbnail and attachment bytes after purge", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Purge me", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.5)),
+    });
+    expect(attachment.status).toBe(200);
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(thumb.status).toBe(200);
+
+    const blocked = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(blocked.status).toBe(413);
+
+    const trashed = await hosted(`/api/files/${fileId}`, "user_bob", { method: "DELETE" });
+    expect(trashed.status).toBe(200);
+    const stillBlocked = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(stillBlocked.status).toBe(413);
+
+    const purged = await hosted("/api/items/purge", "user_bob", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(purged.status).toBe(200);
+    const afterPurge = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(afterPurge.status).toBe(200);
+  });
+
+  it("does not leave a copy when storage metadata cannot be committed", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Original", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    sql(`CREATE TRIGGER reject_copy_bytes BEFORE INSERT ON file_storage_bytes
+         WHEN NEW.file_id != '${fileId}' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;`);
+    try {
+      const copy = await hosted("/api/items/duplicate", "user_bob", {
+        method: "POST",
+        body: { items: [{ type: "file", id: fileId }] },
+      });
+      expect(copy.status).toBeGreaterThanOrEqual(500);
+      expect(await ownedFileCount("user_bob")).toBe(1);
+    } finally {
+      sql("DROP TRIGGER IF EXISTS reject_copy_bytes");
+    }
+  });
+
+  it("counts duplicate copies by rewritten blobs, images and thumbnails", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Copy me", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.35)),
+    });
+    expect(attachment.status).toBe(200);
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.25)),
+    });
+    expect(thumb.status).toBe(200);
+
+    const copy = await hosted("/api/items/duplicate", "user_bob", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(copy.status).toBe(413);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+  });
+
+  it("counts attachments on different notes together", async () => {
+    const ids: string[] = [];
+    for (const name of ["First", "Second"]) {
+      const note = await hosted("/api/files", "user_bob", {
+        method: "POST",
+        body: { name, kind: "notes" },
+      });
+      expect(note.status).toBe(200);
+      const id = (note.json as { id: string }).id;
+      ids.push(id);
+      const upload = await hosted(`/api/files/${id}/attachments?name=pic.png`, "user_bob", {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: "a".repeat(Math.floor(MB * 0.4)),
+      });
+      expect(upload.status).toBe(200);
+    }
+    const extra = await hosted(`/api/files/${ids[0]}/attachments?name=extra.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(extra.status).toBe(413);
+  });
+
+  it("allows a non-growing edit at capacity and admits only one of two concurrent creates", async () => {
+    const first = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Keep", kind: "notes" },
+    });
+    expect(first.status).toBe(200);
+    const fileId = (first.json as { id: string }).id;
+    const initial = await hosted(`/api/files/${fileId}`, "user_alice", {
+      method: "PUT",
+      body: notesBlob("x".repeat(4000)),
+    });
+    expect(initial.status).toBe(200);
+
+    const [left, right] = await Promise.all([
+      hosted("/api/files", "user_alice", {
+        method: "POST",
+        body: { name: "Race A", kind: "notes" },
+      }),
+      hosted("/api/files", "user_alice", {
+        method: "POST",
+        body: { name: "Race B", kind: "notes" },
+      }),
+    ]);
+    const statuses = [left.status, right.status].sort();
+    expect(statuses).toEqual([200, 413]);
+    expect(await ownedFileCount("user_alice")).toBe(2);
+
+    // Now at the 2-file limit: a shrinking edit must still succeed.
+    const shrunk = await hosted(`/api/files/${fileId}`, "user_alice", {
+      method: "PUT",
+      body: notesBlob("small"),
+    });
+    expect(shrunk.status).toBe(200);
+  });
+
+  it("exempts the hosted Owner from member quotas", async () => {
+    for (const name of ["Owner 1", "Owner 2", "Owner 3"]) {
+      const created = await hosted("/api/files", "user_owner", {
+        method: "POST",
+        body: { name, kind: "notes" },
+      });
+      expect(created.status).toBe(200);
+    }
+    expect(await ownedFileCount("user_owner")).toBe(3);
+
+    const folderA = await hosted("/api/folders", "user_owner", {
+      method: "POST",
+      body: { name: "Owner A" },
+    });
+    const folderB = await hosted("/api/folders", "user_owner", {
+      method: "POST",
+      body: { name: "Owner B" },
+    });
+    expect(folderA.status).toBe(200);
+    expect(folderB.status).toBe(200);
+
+    const created = await hosted("/api/files", "user_owner", {
+      method: "POST",
+      body: { name: "Owner copy source", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_owner", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.7)),
+    });
+    expect(attachment.status).toBe(200);
+    const copy = await hosted("/api/items/duplicate", "user_owner", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(copy.status).toBe(200);
+  });
+});
+
+describe("self-hosted quota exemption", () => {
+  it("ignores hosted MAX_* member quotas and keeps the existing safety caps", async () => {
+    if (!selfHostedWorker) throw new Error("self-hosted worker missing");
+    const login = await request(selfHostedWorker, "/api/auth/login", {
+      method: "POST",
+      body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(login.status).toBe(200);
+    const cookie = String(login.headers["set-cookie"] ?? "").split(";")[0] ?? "";
+
+    for (const name of ["Self 1", "Self 2", "Self 3"]) {
+      const created = await request(selfHostedWorker, "/api/files", {
+        method: "POST",
+        cookie,
+        body: { name, kind: "notes" },
+      });
+      expect(created.status).toBe(200);
+    }
+
+    const oversizedMemberCap = await request(
+      selfHostedWorker,
+      "/api/files/upload?name=still-ok.txt",
+      {
+        method: "POST",
+        cookie,
+        headers: { "content-type": "text/plain" },
+        body: "s".repeat(MB + 32),
+      },
+    );
+    expect(oversizedMemberCap.status).toBe(200);
+
+    const listed = await request(selfHostedWorker, "/api/files", { cookie });
+    const fileId = ((listed.json as { files?: Array<{ id: string }> }).files ?? [])[0]?.id;
+    expect(fileId).toBeTruthy();
+    const thumb = await request(selfHostedWorker, `/api/files/${fileId}/thumb`, {
+      method: "PUT",
+      cookie,
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.2)),
+    });
+    expect(thumb.status).toBe(200);
+  });
+});

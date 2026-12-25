@@ -44,6 +44,7 @@ import {
 import { now } from "../lib/util";
 import type { Env, FileKind, RestoredItemPublic, TrashItemPublic } from "../types";
 import { deleteFileObjects } from "./delete-cascade";
+import { storageTableReady } from "./quota";
 
 function split(refs: readonly ItemRef[]): { fileIds: string[]; folderIds: string[] } {
   return {
@@ -403,6 +404,15 @@ export async function purgeItems(
       ),
   );
   if (fIds.length > 0) {
+    if (await storageTableReady(env)) {
+      for (let i = 0; i < fIds.length; i += 50) {
+        stmts.push(
+          db
+            .delete(t.fileStorageBytes)
+            .where(inIds(t.fileStorageBytes.file_id, fIds.slice(i, i + 50))),
+        );
+      }
+    }
     stmts.push(db.delete(t.files).where(and(eq(t.files.owner, owner), inIds(t.files.id, fIds))));
   }
   if (dIds.length > 0) {

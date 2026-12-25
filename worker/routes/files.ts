@@ -50,22 +50,34 @@ import {
   uploadNoteAttachmentResponse,
 } from "../services/note-attachments";
 import {
+  assertMemberAttachmentSize,
+  assertMemberDocumentSize,
+  assertMemberUploadSize,
+  ensureFileThumbBytes,
+  growthBytes,
+  largestImageBytes,
+  markThumbBytesUnknown,
+  quotaErrorResponse,
+  setFileThumbBytes,
+  withQuota,
+} from "../services/quota";
+import {
   applyDelete,
   applyReplaceAll,
   applySetEntry,
   applyUpserts,
   commitManifest,
   contentTypeForPath,
-  deleteAllStaticSiteAssets,
   deletePendingPaths,
   MAX_SITE_ASSET_BYTES,
   MAX_SITE_ASSET_COUNT,
   MAX_SITE_TOTAL_BYTES,
   type PendingAsset,
   readManifest,
+  replaceStaticSiteAssets,
   StaticSiteError,
+  upsertStaticSiteAssets,
   validateAssetPath,
-  writePendingAssets,
 } from "../services/static-site";
 import { trashItems } from "../services/trash";
 import type { FileKind, FileMeta, FileRow, StaticSiteFileBlob } from "../types";
@@ -234,8 +246,14 @@ r.post("/import", async (c) => {
   const blob = normalizeImportedExcalidraw(parsed, name);
   if (typeof blob === "string") return errorResponse(400, blob);
 
-  const meta = await createFile(c.env, owner, folderId, name, "excalidraw", { seed: blob });
-  return jsonResponse(meta);
+  try {
+    const meta = await createFile(c.env, owner, folderId, name, "excalidraw", { seed: blob });
+    return jsonResponse(meta);
+  } catch (error) {
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // ─── Upload (generic file → kind "file") ─────────────────────────────
@@ -266,6 +284,13 @@ r.post("/upload", async (c) => {
   }
 
   const mime = safeMime(params.get("mime") || c.req.header("content-type"));
+  try {
+    await assertMemberUploadSize(c.env, owner, size, mime);
+  } catch (error) {
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
   const meta = await createUploadedFile(c.env, owner, folderId, name, {
     body: size === 0 ? null : c.req.raw.body,
     size,
@@ -338,7 +363,7 @@ r.post("/:id/attachments", async (c) => {
   const owner = c.get("session").userId;
   const loaded = await loadLiveNote(c.env, owner, c.req.param("id"));
   if (loaded instanceof Response) return loaded;
-  return await uploadNoteAttachmentResponse(c.env, loaded.id, c.req.raw);
+  return await uploadNoteAttachmentResponse(c.env, loaded.id, c.req.raw, owner);
 });
 
 r.post("/:id/attachments/:attachmentId/save", async (c) => {
@@ -376,8 +401,8 @@ r.get("/:id/attachments/:attachmentId", async (c) => {
 // ─── Update (full body) ──────────────────────────────────────────────
 //
 // Body validation, R2 write, version bump, and JSON response live in
-// `services/file-blob.ts#putFileBlob` so the share-token write paths
-// can reuse them verbatim.
+// `services/file-blob.ts#putFileBlob`. Share-token writes are rejected
+// in `worker/routes/public-share.ts`.
 r.put("/:id", async (c) => {
   const owner = c.get("session").userId;
   const id = c.req.param("id");
@@ -421,6 +446,22 @@ r.patch("/:id", async (c) => {
     }
   }
 
+  // Mirror the new name into the excalidraw blob's `appState.name`
+  // before the D1 rename so a quota refusal leaves the previous name
+  // and blob in place. We deliberately do NOT bump `files.version`
+  // here — version is the autosave optimistic-concurrency token, and
+  // bumping it would surface as spurious 409s in an open editor
+  // mid-rename.
+  // Excalidraw-only by design: drawio blobs carry an `mxfile`/`<diagram
+  // name="…">` attribute that isn't surfaced in any Inkwell UI, so we
+  // keep D1 as the canonical name and leave the XML untouched. Do NOT
+  // add a drawio mirror here without first deciding whether the
+  // `<diagram>` attr or any host-app metadata should track renames.
+  let nextSizeBytes = row.size_bytes;
+  if (body.name !== undefined && nextName !== row.name) {
+    nextSizeBytes = await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
+  }
+
   const ts = now();
   await filesRepo.updateMeta(c.env, owner, id, {
     name: nextName,
@@ -428,25 +469,15 @@ r.patch("/:id", async (c) => {
     updated_at: ts,
   });
 
-  // Mirror the new name into the excalidraw blob's `appState.name`. We
-  // deliberately do NOT bump `files.version` here — version is the
-  // autosave optimistic-concurrency token, and bumping it would surface
-  // as spurious 409s in an open editor mid-rename.
-  // Excalidraw-only by design: drawio blobs carry an `mxfile`/`<diagram
-  // name="…">` attribute that isn't surfaced in any Inkwell UI, so we
-  // keep D1 as the canonical name and leave the XML untouched. Do NOT
-  // add a drawio mirror here without first deciding whether the
-  // `<diagram>` attr or any host-app metadata should track renames.
-  if (body.name !== undefined && nextName !== row.name) {
-    await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
-  }
-
   const tags = Array.isArray(body.tags)
     ? await tagsRepo.replaceForEntity(c.env, owner, "file", id, body.tags)
     : await tagsRepo.listForEntity(c.env, "file", id);
 
   return jsonResponse(
-    rowToMeta({ ...row, name: nextName, folder_id: nextFolder, updated_at: ts }, tags),
+    rowToMeta(
+      { ...row, name: nextName, folder_id: nextFolder, size_bytes: nextSizeBytes, updated_at: ts },
+      tags,
+    ),
   );
 });
 
@@ -496,20 +527,38 @@ r.put("/:id/thumb", async (c) => {
   if (buf.byteLength === 0) return errorResponse(400, "empty body");
   if (buf.byteLength > MAX_THUMB_BYTES) return errorResponse(413, "thumbnail too large");
 
-  await c.env.R2.put(r2ThumbKey(id), buf, {
-    httpMetadata: { contentType: "image/svg+xml" },
-  });
-  // Always update the bust token; conditionally flip `has_thumb`. We do
-  // not touch `version` or `updated_at` so list ordering and content
-  // versioning are unaffected by thumb activity.
-  const ts = now();
-  await filesRepo.updateMeta(
-    c.env,
-    owner,
-    id,
-    row.has_thumb ? { thumb_updated_at: ts } : { has_thumb: true, thumb_updated_at: ts },
-  );
-  return jsonResponse({ ok: true });
+  try {
+    const previousBytes = await ensureFileThumbBytes(c.env, row.id, row.has_thumb);
+    return await withQuota(
+      c.env,
+      owner,
+      { bytes: growthBytes(buf.byteLength, previousBytes) },
+      async () => {
+        await c.env.R2.put(r2ThumbKey(id), buf, {
+          httpMetadata: { contentType: "image/svg+xml" },
+        });
+        // Always update the bust token; conditionally flip `has_thumb`. We do
+        // not touch `version` or `updated_at` so list ordering and content
+        // versioning are unaffected by thumb activity.
+        const ts = now();
+        try {
+          await filesRepo.updateMeta(c.env, owner, id, {
+            has_thumb: true,
+            thumb_updated_at: ts,
+          });
+          await setFileThumbBytes(c.env, id, buf.byteLength);
+        } catch (error) {
+          await markThumbBytesUnknown(c.env, id).catch(() => {});
+          throw error;
+        }
+        return jsonResponse({ ok: true });
+      },
+    );
+  } catch (error) {
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // getThumb: served via a content-addressed URL (`?v=<thumbUpdatedAt>`)
@@ -672,9 +721,25 @@ r.post("/:id/assets", async (c) => {
     throw e;
   }
 
-  await writePendingAssets(c.env, id, pending);
-  const committed = await commitManifest(c.env, row, nextManifest);
-  return siteResponse(c.env, owner, row, nextManifest, committed);
+  const nextBytes = nextManifest.assets.reduce((sum, asset) => sum + asset.size, 0);
+  try {
+    const imageBytes = largestImageBytes(pending);
+    if (imageBytes) await assertMemberAttachmentSize(c.env, owner, imageBytes);
+    await assertMemberDocumentSize(c.env, owner, nextBytes, row.size_bytes);
+    return await withQuota(
+      c.env,
+      owner,
+      { bytes: Math.max(0, nextBytes - row.size_bytes) },
+      async () => {
+        const committed = await upsertStaticSiteAssets(c.env, row, pending, nextManifest);
+        return siteResponse(c.env, owner, row, nextManifest, committed);
+      },
+    );
+  } catch (error) {
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // POST /api/files/:id/assets/zip — raw ZIP body, replace mode.
@@ -744,12 +809,31 @@ r.post("/:id/assets/zip", async (c) => {
     throw e;
   }
 
-  // Drop the old R2 objects, then write the new ones. Failures during
-  // the bulk delete are best-effort (the next site delete cleans up).
-  await deleteAllStaticSiteAssets(c.env, id);
-  await writePendingAssets(c.env, id, pending);
-  const committed = await commitManifest(c.env, row, nextManifest);
-  return siteResponse(c.env, owner, row, nextManifest, committed);
+  const nextBytes = nextManifest.assets.reduce((sum, asset) => sum + asset.size, 0);
+  try {
+    const imageBytes = largestImageBytes(pending);
+    if (imageBytes) await assertMemberAttachmentSize(c.env, owner, imageBytes);
+    await assertMemberDocumentSize(c.env, owner, nextBytes, row.size_bytes);
+    return await withQuota(
+      c.env,
+      owner,
+      { bytes: Math.max(0, nextBytes - row.size_bytes) },
+      async () => {
+        const committed = await replaceStaticSiteAssets(
+          c.env,
+          row,
+          manifest,
+          pending,
+          nextManifest,
+        );
+        return siteResponse(c.env, owner, row, nextManifest, committed);
+      },
+    );
+  } catch (error) {
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // DELETE /api/files/:id/assets/:path{.+} — remove one asset by
@@ -780,8 +864,8 @@ r.delete("/:id/assets/:path{.+}", async (c) => {
     throw e;
   }
 
-  await deletePendingPaths(c.env, id, [path]);
   const committed = await commitManifest(c.env, row, nextManifest);
+  await deletePendingPaths(c.env, id, [path]);
   return siteResponse(c.env, owner, row, nextManifest, committed);
 });
 

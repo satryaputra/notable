@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
+import { useHostedSignOut } from "@/app/ClerkHostedProvider";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,17 +28,29 @@ import { userDisplayName } from "@/lib/user";
 export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?: () => void }) {
   const navigate = useNavigate();
   const logout = useLogout();
+  const hostedSignOut = useHostedSignOut();
   const { resolved, toggle } = useTheme();
   const name = userDisplayName(user);
 
   async function signOut() {
+    let clerkSignOutFailed = false;
+    let serverLogoutFailed = false;
+    try {
+      await hostedSignOut.signOut();
+    } catch {
+      clerkSignOutFailed = true;
+    }
     try {
       await logout.mutateAsync();
     } catch {
-      // Best-effort — the local cache is cleared either way.
+      serverLogoutFailed = true;
     }
-    toast.success("Signed out.");
-    navigate("/login", { replace: true });
+    if (clerkSignOutFailed || serverLogoutFailed) {
+      toast.error("Sign-out failed. Your session may still be active. Please try again.");
+    } else {
+      toast.success("Signed out.");
+    }
+    navigate(clerkSignOutFailed ? "/login?signOutFailed=1" : "/login", { replace: true });
   }
 
   return (

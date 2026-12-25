@@ -1,0 +1,859 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "@/app/App";
+import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
+import { HostedAuthGate } from "@/app/providers";
+import { SidebarUserMenu } from "@/components/shell/SidebarUserMenu";
+import { useMe } from "@/data/auth";
+import { ProfileSection } from "@/features/settings/sections/ProfileSection";
+import { keys } from "@/lib/api/query-keys";
+import { ThemeProvider } from "@/lib/theme";
+import { HostedLoginPage } from "./HostedLoginPage";
+import { HostedSsoCallbackPage } from "./HostedSsoCallbackPage";
+import { InviteAcceptPage } from "./InviteAcceptPage";
+import { LoginPage } from "./LoginPage";
+
+const clerkAuth = {
+  isLoaded: true,
+  isSignedIn: false,
+  userId: null as string | null,
+};
+const authenticateWithRedirect = vi.fn(async () => undefined);
+const clerkSignOut = vi.fn(async (_options?: { redirectUrl?: string }) => undefined);
+let clerkProviderMounted = false;
+
+vi.mock("@clerk/react", () => ({
+  ClerkProvider: ({ children }: { children: ReactNode }) => {
+    clerkProviderMounted = true;
+    return children;
+  },
+  AuthenticateWithRedirectCallback: () => {
+    if (!clerkProviderMounted) {
+      throw new Error("Clerk is unavailable");
+    }
+    return null;
+  },
+  useAuth: () => clerkAuth,
+  useClerk: () => {
+    if (!clerkProviderMounted) {
+      throw new Error("Clerk is unavailable");
+    }
+    return { signOut: clerkSignOut };
+  },
+}));
+
+vi.mock("@clerk/react/legacy", () => ({
+  useSignIn: () => ({
+    isLoaded: true,
+    signIn: { authenticateWithRedirect },
+  }),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+}
+
+function PrivateEmailProbe({ seen }: { seen: string[] }) {
+  const me = useMe();
+  const email = me.data?.email ?? "empty";
+  seen.push(email);
+  return <div data-testid="private-email">{email}</div>;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function meCalls() {
+  return fetchMock.mock.calls.filter((call) => String(call[0]).includes("/api/me"));
+}
+
+let container: HTMLDivElement;
+let root: Root;
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function render(ui: ReactNode, path = "/login") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <MemoryRouter initialEntries={[path]}>
+            {ui}
+            <LocationProbe />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+  });
+  return client;
+}
+
+async function waitForText(text: string) {
+  const started = Date.now();
+  while (Date.now() - started < 4000) {
+    if (document.body.textContent?.includes(text)) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+  throw new Error(`missing text: ${text}\n${document.body.textContent}`);
+}
+
+describe("hosted GitHub login UI", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    clerkAuth.isLoaded = true;
+    clerkAuth.isSignedIn = false;
+    clerkAuth.userId = null;
+    clerkProviderMounted = false;
+    authenticateWithRedirect.mockClear();
+    clerkSignOut.mockReset();
+    clerkSignOut.mockImplementation(async () => undefined);
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows only Continue with GitHub and keeps a canceled page usable", async () => {
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/login?canceled=1",
+    );
+    await waitForText("Continue with GitHub");
+    expect(container.textContent).toContain("GitHub sign-in was canceled");
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(container.querySelector('input[type="email"]')).toBeNull();
+
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Continue with GitHub"),
+    );
+    expect(button).toBeTruthy();
+    await act(async () => {
+      button?.click();
+    });
+    expect(authenticateWithRedirect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        strategy: "oauth_github",
+        redirectUrlComplete: "/dashboard",
+      }),
+    );
+  });
+
+  it("returns a signed-in linked member to /dashboard or a safe internal destination", async () => {
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) {
+        return json({
+          id: "user-alice-hosted",
+          email: "alice@hosted.test",
+          firstName: "Alice",
+          lastName: "Notes",
+          isAdmin: false,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/dashboard" element={<div>Dashboard home</div>} />
+          <Route path="/files/starred" element={<div>Starred files</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/login?next=/files/starred",
+    );
+    await waitForText("Starred files");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/files/starred");
+  });
+
+  it("rejects an open redirect after hosted sign-in", async () => {
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) {
+        return json({
+          id: "user-alice-hosted",
+          email: "alice@hosted.test",
+          firstName: "Alice",
+          lastName: "Notes",
+          isAdmin: false,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/dashboard" element={<div>Dashboard home</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/login?next=https://evil.example",
+    );
+    await waitForText("Dashboard home");
+  });
+});
+
+describe("self-hosted password login regression", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "self-hosted",
+          hostedDomain: null,
+          registrationEnabled: false,
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps email and password sign-in and never starts Clerk", async () => {
+    await render(
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>,
+    );
+    await waitForText("Welcome back");
+    expect(container.querySelector('input[type="email"]')).toBeTruthy();
+    expect(container.querySelector('input[type="password"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Continue with GitHub");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("clerk"))).toBe(false);
+  });
+});
+
+describe("hosted private state", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    clerkProviderMounted = false;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("clears private query data when the Clerk account changes", async () => {
+    clerkAuth.isLoaded = true;
+    clerkAuth.userId = "user_alice";
+    const client = await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <div>workspace</div>
+      </ClerkHostedProvider>,
+    );
+    client.setQueryData(keys.me, { id: "user-alice-hosted", email: "alice@hosted.test" });
+    client.setQueryData(keys.files.all, [{ id: "file-private" }]);
+
+    clerkAuth.userId = "user_bob";
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider>
+            <MemoryRouter>
+              <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+                <div>workspace</div>
+              </ClerkHostedProvider>
+            </MemoryRouter>
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(client.getQueryData(keys.files.all)).toBeUndefined();
+    expect(client.getQueryData(keys.me)).toBeUndefined();
+  });
+
+  it("does not render the previous account private identity after a Clerk user change", async () => {
+    clerkAuth.isLoaded = true;
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    const seen: string[] = [];
+    const client = await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <PrivateEmailProbe seen={seen} />
+      </ClerkHostedProvider>,
+    );
+    client.setQueryData(keys.me, {
+      id: "user-alice-hosted",
+      email: "alice@hosted.test",
+      firstName: "Alice",
+      lastName: "Notes",
+      isAdmin: false,
+      expiresAt: Date.now() + 60_000,
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider>
+            <MemoryRouter>
+              <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+                <PrivateEmailProbe seen={seen} />
+              </ClerkHostedProvider>
+            </MemoryRouter>
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(container.textContent).toContain("alice@hosted.test");
+
+    seen.length = 0;
+    clerkAuth.userId = "user_bob";
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider>
+            <MemoryRouter>
+              <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+                <PrivateEmailProbe seen={seen} />
+              </ClerkHostedProvider>
+            </MemoryRouter>
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(seen).not.toContain("alice@hosted.test");
+    expect(container.textContent).not.toContain("alice@hosted.test");
+  });
+});
+
+describe("hosted auth boot and public routes", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    clerkAuth.isLoaded = true;
+    clerkAuth.isSignedIn = false;
+    clerkAuth.userId = null;
+    clerkProviderMounted = false;
+    authenticateWithRedirect.mockClear();
+    clerkSignOut.mockReset();
+    clerkSignOut.mockImplementation(async () => undefined);
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("does not probe /api/me until config and hosted Clerk have loaded", async () => {
+    const config = deferred<Response>();
+    clerkAuth.isLoaded = false;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) return config.promise;
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    const client = await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+    );
+    expect(meCalls()).toHaveLength(0);
+
+    await act(async () => {
+      config.resolve(
+        json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(meCalls()).toHaveLength(0);
+
+    clerkAuth.isLoaded = true;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider>
+            <MemoryRouter initialEntries={["/login"]}>
+              <HostedAuthGate>
+                <App />
+              </HostedAuthGate>
+              <LocationProbe />
+            </MemoryRouter>
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitForText("Continue with GitHub");
+    expect(meCalls().length).toBeGreaterThan(0);
+  });
+
+  it("does not cache an anonymous me result from before Clerk restores a signed-in session", async () => {
+    clerkAuth.isLoaded = false;
+    clerkAuth.isSignedIn = false;
+    clerkAuth.userId = null;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) {
+        if (!clerkAuth.isLoaded || !clerkAuth.userId) {
+          return json({ error: "not authenticated" }, 401);
+        }
+        return json({
+          id: "user-alice-hosted",
+          email: "alice@hosted.test",
+          firstName: "Alice",
+          lastName: "Notes",
+          isAdmin: false,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      return json({ files: [], folders: [], items: [] });
+    });
+
+    const client = await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/dashboard",
+    );
+    expect(meCalls()).toHaveLength(0);
+
+    clerkAuth.isLoaded = true;
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ThemeProvider>
+            <MemoryRouter initialEntries={["/dashboard"]}>
+              <HostedAuthGate>
+                <App />
+              </HostedAuthGate>
+              <LocationProbe />
+            </MemoryRouter>
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitForText("Alice");
+    expect(container.textContent).not.toContain("not connected");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/dashboard");
+  });
+
+  it("keeps public visitor routes usable when config fails", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) return json({ error: "unavailable" }, 503);
+      if (url.includes("/api/share/")) {
+        return json({ error: "share unavailable" }, 404);
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/share/public-token",
+    );
+    await waitForText("Couldn't open this link");
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it("keeps public visitor routes usable when hosted Clerk is not configured", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: null,
+        });
+      }
+      if (url.includes("/api/share/")) {
+        return json({ error: "share unavailable" }, 404);
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/share/public-token",
+    );
+    await waitForText("Couldn't open this link");
+  });
+
+  it("hides the password form unless config confirms self-hosted mode", async () => {
+    const config = deferred<Response>();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) return config.promise;
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>,
+    );
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+
+    await act(async () => {
+      config.resolve(json({ error: "unavailable" }, 503));
+      await Promise.resolve();
+    });
+    await waitForText("could not be loaded");
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(container.querySelector('input[type="email"]')).toBeNull();
+  });
+
+  it("guards the SSO callback when Clerk is unavailable", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "self-hosted",
+          hostedDomain: null,
+          registrationEnabled: false,
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <Routes>
+          <Route path="/login/sso-callback" element={<HostedSsoCallbackPage />} />
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </HostedAuthGate>,
+      "/login/sso-callback?next=/dashboard",
+    );
+    await waitForText("Welcome back");
+    expect(container.textContent).not.toContain("Returning from GitHub");
+  });
+});
+
+describe("hosted account switching and logout", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    clerkAuth.isLoaded = true;
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    clerkProviderMounted = false;
+    clerkSignOut.mockReset();
+    clerkSignOut.mockImplementation(async () => undefined);
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url.includes("/api/auth/logout")) return json({ ok: true });
+      return json({ error: "unexpected" }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows an error when switching accounts and signOut rejects", async () => {
+    clerkSignOut.mockRejectedValueOnce(new Error("clerk unavailable"));
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<HostedLoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/login?next=/files/starred",
+    );
+    await waitForText("Use a different GitHub account");
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Use a different GitHub account"),
+    );
+    await act(async () => {
+      button?.click();
+    });
+    await waitForText("clerk unavailable");
+  });
+
+  it("preserves a safe next destination when switching hosted accounts", async () => {
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<HostedLoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/login?next=/files/starred",
+    );
+    await waitForText("Use a different GitHub account");
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Use a different GitHub account"),
+    );
+    await act(async () => {
+      button?.click();
+    });
+    expect(clerkSignOut).toHaveBeenCalledWith(
+      expect.objectContaining({
+        redirectUrl: "/login?next=%2Ffiles%2Fstarred",
+      }),
+    );
+  });
+
+  it("keeps the retry action available when Clerk still has a session after failed logout", async () => {
+    const client = await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<HostedLoginPage />} />
+          <Route path="/dashboard" element={<div>Dashboard home</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/login?signOutFailed=1",
+    );
+    await act(async () => {
+      client.setQueryData(keys.me, { id: "user_alice" });
+    });
+    await waitForText("Retry sign out");
+    expect(container.textContent).not.toContain("Dashboard home");
+  });
+
+  it("clears local logout state when hosted signOut rejects", async () => {
+    const warning = vi.spyOn(toast, "error");
+    const success = vi.spyOn(toast, "success");
+    clerkSignOut.mockRejectedValueOnce(new Error("clerk unavailable"));
+    const client = await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <SidebarUserMenu
+          user={{
+            id: "user-alice-hosted",
+            email: "alice@hosted.test",
+            firstName: "Alice",
+            lastName: "Notes",
+            isAdmin: false,
+          }}
+        />
+        <Routes>
+          <Route path="/dashboard" element={<div>Dashboard home</div>} />
+          <Route path="/login" element={<div>Login destination</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/dashboard",
+    );
+    client.setQueryData(keys.files.all, [{ id: "file-private" }]);
+    const trigger = container.querySelector('[aria-label="Account menu for Alice Notes"]');
+    await act(async () => {
+      (trigger as HTMLButtonElement | null)?.click();
+    });
+    await waitForText("Sign out");
+    const signOut = [...document.body.querySelectorAll("[role='menuitem'], button")].find((el) =>
+      el.textContent?.includes("Sign out"),
+    );
+    await act(async () => {
+      (signOut as HTMLElement | undefined)?.click();
+    });
+    await waitForText("Login destination");
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("session may still be active"));
+    expect(success).not.toHaveBeenCalled();
+    warning.mockRestore();
+    success.mockRestore();
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("/api/auth/logout"))).toBe(
+      true,
+    );
+    expect(client.getQueryData(keys.files.all)).toBeUndefined();
+  });
+});
+
+describe("password controls require confirmed self-hosted mode", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("hides the profile password form while config is unresolved or hosted", async () => {
+    const config = deferred<Response>();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) return config.promise;
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <ProfileSection
+        user={{
+          id: "user-alice-hosted",
+          email: "alice@hosted.test",
+          firstName: "Alice",
+          lastName: "Notes",
+          isAdmin: false,
+        }}
+      />,
+    );
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(container.textContent).not.toContain("Change password");
+
+    await act(async () => {
+      config.resolve(
+        json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        }),
+      );
+      await Promise.resolve();
+    });
+    await waitForText("Password changes are not available");
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it("hides invite password fields unless config confirms self-hosted mode", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) return json({ error: "unavailable" }, 503);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <Routes>
+        <Route path="/invite/:token" element={<InviteAcceptPage />} />
+      </Routes>,
+      "/invite/invite-token",
+    );
+    await waitForText("could not be loaded");
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("/api/invites/"))).toBe(
+      false,
+    );
+  });
+});

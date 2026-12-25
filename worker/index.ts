@@ -8,10 +8,13 @@
 // Trash — see the `[triggers]` block in wrangler.toml.
 
 import { Hono } from "hono";
+import { isHostAllowed, isOriginAllowed, resolveDeploymentConfig } from "./deployment";
+import { errorResponse } from "./lib/responses";
 import { cors } from "./middleware/cors";
 import type { AppEnv } from "./middleware/types";
 import adminRoutes from "./routes/admin";
 import authRoutes from "./routes/auth";
+import configRoutes from "./routes/config";
 import filesRoutes from "./routes/files";
 import foldersRoutes from "./routes/folders";
 import invitesRoutes from "./routes/invites";
@@ -22,6 +25,7 @@ import { ownerSites, sharedSites } from "./routes/render";
 import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/shares";
 import tagsRoutes from "./routes/tags";
 import trashRoutes from "./routes/trash";
+import { QuotaError } from "./services/quota";
 import { purgeExpired } from "./services/trash";
 
 const app = new Hono<AppEnv>();
@@ -33,6 +37,7 @@ const app = new Hono<AppEnv>();
 app.use("/api/*", cors);
 
 // ─── Routes ──────────────────────────────────────────────────────────
+app.route("/api/config", configRoutes);
 app.route("/api/auth", authRoutes);
 app.route("/api/me", meRoutes);
 app.route("/api/invites", invitesRoutes);
@@ -71,6 +76,12 @@ app.route("/api/folders/:id/shares", folderSharesNested);
 // distinguish those without per-route OPTIONS bookkeeping, so we
 // preserve the more important case (404) and accept that some 405s
 // surface as 404. The SPA never relies on the distinction.
+app.onError((err) => {
+  if (err instanceof QuotaError) return errorResponse(err.status, err.message);
+  console.error(err);
+  return new Response("Internal Server Error", { status: 500 });
+});
+
 app.notFound(
   () =>
     new Response(JSON.stringify({ error: "not found" }), {
@@ -79,10 +90,71 @@ app.notFound(
     }),
 );
 
+function isShareTokenPage(pathname: string): boolean {
+  return pathname === "/share" || pathname.startsWith("/share/");
+}
+
+async function withShareDiscoveryHeaders(asset: Response): Promise<Response> {
+  const headers = new Headers(asset.headers);
+  headers.set("x-robots-tag", "noindex, nofollow");
+  headers.set("cache-control", "no-store");
+  // Conditional asset revalidation is bodyless. Reconstructing a 304 with a
+  // body (empty or transformed HTML) throws and turns the check into a 500.
+  if (asset.status === 304) {
+    return new Response(null, { status: 304, headers });
+  }
+  const contentType = headers.get("content-type") ?? "";
+  if (!contentType.includes("text/html")) {
+    return new Response(asset.body, { status: asset.status, headers });
+  }
+  let html = await asset.text();
+  if (!/name=["']robots["']/i.test(html)) {
+    html = html.replace(
+      /<head([^>]*)>/i,
+      `<head$1><meta name="robots" content="noindex, nofollow" />`,
+    );
+  }
+  html = html.replace(/<meta[^>]+property=["']og:[^"']+["'][^>]*>/gi, "");
+  return new Response(html, { status: asset.status, headers });
+}
+
+function deploymentFailure(url: URL, status: number, message: string): Response {
+  if (url.pathname.startsWith("/api/")) {
+    const response = errorResponse(status, message);
+    response.headers.set("cache-control", "no-store");
+    return response;
+  }
+  return new Response(message, {
+    status,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "text/plain; charset=utf-8",
+    },
+  });
+}
+
 // ─── Worker entry ────────────────────────────────────────────────────
 export default {
   async fetch(req: Request, env: AppEnv["Bindings"], ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+
+    // Deployment mode is authoritative before any routing, including
+    // static assets. Missing/invalid configuration fails closed instead
+    // of silently falling back to self-hosted password auth.
+    const deployment = resolveDeploymentConfig(env);
+    if (!deployment.ok) {
+      return deploymentFailure(url, 503, "deployment configuration invalid");
+    }
+    if (!isHostAllowed(deployment.config, url, req.headers.get("host"))) {
+      return deploymentFailure(url, 403, "host not allowed");
+    }
+    if (
+      url.pathname.startsWith("/api/") &&
+      !isOriginAllowed(deployment.config, req.headers.get("origin"))
+    ) {
+      return deploymentFailure(url, 403, "origin not allowed");
+    }
+
     if (
       url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/sites/") ||
@@ -91,7 +163,9 @@ export default {
       return await app.fetch(req, env, ctx);
     }
     // Everything else — serve the SPA via the ASSETS binding.
-    return env.ASSETS.fetch(req);
+    const asset = await env.ASSETS.fetch(req);
+    if (isShareTokenPage(url.pathname)) return withShareDiscoveryHeaders(asset);
+    return asset;
   },
 
   // Daily cron (`0 4 * * *`): permanently delete Trash entries older than

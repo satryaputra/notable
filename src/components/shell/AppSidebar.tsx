@@ -21,6 +21,7 @@ import { ProjectIcon } from "@/components/project/ProjectIcon";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useWorkspaceHomePath } from "@/data/config";
 import { useFolders } from "@/data/folders";
 import { ProjectMenuItems } from "@/features/projects/ProjectMenuItems";
 import { openProjectDialog } from "@/features/projects/projectDialogStore";
@@ -44,6 +45,7 @@ const DROP_CLASSES = cn(
 export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () => void }) {
   useRegistryVersion();
   const { pathname } = useLocation();
+  const homePath = useWorkspaceHomePath();
   const folders = useFolders();
   const uploads = useUploadSummary();
 
@@ -74,7 +76,7 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
     >
       <div className="mb-6 flex shrink-0 items-center justify-between pl-2">
         <Link
-          to="/"
+          to={homePath}
           aria-label="Notable home"
           onClick={onNavigate}
           className="flex items-center rounded text-foreground outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -117,10 +119,10 @@ export function AppSidebar({ user, onNavigate }: { user: User; onNavigate?: () =
 
       <div className="flex flex-col gap-px">
         <NavItem
-          to="/"
+          to={homePath}
           icon={Home01Icon}
           label="Home"
-          active={pathname === "/"}
+          active={pathname === homePath}
           onNavigate={onNavigate}
         />
         <NavItem

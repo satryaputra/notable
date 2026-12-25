@@ -10,8 +10,8 @@
 // menu live elsewhere (⌘⇧/ and the app shell).
 //
 // Owner mode (`EditorPage`) vs. visitor mode (`SharedEditorPage`,
-// `visitor` prop: no owner actions; "Shared · View only / Can edit"
-// chip and Download / Export when the link allows it).
+// `visitor` prop: no owner actions or save state; "View only" chip and
+// Download / Export when the link allows it).
 //
 // Save state comes from the editor's own lifecycle through the
 // `EditorHeaderBridge` (see `./editorHeaderBridge.ts`); every
@@ -47,15 +47,15 @@ import {
   HashtagIcon,
   Loading03Icon,
   MoreHorizontalIcon,
-  PencilEdit02Icon,
   RefreshIcon,
   Share08Icon,
   StarIcon,
   WifiDisconnected01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import { FileKindGlyph } from "@/components/icons/file-kind-icons";
 import { Kbd } from "@/components/shell/Kbd";
 import { Button } from "@/components/ui/button";
@@ -92,9 +92,10 @@ export interface EditorHeaderVisitor {
   sharedBy?: string | null;
   /** Link expiry (unix-ms) or `null`. */
   expiresAt?: number | null;
-  permission: "read" | "write";
   allowDownload: boolean;
   onDownload?: () => void;
+  /** Recheck the current grant before a visitor download or export. */
+  recheckAllowDownload?: () => Promise<boolean | null>;
 }
 
 export interface EditorHeaderProps {
@@ -145,6 +146,24 @@ export function EditorHeader(props: EditorHeaderProps) {
   const [renaming, setRenaming] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const me = useMe();
+  const exporters = bridge.exporters ?? [];
+  // Download permission governs every visitor export entry point: the
+  // shortcut, the header button, the external nonce and the rendered dialog.
+  const allowExport = isVisitor ? (visitor?.allowDownload ?? false) : true;
+  const availableExporters = allowExport ? exporters : [];
+  const gatedExporters = useMemo(() => {
+    if (!isVisitor || !visitor?.recheckAllowDownload) return availableExporters;
+    return availableExporters.map((exporter) => ({
+      ...exporter,
+      run: async () => {
+        const allowed = await visitor.recheckAllowDownload?.();
+        if (allowed === null)
+          throw new Error("Could not verify download permissions. Please try again.");
+        if (!allowed) throw new Error("Downloads are disabled for this share");
+        await exporter.run();
+      },
+    }));
+  }, [availableExporters, isVisitor, visitor]);
 
   const goBack = useCallback(() => {
     if (!onBack) return;
@@ -158,6 +177,26 @@ export function EditorHeader(props: EditorHeaderProps) {
   canRenameRef.current = canRename;
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
+  const canExportRef = useRef(false);
+  canExportRef.current = isVisitor ? exporters.length > 0 : allowExport && exporters.length > 0;
+  const visitorRef = useRef(visitor);
+  visitorRef.current = visitor;
+  const requestExport = useCallback(async () => {
+    if (isVisitor) {
+      const current = visitorRef.current;
+      const allowed = current?.recheckAllowDownload
+        ? await current.recheckAllowDownload()
+        : (current?.allowDownload ?? false);
+      if (allowed === null) toast.error("Could not verify download permissions. Please try again.");
+      if (!allowed || (bridgeRef.current.exporters?.length ?? 0) === 0) {
+        setExportOpen(false);
+        return;
+      }
+      setExportOpen(true);
+      return;
+    }
+    if (canExportRef.current) setExportOpen(true);
+  }, [isVisitor]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -192,7 +231,7 @@ export function EditorHeader(props: EditorHeaderProps) {
       e.preventDefault();
       e.stopPropagation();
       if (e.shiftKey) {
-        if (bridgeRef.current.exporters?.length) setExportOpen(true);
+        if (canExportRef.current) void requestExport();
         return;
       }
       const save = bridgeRef.current.saveNow;
@@ -200,7 +239,7 @@ export function EditorHeader(props: EditorHeaderProps) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [requestExport]);
 
   // Esc Esc while focus is inside the header.
   const lastEscRef = useRef(0);
@@ -229,11 +268,8 @@ export function EditorHeader(props: EditorHeaderProps) {
   useEffect(() => {
     if (exportNonce === seenExportRef.current) return;
     seenExportRef.current = exportNonce;
-    if (bridgeRef.current.exporters?.length) setExportOpen(true);
-  }, [exportNonce]);
-
-  const readOnly = isVisitor && visitor.permission !== "write";
-  const exporters = bridge.exporters ?? [];
+    if (canExportRef.current) void requestExport();
+  }, [exportNonce, requestExport]);
 
   // Responsive breadcrumb: measure the header and the kind's toolbar slot,
   // then pick a collapse level from the width that is really left over.
@@ -322,7 +358,7 @@ export function EditorHeader(props: EditorHeaderProps) {
             </span>
           </nav>
 
-          {readOnly ? null : <SaveControl bridge={bridge} version={file.version} />}
+          {isVisitor ? null : <SaveControl bridge={bridge} version={file.version} />}
 
           {isVisitor ? <VisitorChip visitor={visitor} /> : null}
         </div>
@@ -345,13 +381,13 @@ export function EditorHeader(props: EditorHeaderProps) {
           <VisitorActions
             visitor={visitor}
             extras={bridge.menuExtras}
-            onExport={exporters.length ? () => setExportOpen(true) : undefined}
+            onExport={availableExporters.length ? () => void requestExport() : undefined}
           />
         ) : (
           <OwnerActions
             {...props}
             onRenameRequest={() => setRenaming(true)}
-            onExportRequest={exporters.length ? () => setExportOpen(true) : undefined}
+            onExportRequest={availableExporters.length ? () => setExportOpen(true) : undefined}
           />
         )}
 
@@ -374,10 +410,10 @@ export function EditorHeader(props: EditorHeaderProps) {
       {props.conflict ? <ConflictBanner {...props.conflict} /> : null}
 
       <ExportDialog
-        open={exportOpen}
+        open={exportOpen && availableExporters.length > 0}
         onOpenChange={setExportOpen}
         fileName={file.name}
-        exporters={exporters}
+        exporters={gatedExporters}
       />
     </div>
   );
@@ -720,17 +756,12 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
 // ─── Visitor bits ────────────────────────────────────────────────────
 
 function VisitorChip({ visitor }: { visitor: EditorHeaderVisitor }) {
-  const canEdit = visitor.permission === "write";
   return (
     <span
       data-testid="editor-visitor-chip"
       className="hidden shrink-0 items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground sm:inline-flex"
     >
-      <HugeiconsIcon
-        icon={canEdit ? PencilEdit02Icon : EyeIcon}
-        strokeWidth={1.8}
-        className="size-3.5"
-      />
+      <HugeiconsIcon icon={EyeIcon} strokeWidth={1.8} className="size-3.5" />
       <span className="hidden lg:inline">
         {visitor.sharedBy ? (
           <>
@@ -740,7 +771,7 @@ function VisitorChip({ visitor }: { visitor: EditorHeaderVisitor }) {
           "Shared ·"
         )}
       </span>
-      {canEdit ? "Can edit" : "View only"}
+      View only
       {visitor.expiresAt ? (
         <span className="hidden lg:inline">· link {expiresPhrase(visitor.expiresAt)}</span>
       ) : null}

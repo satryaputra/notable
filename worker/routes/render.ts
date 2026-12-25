@@ -117,6 +117,13 @@ ownerSites.get("/:id/:sig/:path{.*}", async (c) => {
 // file-share route.
 const sharedSites = new Hono<AppEnv>();
 
+// Shared site assets are gated by an active share token on every request;
+// never let a revoked/expired link's bytes survive in browser or edge caches.
+sharedSites.use("*", async (c, next) => {
+  await next();
+  c.header("cache-control", "no-store");
+});
+
 sharedSites.get("/:token/files/:fileId/:sig/:path{.*}", async (c) => {
   const token = c.req.param("token");
   const fileId = c.req.param("fileId");
@@ -132,7 +139,7 @@ sharedSites.get("/:token/files/:fileId/:sig/:path{.*}", async (c) => {
     return errorResponse(403, "file not in shared folder");
   }
 
-  const row = await filesRepo.findByIdAnyOwner(c.env, fileId);
+  const row = await filesRepo.findById(c.env, share.owner, fileId);
   if (row?.kind !== "static-site") return errorResponse(404, "not found");
 
   // Same verifier as the file-share path: `shareRenderPayload(token,
@@ -160,7 +167,7 @@ sharedSites.get("/:token/:sig/:path{.*}", async (c) => {
     return errorResponse(403, "share is no longer active");
   }
 
-  const row = await filesRepo.findByIdAnyOwner(c.env, share.target_id);
+  const row = await filesRepo.findById(c.env, share.owner, share.target_id);
   if (row?.kind !== "static-site") return errorResponse(404, "not found");
 
   // Verifier is locked to `shareRenderPayload`. An owner-minted sig

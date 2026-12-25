@@ -32,6 +32,7 @@ import {
   useRevokeInvite,
   useUpdateAdminUser,
 } from "@/data/admin";
+import { usePublicConfig } from "@/data/config";
 import { confirmDialog } from "@/features/dialogs/dialogStore";
 import { SettingsCard } from "@/features/settings/SettingsCard";
 import type { AdminUser, Invite } from "@/lib/api/client";
@@ -93,6 +94,8 @@ function SubHeading({ title, hint }: { title: string; hint?: string }) {
 function UsersList({ selfId }: { selfId: string }) {
   const users = useAdminUsers();
   const update = useUpdateAdminUser();
+  const config = usePublicConfig();
+  const allowPromotion = config.data?.mode === "self-hosted";
   const [toDelete, setToDelete] = useState<AdminUser | null>(null);
 
   const rows = useMemo(
@@ -179,14 +182,14 @@ function UsersList({ selfId }: { selfId: string }) {
                         <HugeiconsIcon icon={UserIcon} strokeWidth={2} />
                         Remove admin
                       </DropdownMenuItem>
-                    ) : (
+                    ) : allowPromotion ? (
                       <DropdownMenuItem
                         onClick={() => void patch(u, { isAdmin: true }, "Promoted")}
                       >
                         <HugeiconsIcon icon={Shield01Icon} strokeWidth={2} />
                         Make admin
                       </DropdownMenuItem>
-                    )}
+                    ) : null}
                     {u.disabled ? (
                       <DropdownMenuItem
                         onClick={() => void patch(u, { disabled: false }, "Enabled")}

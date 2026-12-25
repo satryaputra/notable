@@ -15,6 +15,14 @@ import { newId } from "../lib/crypto";
 import { errorResponse, jsonResponse, rawObjectResponse, safeMime } from "../lib/responses";
 import type { Env, NoteAttachmentPublic } from "../types";
 import { MAX_UPLOAD_BYTES } from "./file-blob";
+import {
+  addNoteAttachmentBytes,
+  assertMemberAttachmentSize,
+  ensureNoteAttachmentBytes,
+  markAttachmentBytesUnknown,
+  QuotaError,
+  withQuota,
+} from "./quota";
 
 export function r2NoteAttachmentPrefix(noteId: string): string {
   return `note-attachments/${noteId}/`;
@@ -95,6 +103,7 @@ export async function uploadNoteAttachmentResponse(
   env: Env,
   noteId: string,
   request: Request,
+  owner?: string,
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const name = (params.get("name") || "").trim();
@@ -110,13 +119,39 @@ export async function uploadNoteAttachmentResponse(
 
   const mime = safeMime(request.headers.get("content-type"));
   if (!mime.startsWith("image/")) return errorResponse(415, "expected an image");
-  const meta = await createNoteAttachment(env, noteId, {
-    name,
-    mime,
-    size,
-    body: request.body,
-  });
-  return jsonResponse(meta);
+  try {
+    if (owner) {
+      await assertMemberAttachmentSize(env, owner, size);
+      await ensureNoteAttachmentBytes(env, noteId);
+    }
+    const meta = owner
+      ? await withQuota(env, owner, { bytes: size }, async () => {
+          const created = await createNoteAttachment(env, noteId, {
+            name,
+            mime,
+            size,
+            body: request.body,
+          });
+          try {
+            await addNoteAttachmentBytes(env, noteId, size);
+          } catch (error) {
+            await env.R2.delete(r2NoteAttachmentKey(noteId, created.id)).catch(() => {});
+            await markAttachmentBytesUnknown(env, noteId).catch(() => {});
+            throw error;
+          }
+          return created;
+        })
+      : await createNoteAttachment(env, noteId, {
+          name,
+          mime,
+          size,
+          body: request.body,
+        });
+    return jsonResponse(meta);
+  } catch (error) {
+    if (error instanceof QuotaError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 }
 
 export async function getNoteAttachment(
@@ -158,9 +193,23 @@ export async function copyNoteAttachments(
   env: Env,
   sourceNoteId: string,
   destNoteId: string,
-): Promise<void> {
+  attachmentIds?: readonly string[],
+): Promise<number> {
   const fromPrefix = r2NoteAttachmentPrefix(sourceNoteId);
   const toPrefix = r2NoteAttachmentPrefix(destNoteId);
+  let copiedBytes = 0;
+  if (attachmentIds !== undefined) {
+    for (const id of attachmentIds) {
+      const obj = await env.R2.get(r2NoteAttachmentKey(sourceNoteId, id));
+      if (!obj) continue;
+      await env.R2.put(r2NoteAttachmentKey(destNoteId, id), obj.body, {
+        httpMetadata: obj.httpMetadata,
+        customMetadata: obj.customMetadata,
+      });
+      copiedBytes += obj.size;
+    }
+    return copiedBytes;
+  }
   let cursor: string | undefined;
   do {
     const list = await env.R2.list({ prefix: fromPrefix, cursor, limit: 1000 });
@@ -171,9 +220,11 @@ export async function copyNoteAttachments(
         httpMetadata: obj.httpMetadata,
         customMetadata: obj.customMetadata,
       });
+      copiedBytes += o.size;
     }
     cursor = list.truncated ? list.cursor : undefined;
   } while (cursor);
+  return copiedBytes;
 }
 
 export async function deleteAllNoteAttachments(env: Env, noteId: string): Promise<void> {

@@ -53,6 +53,86 @@ export const users = sqliteTable(
   ],
 );
 
+// ─── hosted_identities ────────────────────────────────────────────────
+// Clerk subject + verified GitHub provider ID bound to the original
+// workspace user. Unique on all three keys so a GitHub rename cannot
+// move ownership. See drizzle/0006_hosted_identities.sql.
+export const hostedIdentities = sqliteTable(
+  "hosted_identities",
+  {
+    user_id: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clerk_user_id: text("clerk_user_id").notNull(),
+    github_id: text("github_id").notNull(),
+    github_login: text("github_login"),
+    created_at: integer("created_at").notNull(),
+    updated_at: integer("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("hosted_identities_clerk_user_id").on(t.clerk_user_id),
+    uniqueIndex("hosted_identities_github_id").on(t.github_id),
+  ],
+);
+
+export const hostedLoginSessions = sqliteTable(
+  "hosted_login_sessions",
+  {
+    user_id: text("user_id")
+      .notNull()
+      .references(() => hostedIdentities.user_id, { onDelete: "cascade" }),
+    session_id: text("session_id").notNull(),
+    expires_at: integer("expires_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.session_id] })],
+);
+
+// ─── hosted_reserved_names ────────────────────────────────────────────
+// Public usernames reserved before general hosted claims. The Owner
+// name `satryaputra` is bound to the original workspace user ID.
+// See drizzle/0007_hosted_reserved_names.sql.
+export const hostedReservedNames = sqliteTable(
+  "hosted_reserved_names",
+  {
+    name: text("name").primaryKey(),
+    user_id: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    created_at: integer("created_at").notNull(),
+  },
+  (t) => [index("hosted_reserved_names_user_id").on(t.user_id)],
+);
+
+// ─── hosted_quota_usage ───────────────────────────────────────────────
+// Per-member revision protects measurements against concurrent writes.
+export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {
+  user_id: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  revision: integer("revision").notNull().default(0),
+});
+
+// ─── hosted_quota_holds ───────────────────────────────────────────────
+// In-flight reservations so concurrent writes cannot overshoot a limit.
+export const hostedQuotaHolds = sqliteTable(
+  "hosted_quota_holds",
+  {
+    id: text("id").primaryKey(),
+    user_id: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    bytes: integer("bytes").notNull().default(0),
+    files: integer("files").notNull().default(0),
+    folders: integer("folders").notNull().default(0),
+    created_at: integer("created_at").notNull(),
+    expires_at: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("hosted_quota_holds_user_id").on(t.user_id),
+    index("hosted_quota_holds_expires_at").on(t.expires_at),
+  ],
+);
+
 // ─── invites ──────────────────────────────────────────────────────────
 // Single-use, optionally-expiring registration tokens. `created_by` cascades
 // so deleting a user cleans up their invites; `used_by_user_id` is set-null
@@ -171,6 +251,17 @@ export const files = sqliteTable(
     check("files_has_thumb_bool", sql`${t.has_thumb} IN (0, 1)`),
   ],
 );
+
+// ─── file_storage_bytes ───────────────────────────────────────────────
+// Per-file thumbnail and note-attachment sizes for hosted quota
+// measurement. Missing rows are unknown and backfilled from R2.
+export const fileStorageBytes = sqliteTable("file_storage_bytes", {
+  file_id: text("file_id")
+    .primaryKey()
+    .references(() => files.id, { onDelete: "cascade" }),
+  thumb_bytes: integer("thumb_bytes"),
+  attachment_bytes: integer("attachment_bytes"),
+});
 
 // ─── tags ─────────────────────────────────────────────────────────────
 // One tag namespace per user; `name` is normalized in app code.

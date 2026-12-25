@@ -324,15 +324,17 @@ export default function ExcalidrawEditor({
       toolbar: (
         <>
           {/* Let the click toggle Library before Excalidraw dismisses it on pointerdown. */}
-          <EditorTool
-            icon={BookOpen01Icon}
-            label="Library"
-            data-prevent-outside-click
-            aria-pressed={libraryOpen}
-            onClick={toggleLibrary}
-            title="Shape library"
-            data-testid="editor-library"
-          />
+          {readOnly ? null : (
+            <EditorTool
+              icon={BookOpen01Icon}
+              label="Library"
+              data-prevent-outside-click
+              aria-pressed={libraryOpen}
+              onClick={toggleLibrary}
+              title="Shape library"
+              data-testid="editor-library"
+            />
+          )}
           <EditorTool
             icon={PlayIcon}
             label="Present"
@@ -378,7 +380,7 @@ export default function ExcalidrawEditor({
               canvasActions: {
                 loadScene: false,
                 saveToActiveFile: false,
-                export: { saveFileToDisk: true },
+                export: { saveFileToDisk: !readOnly },
                 // Excalidraw auto-disables its built-in `toggleTheme`
                 // action when the host passes a controlled `theme`
                 // prop (we do, so light/dark stays in sync with the

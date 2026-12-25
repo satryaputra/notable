@@ -80,17 +80,19 @@ jobs:
       - name: Fetch draw.io assets
         run: pnpm drawio:assets
 
-      - name: Build application
+      # Production stays on the existing self-hosted mode/bindings/routing.
+      # Hosted deployment is disabled; wrangler.hosted.toml is local-only.
+      - name: Build self-hosted application
         run: pnpm build
 
-      - name: Apply D1 migrations
-        run: pnpm db:migrate:remote
+      - name: Apply production D1 migrations
+        run: pnpm db:migrate:production:remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Deploy Worker
-        run: pnpm exec wrangler deploy
+      - name: Deploy production Worker (self-hosted mode)
+        run: pnpm exec wrangler deploy --config wrangler.production.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

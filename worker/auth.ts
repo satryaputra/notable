@@ -15,7 +15,9 @@
 // admin manages their password via the UI; the env var is only consulted
 // again if no row exists for that email.
 
+import { validateHostedSession } from "./clerk-session";
 import * as usersRepo from "./db/repos/users";
+import { localAuthAllowed, resolveDeploymentConfig } from "./deployment";
 import { hmacSha256, newId, timingSafeEqual } from "./lib/crypto";
 import { now } from "./lib/util";
 import { hashPassword, verifyPassword } from "./passwords";
@@ -48,8 +50,16 @@ export function clearSessionCookie(): string {
 
 // Parses, verifies HMAC + expiry, then loads the user row. Returns null if
 // the cookie is missing, tampered, expired, or refers to a missing/disabled
-// user.
+// user. Hosted deployments authenticate only through a verified Clerk
+// GitHub session; legacy local cookies never succeed there.
 export async function validateSession(req: Request, env: Env): Promise<Session | null> {
+  const deployment = resolveDeploymentConfig(env);
+  if (deployment.ok && deployment.config.mode === "hosted") {
+    const hosted = await validateHostedSession(req, env);
+    return hosted.ok ? hosted.session : null;
+  }
+  if (!localAuthAllowed(env)) return null;
+
   const cookie = req.headers.get("cookie") || "";
   const match = cookie.match(new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([^;]+)`));
   if (!match) return null;
@@ -87,7 +97,7 @@ export async function validateSession(req: Request, env: Env): Promise<Session |
  */
 export type LoginResult =
   | { ok: true; user: UserRow }
-  | { ok: false; reason: "invalid" | "disabled" | "misconfigured" };
+  | { ok: false; reason: "invalid" | "disabled" | "misconfigured" | "hosted_mode" };
 
 /**
  * Attempts to log in a user by email + password. Runs the super-admin
@@ -99,6 +109,8 @@ export async function loginWithPassword(
   rawEmail: string,
   password: string,
 ): Promise<LoginResult> {
+  if (!localAuthAllowed(env)) return { ok: false, reason: "hosted_mode" };
+
   const email = rawEmail.trim().toLowerCase();
   if (!email || !password) return { ok: false, reason: "invalid" };
 
@@ -159,7 +171,10 @@ export async function changeOwnPassword(
   userId: string,
   currentPassword: string,
   newPassword: string,
-): Promise<{ ok: true } | { ok: false; reason: "invalid_current" | "weak" | "missing" }> {
+): Promise<
+  { ok: true } | { ok: false; reason: "invalid_current" | "weak" | "missing" | "hosted_mode" }
+> {
+  if (!localAuthAllowed(env)) return { ok: false, reason: "hosted_mode" };
   if (!newPassword || newPassword.length < 8) return { ok: false, reason: "weak" };
   const user = await usersRepo.findById(env, userId);
   if (!user) return { ok: false, reason: "missing" };

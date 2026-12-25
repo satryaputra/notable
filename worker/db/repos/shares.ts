@@ -3,7 +3,7 @@
 import { and, count, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { now } from "../../lib/util";
 import type { Env, SharePublic, ShareRow, ShareTargetType } from "../../types";
-import { isShareActive, rowToSharePublic } from "../../types";
+import { asReadOnlyShare, isShareActive, rowToSharePublic } from "../../types";
 import { getDb, t } from "../client";
 import { inIds, notTrashed } from "../filters";
 
@@ -23,7 +23,7 @@ export async function findActive(env: Env, token: string): Promise<ShareRow | nu
   if (!row) return null;
   if (!isShareActive(row, Date.now())) return null;
   if (!(await targetIsLive(env, row))) return null;
-  return row;
+  return asReadOnlyShare(row);
 }
 
 async function targetIsLive(env: Env, row: ShareRow): Promise<boolean> {
@@ -70,6 +70,62 @@ export async function listForTarget(
       ),
     )
     .orderBy(desc(t.shares.created_at))
+    .all();
+}
+
+// Newest currently-active direct grant for a target, if any. Used by
+// idempotent create so repeated Share actions reuse one token. Listing
+// for the dialog still uses `listForTarget` so legacy sibling tokens
+// remain visible and revocable.
+export async function findActiveDirect(
+  env: Env,
+  owner: string,
+  targetType: ShareTargetType,
+  targetId: string,
+): Promise<ShareRow | null> {
+  const db = getDb(env);
+  const nowMs = Date.now();
+  const row = await db
+    .select()
+    .from(t.shares)
+    .where(
+      and(
+        eq(t.shares.owner, owner),
+        eq(t.shares.target_type, targetType),
+        eq(t.shares.target_id, targetId),
+        isNull(t.shares.revoked_at),
+        or(isNull(t.shares.expires_at), gt(t.shares.expires_at, nowMs)),
+      ),
+    )
+    .orderBy(desc(t.shares.created_at))
+    .limit(1)
+    .get();
+  return row ?? null;
+}
+
+// Active grants for several targets in one read. Used when share-access
+// walks an ancestor chain so each folder is not queried on its own.
+export async function listActiveForTargets(
+  env: Env,
+  owner: string,
+  targetType: ShareTargetType,
+  targetIds: readonly string[],
+  nowMs: number,
+): Promise<ShareRow[]> {
+  if (targetIds.length === 0) return [];
+  const db = getDb(env);
+  return await db
+    .select()
+    .from(t.shares)
+    .where(
+      and(
+        eq(t.shares.owner, owner),
+        eq(t.shares.target_type, targetType),
+        inIds(t.shares.target_id, targetIds),
+        isNull(t.shares.revoked_at),
+        or(isNull(t.shares.expires_at), gt(t.shares.expires_at, nowMs)),
+      ),
+    )
     .all();
 }
 
@@ -136,6 +192,30 @@ export async function revoke(env: Env, owner: string, token: string): Promise<bo
     .where(and(eq(t.shares.token, token), eq(t.shares.owner, owner), isNull(t.shares.revoked_at)))
     .run();
   return (result.meta?.changes ?? 0) > 0;
+}
+
+// Revoke every unrevoked direct grant on one target. Used when the owner
+// makes the item Private. Sibling tokens are all withdrawn together.
+export async function revokeAllForTarget(
+  env: Env,
+  owner: string,
+  targetType: ShareTargetType,
+  targetId: string,
+): Promise<number> {
+  const db = getDb(env);
+  const result = await db
+    .update(t.shares)
+    .set({ revoked_at: now() })
+    .where(
+      and(
+        eq(t.shares.owner, owner),
+        eq(t.shares.target_type, targetType),
+        eq(t.shares.target_id, targetId),
+        isNull(t.shares.revoked_at),
+      ),
+    )
+    .run();
+  return result.meta?.changes ?? 0;
 }
 
 // Bumps `last_accessed_at`. Errors are swallowed by the caller — this

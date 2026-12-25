@@ -20,6 +20,17 @@ export async function findByEmail(env: Env, email: string): Promise<UserRow | nu
   return row ?? null;
 }
 
+export async function listAdminIds(env: Env): Promise<string[]> {
+  const db = getDb(env);
+  const rows = await db
+    .select({ id: t.users.id })
+    .from(t.users)
+    .where(eq(t.users.is_admin, true))
+    .orderBy(asc(t.users.created_at))
+    .all();
+  return rows.map((row) => row.id);
+}
+
 // `file_count` excludes Trash (it's what the user sees); `storage_bytes`
 // includes it (trashed blobs still occupy R2 until purged).
 // Correlated subqueries: drizzle renders `${column}` without a table

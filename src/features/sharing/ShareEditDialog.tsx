@@ -1,6 +1,7 @@
-// Edit one share link: label, access, expiry, downloads. Saves with undo.
+// Edit one share link: label, expiry, downloads. Saves with undo.
+// Visitor links are read-only, so there is no access/permission choice.
 //
-//   <ShareEditDialog share targetKind? targetName? open onOpenChange />
+//   <ShareEditDialog share targetName? open onOpenChange />
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
@@ -12,11 +13,10 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { FileKind, Share } from "@/lib/api/client";
+import type { Share } from "@/lib/api/client";
 import { AllowDownloadField } from "./fields/AllowDownloadField";
 import { ExpiryChips, type ExpiryChoice } from "./fields/ExpiryChips";
 import { LabelField } from "./fields/LabelField";
-import { PermissionSegment } from "./fields/PermissionSegment";
 import { type SharePatch, updateShareWithUndo } from "./shareActions";
 import { presetToExpiresAt } from "./shareStatus";
 
@@ -29,21 +29,17 @@ function initialExpiry(share: Share): ExpiryChoice | null {
 export function ShareEditDialog({
   share,
   targetName,
-  targetKind,
   open,
   onOpenChange,
 }: {
   share: Share;
   targetName: string;
-  targetKind?: FileKind;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const qc = useQueryClient();
   const labelId = useId();
-  const locked = share.targetType === "file" && targetKind === "static-site";
   const [label, setLabel] = useState(share.label ?? "");
-  const [permission, setPermission] = useState(share.permission);
   const [allowDownload, setAllowDownload] = useState(share.allowDownload);
   const [expiry, setExpiry] = useState<ExpiryChoice | null>(initialExpiry(share));
   const [customAt, setCustomAt] = useState<number | null>(share.expiresAt);
@@ -51,7 +47,6 @@ export function ShareEditDialog({
   useEffect(() => {
     if (!open) return;
     setLabel(share.label ?? "");
-    setPermission(share.permission);
     setAllowDownload(share.allowDownload);
     setExpiry(initialExpiry(share));
     setCustomAt(share.expiresAt);
@@ -61,9 +56,7 @@ export function ShareEditDialog({
     const patch: SharePatch = {};
     const nextLabel = label.trim() || null;
     if (nextLabel !== (share.label ?? null)) patch.label = nextLabel;
-    if (permission !== share.permission) patch.permission = permission;
-    const dl = permission === "write" ? true : allowDownload;
-    if (dl !== share.allowDownload) patch.allowDownload = dl;
+    if (allowDownload !== share.allowDownload) patch.allowDownload = allowDownload;
     const nextExpiry =
       expiry === "custom"
         ? customAt
@@ -94,14 +87,6 @@ export function ShareEditDialog({
             Label
           </label>
           <LabelField id={labelId} value={label} onChange={setLabel} autoFocus />
-          <span className="pt-1.5 text-xs text-muted-foreground">Access</span>
-          <div>
-            <PermissionSegment
-              value={locked ? "read" : permission}
-              onChange={setPermission}
-              lockedToRead={locked}
-            />
-          </div>
           <span className="pt-1.5 text-xs text-muted-foreground">Expires</span>
           <ExpiryChips
             value={expiry}
@@ -116,11 +101,7 @@ export function ShareEditDialog({
           />
           <span className="pt-1.5 text-xs text-muted-foreground">Downloads</span>
           <div>
-            <AllowDownloadField
-              permission={locked ? "read" : permission}
-              value={allowDownload}
-              onChange={setAllowDownload}
-            />
+            <AllowDownloadField value={allowDownload} onChange={setAllowDownload} />
           </div>
         </div>
         <DialogFooter className="mt-6">

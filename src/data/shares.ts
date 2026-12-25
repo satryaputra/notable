@@ -22,11 +22,15 @@ import {
   folders,
   type LoadedFile,
   type Share,
+  type ShareAccessState,
+  type ShareTarget,
   type ShareTargetType,
   shares,
 } from "@/lib/api/client";
 import { keys, shareListKey } from "@/lib/api/query-keys";
 import { invalidations } from "./invalidations";
+
+export { authorizedVisitorPayload } from "./visitorShareAuth";
 
 // ─── Owner-side ──────────────────────────────────────────────────────
 export function useShareList(targetType: ShareTargetType, targetId: string, enabled = true) {
@@ -34,6 +38,15 @@ export function useShareList(targetType: ShareTargetType, targetId: string, enab
     queryKey: shareListKey(targetType, targetId),
     queryFn: () =>
       targetType === "folder" ? folders.listShares(targetId) : files.listShares(targetId),
+    enabled: enabled && !!targetId,
+  });
+}
+
+export function useShareAccess(targetType: ShareTargetType, targetId: string, enabled = true) {
+  return useQuery<ShareAccessState, ApiError>({
+    queryKey: [...shareListKey(targetType, targetId), "access"],
+    queryFn: () =>
+      targetType === "folder" ? folders.shareAccess(targetId) : files.shareAccess(targetId),
     enabled: enabled && !!targetId,
   });
 }
@@ -98,13 +111,34 @@ export function useRevokeShareByToken() {
 }
 
 // ─── Public-token (visitor) hooks ─────────────────────────────────────
+// Visitor authorization is re-checked on every mount/reopen/back/refocus:
+// no stale cached payload may render after a token is revoked, expires or a
+// file moves out of a shared subtree. Pages hide cached content while that
+// revalidation is in flight (`authorizedVisitorPayload`).
+const FRESH_SHARE_QUERY = {
+  staleTime: 0,
+  gcTime: 0,
+  refetchOnMount: "always",
+  refetchOnWindowFocus: "always",
+  refetchOnReconnect: "always",
+  retry: false,
+} as const;
+
+export function useSharedPeek(token: string) {
+  return useQuery<ShareTarget, ApiError>({
+    queryKey: keys.publicShare.peek(token),
+    queryFn: () => shares.peek(token),
+    enabled: !!token,
+    ...FRESH_SHARE_QUERY,
+  });
+}
+
 export function useSharedFolder(token: string) {
   return useQuery<FolderSharePayload, ApiError>({
     queryKey: keys.publicShare.token(token),
     queryFn: () => shares.loadFolder(token),
     enabled: !!token,
-    retry: false,
-    staleTime: Infinity,
+    ...FRESH_SHARE_QUERY,
   });
 }
 
@@ -116,11 +150,9 @@ export function useSharedFolder(token: string) {
  */
 export function useSharedFile(token: string, fileId?: string) {
   return useQuery<LoadedFile, ApiError>({
-    queryKey: keys.publicShare.token(token, fileId),
+    queryKey: keys.publicShare.file(token, fileId),
     queryFn: () => (fileId ? shares.loadFolderFile(token, fileId) : shares.load(token)),
     enabled: !!token,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: Infinity,
+    ...FRESH_SHARE_QUERY,
   });
 }

@@ -78,7 +78,7 @@ export default function MarkdownEditor({
   reload,
   renderHeader,
 }: MarkdownEditorProps) {
-  const readOnly = loaded.permission !== "write";
+  const readOnly = !!shareToken || loaded.permission !== "write";
   const noteId = loaded.meta.id;
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   // A session starts when the route changes or the user accepts a reload.
@@ -103,7 +103,10 @@ export default function MarkdownEditor({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   const { resolved } = useTheme();
-  const { width, font, mode } = useNotesPreferences();
+  const { width, font, mode: storedMode } = useNotesPreferences();
+  // Visitors always read rendered Markdown, regardless of the owner's stored
+  // Write/Source preference, which stays untouched.
+  const mode = readOnly ? "write" : storedMode;
   const selectedFont = fontStack(font);
   const [crepeHandle, setCrepeHandle] = useState<CrepeHandle | null>(null);
   const thumb = useThumbPipeline({ saveThumb, onThumbSaved, readOnly });
@@ -305,7 +308,7 @@ export default function MarkdownEditor({
       flush: conflict ? async () => false : saveNow,
       discard: discardPendingLocalWork,
       requestLeave,
-      toolbar: <MarkdownEditorChrome />,
+      toolbar: <MarkdownEditorChrome readOnly={readOnly} />,
       menuExtras:
         shareToken || readOnly
           ? undefined
@@ -382,17 +385,18 @@ export default function MarkdownEditor({
 
   const uploadImage = useCallback(
     async (file: File) => {
+      if (readOnly) throw new Error("This note is read-only");
       try {
         const ext = file.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
         const name =
           file.name && file.name !== "image.png" ? file.name : `image-${Date.now()}.${ext}`;
-        return await noteAttachments.upload(noteId, file, name, shareToken);
+        return await noteAttachments.upload(noteId, file, name);
       } catch (reason) {
         toast.error(reason instanceof Error ? reason.message : "Image upload failed");
         throw reason;
       }
     },
-    [noteId, shareToken],
+    [noteId, readOnly],
   );
 
   const headingFamily = useMemo(() => {

@@ -2,7 +2,7 @@
 //
 // Light visitor view of a shared folder tree: wordmark bar (Sign in /
 // Open Notable), then a header with the folder name, a
-// "Shared · View only / Can edit" chip and — when the link allows it —
+// "Shared · View only" chip and — when the link allows it —
 // "Download all" (client-side zip). Items render through the shared
 // `<ItemCollection readOnly>` (cards / list) so the page looks like the
 // owner's folder pages, without any owner command: no context menu,
@@ -10,17 +10,14 @@
 // registry. Double-click / tap / Enter opens: files at
 // /share/:token/files/:fileId (SharedEditorPage in folder-share mode),
 // sub-folders in place via `?folder=<id>` so browser back/forward walk
-// the subtree. Read-only for every permission: edit links grant editing
-// of the files themselves (inside the editor), not create/delete here.
+// the subtree. The selected Grid/List view travels as `?view=grid|list`
+// and is echoed on file URLs so header Back can restore the exact folder
+// and view. Every visitor link is read-only, including legacy write
+// links.
 
-import {
-  Download01Icon,
-  EyeIcon,
-  Folder01Icon,
-  PencilEdit02Icon,
-} from "@hugeicons/core-free-icons";
+import { Download01Icon, EyeIcon, Folder01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/EmptyState";
@@ -30,19 +27,28 @@ import { SkeletonGrid } from "@/components/SkeletonGrid";
 import { Surface } from "@/components/Surface";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
-import { useSharedFolder } from "@/data/shares";
+import { useWorkspaceHomePath } from "@/data/config";
+import { authorizedVisitorPayload, useSharedFolder } from "@/data/shares";
 import {
   type CollectionItem,
   fileToCollectionItem,
   folderToCollectionItem,
   ItemCollection,
 } from "@/features/collection";
-import { folderPath } from "@/features/folders/FolderTree";
 import type { FolderMeta, FolderSharePayload } from "@/lib/api/client";
 import { shares } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
+import { type CollectionLayout, useCollectionLayout } from "@/lib/explorerPrefs";
 import { expiresPhrase } from "@/lib/format";
+import {
+  parseShareView,
+  resolveSharedFolderId,
+  sharedFileUrl,
+  sharedFolderTrail,
+  shareViewParam,
+} from "./shared/shareNavigation";
 import { downloadShareZip } from "./shared/shareZip";
+import { useShareRobots } from "./shared/useShareRobots";
 
 interface SharedFolderProps {
   /** Optional preloaded payload; used by SharedTokenLanding. */
@@ -50,11 +56,13 @@ interface SharedFolderProps {
 }
 
 export default function SharedFolderPage({ preloaded }: SharedFolderProps = {}) {
+  useShareRobots();
   const { token = "" } = useParams<{ token: string }>();
+  const mountedAtRef = useRef(Date.now());
   const folderQuery = useSharedFolder(preloaded ? "" : token);
-  const payload = preloaded ?? folderQuery.data ?? null;
+  const payload = preloaded ?? authorizedVisitorPayload(folderQuery, mountedAtRef.current);
 
-  if (folderQuery.isError) {
+  if (!preloaded && folderQuery.isError && !folderQuery.isFetching) {
     return (
       <Surface variant="page" className="grid place-items-center px-4">
         <EmptyState
@@ -80,10 +88,14 @@ export default function SharedFolderPage({ preloaded }: SharedFolderProps = {}) 
 function SharedFolderExplorer({ token, payload }: { token: string; payload: FolderSharePayload }) {
   const navigate = useNavigate();
   const me = useMe();
+  const homePath = useWorkspaceHomePath();
   const [search, setSearch] = useSearchParams();
   const { share, root } = payload;
-  const writable = share.permission === "write";
-  const allowDownload = share.allowDownload;
+  const [allowDownload, setAllowDownload] = useState(share.allowDownload);
+
+  useEffect(() => {
+    setAllowDownload(share.allowDownload);
+  }, [share.allowDownload]);
 
   const allFolders = useMemo(() => {
     const m = new Map<string, FolderMeta>(payload.folders.map((f) => [f.id, f]));
@@ -92,24 +104,37 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   }, [payload.folders, root]);
 
   // Current folder (inside the subtree; anything else falls back to root).
-  const folderParam = search.get("folder");
-  const folderId =
-    folderParam && allFolders.some((f) => f.id === folderParam) ? folderParam : root.id;
+  const folderId = resolveSharedFolderId(search.get("folder"), root, payload.folders);
   const current = allFolders.find((f) => f.id === folderId) ?? root;
-  const path = useMemo(() => {
-    const p = folderPath(allFolders, folderId);
-    const i = p.findIndex((f) => f.id === root.id);
-    return i >= 0 ? p.slice(i) : [root];
-  }, [allFolders, folderId, root]);
+  const path = useMemo(
+    () => sharedFolderTrail(root, payload.folders, folderId),
+    [root, payload.folders, folderId],
+  );
+
+  const [prefLayout, setPrefLayout] = useCollectionLayout();
+  const layout: CollectionLayout = parseShareView(search.get("view")) ?? prefLayout;
 
   const goFolder = useCallback(
     (id: string) => {
       const next = new URLSearchParams(search);
       if (id === root.id) next.delete("folder");
       else next.set("folder", id);
+      next.set("view", shareViewParam(layout));
       setSearch(next);
     },
-    [search, setSearch, root.id],
+    [search, setSearch, root.id, layout],
+  );
+
+  const changeLayout = useCallback(
+    (nextLayout: CollectionLayout) => {
+      setPrefLayout(nextLayout);
+      const next = new URLSearchParams(search);
+      if (current.id === root.id) next.delete("folder");
+      else next.set("folder", current.id);
+      next.set("view", shareViewParam(nextLayout));
+      setSearch(next, { replace: true });
+    },
+    [search, setSearch, setPrefLayout, current.id, root.id],
   );
 
   const items = useMemo<CollectionItem[]>(() => {
@@ -139,12 +164,32 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   const open = useCallback(
     (item: CollectionItem) => {
       if (item.type === "folder") goFolder(item.id);
-      else navigate(`/share/${token}/files/${item.id}`);
+      else
+        navigate(
+          sharedFileUrl(token, item.id, {
+            rootId: root.id,
+            folderId: current.id,
+            layout,
+          }),
+        );
     },
-    [goFolder, navigate, token],
+    [goFolder, navigate, token, root.id, current.id, layout],
   );
 
   const downloadAll = useCallback(async () => {
+    let allowed = allowDownload;
+    try {
+      const fresh = await shares.loadFolder(token);
+      allowed = fresh.share.allowDownload;
+      setAllowDownload(allowed);
+    } catch (e) {
+      toast.error(errorMessage(e, "could not verify share permissions"));
+      return;
+    }
+    if (!allowed) {
+      toast.error("Downloads are disabled for this share");
+      return;
+    }
     const id = toast.loading("Preparing zip…");
     try {
       await downloadShareZip({
@@ -160,7 +205,7 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
     } catch (e) {
       toast.error(errorMessage(e, "could not build zip"), { id });
     }
-  }, [token, allFolders, payload.files, current.id, current.name]);
+  }, [allowDownload, token, allFolders, payload.files, current.id, current.name]);
 
   const sharerName = share.sharedBy
     ? `${share.sharedBy.firstName} ${share.sharedBy.lastName}`.trim()
@@ -171,12 +216,16 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4">
-        <Link to="/" className="flex items-center text-foreground" aria-label="Notable">
+        <Link
+          to={me.data ? homePath : "/"}
+          className="flex items-center text-foreground"
+          aria-label="Notable"
+        >
           <NotableLogo />
         </Link>
         <span className="min-w-0 flex-1" />
         {me.data ? (
-          <Button variant="ghost" size="sm" nativeButton={false} render={<Link to="/" />}>
+          <Button variant="ghost" size="sm" nativeButton={false} render={<Link to={homePath} />}>
             Open Notable
           </Button>
         ) : me.data === null ? (
@@ -234,12 +283,8 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
                 className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground"
               >
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-accent-foreground">
-                  <HugeiconsIcon
-                    icon={writable ? PencilEdit02Icon : EyeIcon}
-                    strokeWidth={1.8}
-                    className="size-3.5"
-                  />
-                  Shared · {writable ? "Can edit" : "View only"}
+                  <HugeiconsIcon icon={EyeIcon} strokeWidth={1.8} className="size-3.5" />
+                  Shared · View only
                 </span>
                 {sharerName ? <span>by {sharerName}</span> : null}
                 {share.label ? <span>· “{share.label}”</span> : null}
@@ -247,7 +292,6 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
                   · {count} {count === 1 ? "item" : "items"}
                 </span>
                 {expires ? <span>· link {expires}</span> : null}
-                {writable ? <span>· open a file to edit it</span> : null}
               </div>
             </div>
             {allowDownload ? (
@@ -266,6 +310,9 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
           <ItemCollection
             items={items}
             readOnly
+            layout={layout}
+            onLayoutChange={changeLayout}
+            layoutLabels={{ cards: "Grid" }}
             onOpen={open}
             scope={`share:${token}:${folderId}`}
             ariaLabel={current.name}

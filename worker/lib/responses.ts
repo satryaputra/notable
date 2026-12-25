@@ -42,9 +42,11 @@ export async function serveR2WithCache(
   ctx: { waitUntil(promise: Promise<unknown>): void } | null,
   req: Request | null,
   key: string,
+  opts: { cache?: boolean } = {},
 ): Promise<Response> {
+  const useCache = opts.cache !== false;
   const cache = caches.default;
-  if (req) {
+  if (useCache && req) {
     const cached = await cache.match(req);
     if (cached) return cached;
   }
@@ -53,13 +55,14 @@ export async function serveR2WithCache(
   const resp = new Response(obj.body, {
     headers: {
       "content-type": "image/svg+xml; charset=utf-8",
-      // Content-addressed URL (`?v=<thumbUpdatedAt>`) ⇒ a given URL
-      // never changes content. Safe to mark immutable.
-      "cache-control": "private, max-age=31536000, immutable",
+      // Owner thumbnails use content-addressed URLs (`?v=<thumbUpdatedAt>`)
+      // so a given URL never changes content. Share-token reads bypass the
+      // cache because revocation/expiry must take effect immediately.
+      "cache-control": useCache ? "private, max-age=31536000, immutable" : "no-store",
       etag: obj.httpEtag,
     },
   });
-  if (req && ctx) ctx.waitUntil(cache.put(req, resp.clone()));
+  if (useCache && req && ctx) ctx.waitUntil(cache.put(req, resp.clone()));
   return resp;
 }
 

@@ -1,0 +1,24 @@
+# Disposable local settings for `pnpm dev:hosted` and hosted Worker tests.
+#
+# These are local-only placeholder values, not production credentials.
+# wrangler.hosted.toml is local-development only and hosted deployment is
+# disabled. `pnpm dev:hosted` uses this file with `--env-file` so its isolated
+# D1/R2 under .wrangler/hosted never shares data with normal `pnpm dev` and
+# never touches production.
+
+DEPLOYMENT_MODE=hosted
+HOSTED_DOMAIN=http://localhost:5113
+REGISTRATION_ENABLED=false
+SESSION_SECRET=local-hosted-development-session-secret-not-for-production
+
+# Clerk hosted GitHub sign-in. Replace the placeholders with values from a
+# Clerk development instance. Never commit real secrets.
+# CLERK_PUBLISHABLE_KEY=pk_test_replace_me
+# CLERK_SECRET_KEY=sk_test_replace_me
+# PEM public key from Clerk Dashboard → API keys → JWT public key.
+# Escape newlines as \n when storing the value on one line.
+# CLERK_JWT_KEY="-----BEGIN PUBLIC KEY-----\nreplace_me\n-----END PUBLIC KEY-----"
+# CLERK_ISSUER=https://your-instance.clerk.accounts.dev
+# Leave CLERK_API_URL unset for Clerk. Tests supply their mock's assigned port.
+# Stable GitHub numeric user ID of the sole hosted Owner. Never a username.
+# OWNER_GITHUB_ID=

@@ -1,0 +1,67 @@
+# Explicit production configuration for the existing Notable deployment at
+# notable.satryaputra.com. It keeps the pre-hosted self-hosted bindings,
+# custom domain and Worker behavior, and pins DEPLOYMENT_MODE to self-hosted
+# so a push to main never switches the live site to hosted mode.
+#
+#   Build:      pnpm build
+#   Migrate:    pnpm db:migrate:production:remote
+#   Deploy:     pnpm deploy:production
+#
+# The self-hosted placeholder defaults for new installations live in
+# wrangler.toml. The hosted rollout will reuse this domain and these bindings
+# after the existing Owner can sign in through GitHub with the same D1 user ID.
+
+name = "notable"
+main = "worker/index.ts"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "notable.satryaputra.com"
+custom_domain = true
+
+# Serve the built React SPA from ./dist.
+# `not_found_handling = "single-page-application"` makes /s/:id and /share/:token
+# fall back to index.html for client-side routing.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/sites/*", "/shared/*"]
+
+# R2 bucket holding scene JSON blobs and SVG thumbnails.
+[[r2_buckets]]
+binding = "R2"
+bucket_name = "notable"
+preview_bucket_name = "notable"
+
+# D1 database holding the metadata index.
+[[d1_databases]]
+binding = "DB"
+database_name = "notable"
+database_id = "0488cecf-9f79-4338-b01b-0df1821cdb05"
+migrations_dir = "drizzle"
+
+[vars]
+# Comma-separated list of allowed origins for CORS (leave empty = same-origin only).
+# The Worker serves the SPA and API from the same origin.
+ALLOWED_ORIGINS = ""
+# Explicitly preserve the pre-hosted self-hosted behavior on the live site.
+DEPLOYMENT_MODE = "self-hosted"
+
+# Secrets to set via `wrangler secret put --config wrangler.production.toml`:
+#   SUPER_ADMIN_EMAIL
+#   SUPER_ADMIN_PASSWORD
+#   SESSION_SECRET
+#
+# Retain the existing D1 database_id, R2 bucket_name and secrets when
+# upgrading; do not replace them with the self-hosted placeholders in
+# wrangler.toml.
+
+# Daily at 04:00 UTC: purge Trash entries older than 30 days
+# (`scheduled` handler in worker/index.ts → services/trash.ts#purgeExpired).
+[triggers]
+crons = ["0 4 * * *"]
