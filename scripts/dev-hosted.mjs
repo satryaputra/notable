@@ -176,12 +176,12 @@ spawnChild(
     CONFIG,
     "--env-file",
     ENV_FILE,
-    // Overrides the production [vars] value in wrangler.hosted.toml and tracks
-    // NOTABLE_HOSTED_WEB_PORT so the Vite origin always matches exactly.
+    // Pin HOSTED_DOMAIN to the Vite origin and track NOTABLE_HOSTED_WEB_PORT
+    // so the Worker's exact-origin check matches local hosted development.
     "--var",
     `HOSTED_DOMAIN:http://localhost:${WEB_PORT}`,
-    // wrangler.hosted.toml declares the production custom domain; in local
-    // mode act as the Vite origin so the Worker's exact-origin check matches.
+    // wrangler.hosted.toml has no custom domain; act as the Vite origin so
+    // the Worker's exact-origin check matches local hosted development.
     "--local-upstream",
     `localhost:${WEB_PORT}`,
     "--ip",

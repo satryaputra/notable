@@ -255,6 +255,22 @@ export async function createFixture(base, ownerEmail, ownerPassword, sql) {
     headers: { "content-type": "image/svg+xml" },
     body: THUMB_SVG,
   });
+  // A real attachment owned by the outside note, so folder-link containment
+  // checks probe an attachment that genuinely exists (a note/attachment pair
+  // that does not exist would 404 for the wrong reason).
+  const outsideUpload = await owner(
+    `/api/files/${outsideNote.id}/attachments?name=outside-diagram.png`,
+    {
+      method: "POST",
+      headers: { "content-type": "image/png", "content-length": String(PNG_BYTES.length) },
+      body: PNG_BYTES,
+    },
+  );
+  if (outsideUpload.status !== 200 || typeof outsideUpload.json?.id !== "string") {
+    throw new Error(`outside attachment upload failed: ${outsideUpload.status}`);
+  }
+  const outsideAttachment = outsideUpload.json;
+  const outsideAttachmentPath = `/api/files/${outsideNote.id}/attachments/${outsideAttachment.id}`;
 
   const ownerEditNote = (
     await owner("/api/files", {
@@ -330,6 +346,26 @@ export async function createFixture(base, ownerEmail, ownerPassword, sql) {
       },
     })
   ).json;
+  // Refocus tests revoke each link. Keep the legacy and navigation links
+  // available for the next pass against the same database.
+  const refocusShares = {};
+  for (const mode of ["self-hosted", "hosted"]) {
+    const mint = async (target, label) => {
+      const result = await owner(`/api/${target}/shares`, {
+        method: "POST",
+        json: { expiresAt: future, label: `refocus-${mode}-${label}` },
+      });
+      if (result.status !== 200 || !result.json?.token) {
+        throw new Error(`refocus share creation failed: ${result.status}`);
+      }
+      return result.json;
+    };
+    refocusShares[mode] = {
+      file: await mint(`files/${note.id}`, "file"),
+      folder: await mint(`folders/${rootFolder.id}`, "folder"),
+      child: await mint(`folders/${rootFolder.id}`, "child"),
+    };
+  }
   // Dedicated folder links for the warmed-revoke + browser Back regression
   // in each mode.
   const revokeFolderShare = (
@@ -477,12 +513,15 @@ export async function createFixture(base, ownerEmail, ownerPassword, sql) {
     siteHtml,
     uploadedFile,
     outsideNote,
+    outsideAttachment,
+    outsideAttachmentPath,
     ownerEditNote,
     newFileShare,
     drawioFileShare,
     excalidrawFileShare,
     newFolderShare,
     hostedFolderShare,
+    refocusShares,
     revokeFolderShare,
     revokeHostedFolderShare,
     noDownloadShare,

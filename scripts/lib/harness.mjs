@@ -93,7 +93,8 @@ export function createTempWorkspace(prefix) {
   return {
     root,
     path: (...parts) => path.join(root, ...parts),
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    // Windows may hold SQLite handles briefly after the Worker exits.
+    cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
   };
 }
 
@@ -140,9 +141,35 @@ export function localEnv(extra = {}) {
   return env;
 }
 
+// ── Bounded waits ─────────────────────────────────────────────────
+/**
+ * Race `promise` against a timer. The timer is always cleared (resolve,
+ * reject or timeout) so it never holds the process open or fires later.
+ * Pass `message` to reject on timeout; omit it to resolve `"timeout"`.
+ */
+export async function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      if (typeof message === "string") reject(new Error(message));
+      else resolve("timeout");
+    }, ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** True once a spawned child has exited normally or been terminated by a signal. */
+export function hasChildExited(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 // ── Bounded process-tree shutdown ─────────────────────────────────
 export async function stopChildProcess(child, { timeoutMs = 3000 } = {}) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child || hasChildExited(child)) return;
   const exited = new Promise((resolve) => {
     child.once("exit", () => resolve("exited"));
   });
@@ -168,11 +195,10 @@ export async function stopChildProcess(child, { timeoutMs = 3000 } = {}) {
   };
 
   killTree("SIGTERM");
-  const timer = new Promise((resolve) => setTimeout(() => resolve("timeout"), timeoutMs));
-  const outcome = await Promise.race([exited, timer]);
+  const outcome = await withTimeout(exited, timeoutMs);
   if (outcome === "timeout") killTree("SIGKILL");
   // Wait one short bounded tick for the OS to reap the process.
-  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 750))]);
+  await withTimeout(exited, 750);
 }
 
 // ── Command execution ────────────────────────────────────────────
@@ -314,7 +340,7 @@ export async function startLocalWorker({
   const stop = () => stopChildProcess(child, { timeoutMs: 3000 });
   const deadline = Date.now() + startupTimeoutMs;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (hasChildExited(child)) {
       const safeLog = redactor ? redactor.text(log) : redactText(log);
       await stop();
       throw new Error(`local Worker exited early:\n${safeLog}`.slice(0, 4000));
@@ -411,12 +437,12 @@ export function createLifecycle() {
           }
         }
       })();
-      await Promise.race([
-        work,
-        new Promise((resolve) => setTimeout(() => resolve("timeout"), timeoutMs)),
-      ]);
-      running = false;
-      finished = true;
+      try {
+        await withTimeout(work, timeoutMs);
+      } finally {
+        running = false;
+        finished = true;
+      }
     },
   };
 }

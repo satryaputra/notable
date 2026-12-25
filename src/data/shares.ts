@@ -29,6 +29,8 @@ import {
 import { keys, shareListKey } from "@/lib/api/query-keys";
 import { invalidations } from "./invalidations";
 
+export { authorizedVisitorPayload } from "./visitorShareAuth";
+
 // ─── Owner-side ──────────────────────────────────────────────────────
 export function useShareList(targetType: ShareTargetType, targetId: string, enabled = true) {
   return useQuery<Share[], ApiError>({
@@ -99,9 +101,10 @@ export function useRevokeShareByToken() {
 }
 
 // ─── Public-token (visitor) hooks ─────────────────────────────────────
-// Visitor authorization is re-checked on every mount/reopen/back: no
-// stale cached payload may render after a token is revoked, expires or a
-// file moves out of a shared subtree.
+// Visitor authorization is re-checked on every mount/reopen/back/refocus:
+// no stale cached payload may render after a token is revoked, expires or a
+// file moves out of a shared subtree. Pages hide cached content while that
+// revalidation is in flight (`authorizedVisitorPayload`).
 const FRESH_SHARE_QUERY = {
   staleTime: 0,
   gcTime: 0,

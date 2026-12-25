@@ -64,25 +64,23 @@ async function main() {
   const checks = createChecks();
   const { check, checkStatus, summary } = checks;
 
-  const workspace = createTempWorkspace("notable-14-");
-  lifecycle.register(() => workspace.cleanup());
-  const persistDir = workspace.path("state");
-  const assetsDir = workspace.path("assets");
-  const envDir = workspace.path("env");
-  const shotsDir = prepareOutputDir(process.env.ACCEPTANCE_14_SHOTS, "notable-14-shots");
-  console.log(`Screenshots: ${shotsDir}`);
-
-  const creds = syntheticCredentials("acceptance14");
-  redactor.add(creds.password);
-  redactor.add(creds.sessionSecret);
-  const sql = (command) => d1Query({ config: DEFAULT_CONFIG, persistDir, command, redactor });
-
-  let worker = null;
-  lifecycle.register(async () => {
-    await worker?.stop();
-  });
-
   try {
+    const workspace = createTempWorkspace("notable-14-");
+    lifecycle.register(() => workspace.cleanup());
+    // Cleanup runs in reverse order. Release the Worker before removing its state.
+    let worker = null;
+    lifecycle.register(() => worker?.stop());
+    const persistDir = workspace.path("state");
+    const assetsDir = workspace.path("assets");
+    const envDir = workspace.path("env");
+    const shotsDir = prepareOutputDir(process.env.ACCEPTANCE_14_SHOTS, "notable-14-shots");
+    console.log(`Screenshots: ${shotsDir}`);
+
+    const creds = syntheticCredentials("acceptance14");
+    redactor.add(creds.password);
+    redactor.add(creds.sessionSecret);
+    const sql = (command) => d1Query({ config: DEFAULT_CONFIG, persistDir, command, redactor });
+
     buildIsolatedAssets(assetsDir, { redactor });
     migrateLocal({ config: DEFAULT_CONFIG, persistDir, redactor });
 
@@ -164,8 +162,6 @@ async function main() {
   } catch (error) {
     check("acceptance-14 script completed without unexpected errors", false, redactor.error(error));
   } finally {
-    await worker?.stop();
-    worker = null;
     stopWatchdog();
     await lifecycle.run();
   }

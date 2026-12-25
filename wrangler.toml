@@ -5,8 +5,8 @@
 # bindings and no secrets. Replace the placeholder D1 database_id and resource
 # names below with your own Cloudflare resources before deploying.
 #
-# The official hosted deployment lives in wrangler.hosted.toml and is selected
-# explicitly with `--config wrangler.hosted.toml` (or `pnpm deploy:hosted`).
+# Hosted mode has a local-development-only config in wrangler.hosted.toml
+# (`pnpm dev:hosted`). Hosted deployment is disabled for now.
 
 name = "notable"
 main = "worker/index.ts"

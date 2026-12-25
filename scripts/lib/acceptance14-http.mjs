@@ -29,15 +29,25 @@ export async function verifyOwnerApiWritesRejected(base, fx, { check }) {
   );
 
   const list = await owner(`/api/files/${fx.note.id}/shares`);
-  const tokens = list.json?.tokens ?? [];
+  const tokens = list.json?.tokens;
+  if (list.status !== 200 || !Array.isArray(tokens)) {
+    check("owner share list succeeds with a well-formed payload", false, `status ${list.status}`);
+    return;
+  }
+  const listedNew = tokens.find((s) => s?.token === fx.newFileShare.token);
+  const listedLegacy = tokens.find((s) => s?.token === fx.legacyFile.token);
+  check(
+    "owner share list includes the new fixture share and the legacy write share",
+    !!listedNew && !!listedLegacy,
+    `new=${listedNew ? "listed" : "missing"} legacy=${listedLegacy ? "listed" : "missing"}`,
+  );
   check(
     "owner share list exposes only read access",
-    tokens.every((s) => s.permission === "read"),
-    tokens.map((s) => s.permission).join(","),
+    !!listedNew && tokens.every((s) => s?.permission === "read"),
   );
   check(
     "rejected write-share request created nothing",
-    !tokens.some((s) => s.label === "should-not-exist-create"),
+    !tokens.some((s) => s?.label === "should-not-exist-create"),
   );
 }
 
@@ -211,8 +221,20 @@ export async function verifyActiveReads(base, fx, mode, { check, checkStatus }) 
     `/api/share/${fx.newFolderShare.token}/files/${fx.outsideNote.id}/render-session`,
     { method: "POST", json: {} },
   );
+  // Prove the attachment exists before checking the folder boundary. Owner
+  // sessions are available only during the first (self-hosted) pass.
+  if (mode === "self-hosted") {
+    const owner = (pathname, opts = {}) => request(base, pathname, { ...opts, cookie: fx.cookie });
+    const ownerOutsideAttachment = await owner(fx.outsideAttachmentPath);
+    check(
+      `${prefix} owner reads the outside note attachment used for containment`,
+      ownerOutsideAttachment.status === 200 &&
+        Buffer.compare(ownerOutsideAttachment.bytes, PNG_BYTES) === 0,
+      `status=${ownerOutsideAttachment.status}`,
+    );
+  }
   const outsideAttachmentViaFolder = await anon(
-    `/api/share/${fx.newFolderShare.token}/files/${fx.outsideNote.id}/attachments/${fx.attachment.id}`,
+    `/api/share/${fx.newFolderShare.token}/files/${fx.outsideNote.id}/attachments/${fx.outsideAttachment.id}`,
   );
   check(
     `${prefix} folder link rejects out-of-subtree reads`,
@@ -559,21 +581,37 @@ export async function verifyOriginalUnchanged(base, fx, mode, { check }) {
         ["Shared Board 14", "Shared Diagram 14", "Shared Note 14", "Shared Site 14"].join(","),
     names.join(","),
   );
+  // Each of these must be a successful, well-formed response even when the
+  // list is empty; a failed request must not pass as "nothing was created".
   const rootFiles = await owner("/api/files?folderId=root");
+  const rootList =
+    rootFiles.status === 200 && Array.isArray(rootFiles.json?.files) ? rootFiles.json.files : null;
+  check(`${prefix} owner root file list succeeds`, rootList !== null, `status=${rootFiles.status}`);
   check(
     `${prefix} root has no visitor-created files`,
-    !(rootFiles.json?.files ?? []).some((f) => f.name === "Evil File"),
+    rootList?.some((f) => f.id === fx.outsideNote.id) &&
+      !rootList.some((f) => f.name === "Evil File"),
+    `count=${rootList?.length}`,
   );
   const folders = await owner("/api/folders");
+  const folderList =
+    folders.status === 200 && Array.isArray(folders.json?.folders) ? folders.json.folders : null;
+  check(`${prefix} owner folder list succeeds`, folderList !== null, `status=${folders.status}`);
   check(
     `${prefix} no visitor-created folders exist`,
-    !(folders.json?.folders ?? []).some((f) => f.name === "Evil Folder"),
+    folderList?.some((f) => f.id === fx.rootFolder.id) &&
+      folderList.some((f) => f.id === fx.nestedFolder.id) &&
+      !folderList.some((f) => f.name === "Evil Folder"),
+    `count=${folderList?.length}`,
   );
   const trash = await owner("/api/trash");
+  const trashItems =
+    trash.status === 200 && Array.isArray(trash.json?.items) ? trash.json.items : null;
+  check(`${prefix} owner trash list succeeds`, trashItems !== null, `status=${trash.status}`);
   check(
     `${prefix} visitor attempts did not trash anything`,
-    (trash.json?.items ?? []).length === 0,
-    `items=${trash.json?.items?.length}`,
+    trashItems !== null && trashItems.length === 0,
+    `items=${trashItems?.length}`,
   );
 }
 

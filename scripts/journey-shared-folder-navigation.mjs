@@ -39,6 +39,7 @@ import {
   request,
   startLocalWorker,
   syntheticCredentials,
+  withTimeout,
 } from "./lib/harness.mjs";
 
 async function createFixture(base, crepes) {
@@ -366,12 +367,7 @@ async function main() {
               `${base}/share/${fx.folderToken}/files/${fx.deepNote.id}?folder=${fx.sectionA.id}&view=${view}`,
             );
             await waitForFileHeading("Deep Note");
-            await Promise.race([
-              folderRequested,
-              new Promise((_, reject) =>
-                setTimeout(() => reject(new Error("folder request was not issued")), 10_000),
-              ),
-            ]);
+            await withTimeout(folderRequested, 10_000, "folder request was not issued");
             await page.waitForTimeout(300);
             const delayedBack = await page
               .getByRole("button", { name: "Back to shared folder" })

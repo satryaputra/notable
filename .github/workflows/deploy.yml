@@ -81,7 +81,7 @@ jobs:
         run: pnpm drawio:assets
 
       # Production stays on the existing self-hosted mode/bindings/routing.
-      # wrangler.hosted.toml is an explicit opt-in and is never deployed here.
+      # Hosted deployment is disabled; wrangler.hosted.toml is local-only.
       - name: Build self-hosted application
         run: pnpm build
 

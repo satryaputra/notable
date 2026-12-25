@@ -2,6 +2,7 @@ import { GridViewIcon, LeftToRightListBulletIcon } from "@hugeicons/core-free-ic
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type CollectionLayout, useCollectionLayout } from "@/lib/explorerPrefs";
 import { cn } from "@/lib/utils";
+import { applyLayoutToggleSelection } from "./layoutToggleSelection";
 
 const OPTIONS: Array<{ id: CollectionLayout; label: string; icon: typeof GridViewIcon }> = [
   { id: "cards", label: "Cards", icon: GridViewIcon },
@@ -21,7 +22,6 @@ export interface LayoutToggleProps {
 export function LayoutToggle({ className, layout, onChange, labels }: LayoutToggleProps) {
   const [prefLayout, setPrefLayout] = useCollectionLayout();
   const current = layout ?? prefLayout;
-  const setLayout = onChange ?? setPrefLayout;
   return (
     <div
       role="radiogroup"
@@ -39,7 +39,7 @@ export function LayoutToggle({ className, layout, onChange, labels }: LayoutTogg
             aria-checked={current === o.id}
             aria-label={label}
             title={label}
-            onClick={() => setLayout(o.id)}
+            onClick={() => applyLayoutToggleSelection(o.id, { layout, onChange, setPrefLayout })}
             className={cn(
               "grid h-7 w-8 place-items-center rounded-lg text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
               current === o.id && "bg-accent text-foreground",

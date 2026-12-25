@@ -8,8 +8,8 @@
 #   Deploy:     pnpm deploy:production
 #
 # The self-hosted placeholder defaults for new installations live in
-# wrangler.toml. The official hosted edition lives in wrangler.hosted.toml and
-# is an explicit opt-in only (registration stays closed).
+# wrangler.toml. wrangler.hosted.toml is local-development only; hosted
+# deployment is disabled until official hosted infrastructure exists.
 
 name = "notable"
 main = "worker/index.ts"

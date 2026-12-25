@@ -338,9 +338,7 @@ beforeAll(async () => {
   // Replace the generated tokens with known values? Keep generated tokens for API-created rows.
   tokens.readFile = (readFile.json as { token: string }).token;
   tokens.noDownloadFile = (noDownload.json as { token: string }).token;
-  // API-created rows are already read; the legacy rows below model pre-0005 write grants.
-  sqlRows(`UPDATE shares SET permission = 'write' WHERE token = '${tokens.readFile}'`);
-  sqlRows(`UPDATE shares SET permission = 'write' WHERE token = '${tokens.noDownloadFile}'`);
+  // Keep the two API-created read links alongside five legacy write grants.
 
   insertShare({
     token: tokens.legacyWriteFile,
@@ -391,7 +389,10 @@ beforeAll(async () => {
   const beforePermissions = sqlRows<{ permission: string; count: number }>(
     "SELECT permission, COUNT(*) AS count FROM shares GROUP BY permission ORDER BY permission",
   );
-  expect(beforePermissions).toEqual([{ permission: "write", count: 7 }]);
+  expect(beforePermissions).toEqual([
+    { permission: "read", count: 2 },
+    { permission: "write", count: 5 },
+  ]);
 
   await worker.stop();
   worker = null;
@@ -498,6 +499,16 @@ describe("upgrade from pre-0005 self-hosted data", () => {
     );
     expect(rows).toHaveLength(7);
     const byToken = new Map(rows.map((r) => [r.token, r]));
+    expect(byToken.get(tokens.readFile)).toMatchObject({
+      label: "read-file",
+      allow_download: 1,
+      expires_at: expires.active,
+    });
+    expect(byToken.get(tokens.noDownloadFile)).toMatchObject({
+      label: "no-download",
+      allow_download: 0,
+      expires_at: expires.active,
+    });
     expect(byToken.get(tokens.legacyWriteFile)).toMatchObject({
       target_type: "file",
       target_id: fileId,

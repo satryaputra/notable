@@ -489,7 +489,7 @@ describe("hosted production origin uses HTTPS exactly (T02)", () => {
     await worker?.stop();
   });
 
-  it("accepts the configured host over HTTPS and rejects plain HTTP or another port", async () => {
+  it("accepts the configured host over HTTPS and rejects another port or host", async () => {
     const ok = await request(worker, "/api/config", {
       host: "notable.satryaputra.com",
       protocol: "https",
@@ -512,6 +512,60 @@ describe("hosted production origin uses HTTPS exactly (T02)", () => {
       protocol: "https",
     });
     expect(wrongHost.status).toBe(403);
+  });
+});
+
+describe("hosted production origin rejects plain HTTP (T02)", () => {
+  let worker: Unstable_DevWorker;
+  const hostedHost = "notable.satryaputra.com";
+
+  beforeAll(async () => {
+    // Real plain-HTTP listener: the Worker sees an http: request URL while the
+    // configured HOSTED_DOMAIN is a bare hostname, which means HTTPS.
+    worker = await startWorker(
+      {
+        DEPLOYMENT_MODE: "hosted",
+        HOSTED_DOMAIN: hostedHost,
+        REGISTRATION_ENABLED: "false",
+        SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
+        SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
+        SESSION_SECRET,
+      },
+      { localProtocol: "http" },
+    );
+  }, 120_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it("returns 403 over plain HTTP for the exact hosted host, the SPA and password login", async () => {
+    const config = await request(worker, "/api/config", {
+      host: hostedHost,
+      protocol: "http",
+    });
+    expect(config.status).toBe(403);
+    expect((config.json as { error?: string }).error).toBe("host not allowed");
+    expect(config.body).not.toContain("hostedDomain");
+
+    const spa = await request(worker, "/", {
+      host: hostedHost,
+      protocol: "http",
+    });
+    expect(spa.status).toBe(403);
+    expect(spa.body).toContain("host not allowed");
+
+    const before = userCount();
+    const login = await request(worker, "/api/auth/login", {
+      method: "POST",
+      host: hostedHost,
+      protocol: "http",
+      body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(login.status).toBe(403);
+    expect((login.json as { error?: string }).error).toBe("host not allowed");
+    expect(login.headers["set-cookie"]).toBeUndefined();
+    expect(userCount()).toBe(before);
   });
 });
 

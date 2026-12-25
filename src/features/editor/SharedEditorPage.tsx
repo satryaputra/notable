@@ -12,7 +12,7 @@
 
 import { lazy, Suspense, useCallback, useRef } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useSharedFile, useSharedFolder } from "@/data/shares";
+import { authorizedVisitorPayload, useSharedFile, useSharedFolder } from "@/data/shares";
 import type { LoadedFile } from "@/lib/api/client";
 import { shares } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
@@ -61,19 +61,16 @@ function SharedFileSession({
   // Skip the network when the parent landing page already resolved the file
   // from a fresh peek. Direct/reopened routes always fetch fresh data.
   const fileQuery = useSharedFile(preloaded ? "" : token, fileId);
-  const freshFile =
-    preloaded ??
-    (fileQuery.dataUpdatedAt >= mountedAtRef.current ? (fileQuery.data ?? null) : null);
-  const loaded = freshFile ? asVisitorFile(freshFile) : null;
+  const authorizedFile = preloaded
+    ? preloaded
+    : authorizedVisitorPayload(fileQuery, mountedAtRef.current);
+  const loaded = authorizedFile ? asVisitorFile(authorizedFile) : null;
 
   // Validates the folder destination shown by header Back against the
   // authorized subtree. A standalone file token is not a folder share, so
   // `loadFolder` rejects it cleanly and the Back affordance stays hidden.
   const folderQuery = useSharedFolder(fileId ? token : "");
-  const freshFolder =
-    !folderQuery.isError && folderQuery.dataUpdatedAt >= mountedAtRef.current
-      ? (folderQuery.data ?? null)
-      : null;
+  const freshFolder = authorizedVisitorPayload(folderQuery, mountedAtRef.current);
   const returnUrl =
     fileId && loaded && freshFolder
       ? resolveSharedReturnUrl(token, freshFolder, fileId, search.get("folder"), search.get("view"))
@@ -86,7 +83,7 @@ function SharedFileSession({
     return asVisitorFile(next);
   }, [token, fileId]);
 
-  if (fileQuery.isError) {
+  if (!preloaded && fileQuery.isError && !fileQuery.isFetching) {
     return (
       <EditorErrorState message={errorMessage(fileQuery.error, "could not load shared file")} />
     );

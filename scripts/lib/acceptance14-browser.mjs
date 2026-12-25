@@ -3,7 +3,7 @@
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { ROOT, request } from "./harness.mjs";
+import { ROOT, request, withTimeout } from "./harness.mjs";
 
 const DRAWIO_INDEX = path.join(ROOT, "public", "drawio", "index.html");
 
@@ -430,59 +430,115 @@ export async function browserJourney(base, fx, mode, opts) {
     await page.locator(".excalidraw.excalidraw-container").waitFor();
     await page.locator(".excalidraw canvas").first().waitFor();
     await page.waitForTimeout(1200);
+    const readExcalidrawZoom = async () => {
+      const text = await page.locator(".App-menu_bottom").innerText();
+      return Number(text.match(/(\d+)\s*%/)?.[1]);
+    };
     const excalidrawState = await page.evaluate(() => {
       const root = document.querySelector(".excalidraw");
-      const toolbarItems = document.querySelectorAll(
-        '[data-testid="toolbar-shape"], [data-testid="toolbar-selection"], [data-testid="toolbar-draw"], [data-testid="toolbar-text"]',
+      const editingToolbar = document.querySelectorAll(
+        ".excalidraw .App-toolbar, .excalidraw .App-toolbar-container, .excalidraw .shapes-section, .excalidraw [data-testid^='toolbar-']",
       );
       const zoomIn = document.querySelector('button[aria-label="Zoom in"]');
       const zoomOut = document.querySelector('button[aria-label="Zoom out"]');
-      const bottom = document.querySelector(".App-menu_bottom");
       return {
         viewMode: !!root?.classList.contains("excalidraw--view-mode"),
         canvasCount: document.querySelectorAll(".excalidraw canvas").length,
-        mutationTools: toolbarItems.length,
+        editingToolbar: editingToolbar.length,
         libraryCount: document.querySelectorAll('[data-testid="editor-library"]').length,
         presentCount: document.querySelectorAll('[data-testid="editor-present"]').length,
         hasZoomIn: !!zoomIn,
         hasZoomOut: !!zoomOut,
-        zoomText: bottom?.innerText ?? "",
       };
     });
     check(
-      `${prefix} browser excalidraw visitor is in view mode with no mutation tools`,
+      `${prefix} browser excalidraw visitor is in view mode with the editing toolbar absent`,
       excalidrawState.viewMode &&
         excalidrawState.canvasCount > 0 &&
-        excalidrawState.mutationTools === 0 &&
+        excalidrawState.editingToolbar === 0 &&
         excalidrawState.libraryCount === 0 &&
         excalidrawState.presentCount === 1,
       JSON.stringify({
         viewMode: excalidrawState.viewMode,
         canvasCount: excalidrawState.canvasCount,
-        mutationTools: excalidrawState.mutationTools,
+        editingToolbar: excalidrawState.editingToolbar,
         libraryCount: excalidrawState.libraryCount,
         presentCount: excalidrawState.presentCount,
       }),
     );
+    const initialZoom = await readExcalidrawZoom();
+    check(
+      `${prefix} browser excalidraw visitor exposes zoom in and zoom out`,
+      excalidrawState.hasZoomIn && excalidrawState.hasZoomOut && Number.isFinite(initialZoom),
+    );
     await screenshot(page, "excalidraw-visitor");
+    await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+    const enlarged = await readExcalidrawZoom();
+    check(
+      `${prefix} browser excalidraw zoom in`,
+      enlarged > initialZoom,
+      `${initialZoom} → ${enlarged}`,
+    );
+    await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+    const reduced = await readExcalidrawZoom();
+    check(`${prefix} browser excalidraw zoom out`, reduced < enlarged, `${enlarged} → ${reduced}`);
 
-    if (excalidrawState.hasZoomIn) {
-      await page.locator('button[aria-label="Zoom in"]').click();
-      await page.waitForTimeout(400);
-      const zoomAfter = await page.evaluate(
-        () => document.querySelector(".App-menu_bottom")?.innerText ?? "",
-      );
-      check(
-        `${prefix} browser excalidraw visitor zoom control works`,
-        zoomAfter !== excalidrawState.zoomText,
-        `before=${excalidrawState.zoomText.replace(/\s+/g, " ")} after=${zoomAfter.replace(/\s+/g, " ")}`,
-      );
-    } else {
-      check(
-        `${prefix} browser excalidraw visitor zoom control works`,
-        false,
-        "zoom control missing",
-      );
+    // Hold the actual authorization response until the old content disappears.
+    const { file, folder, child } = fx.refocusShares[mode];
+    const scenarios = [
+      ["landing-file", file.token, "", "Original reader content kept intact."],
+      ["landing-folder", folder.token, "", "Synthetic Share 14"],
+      ["direct-folder-file", child.token, `/files/${fx.nestedNote.id}`, "Nested original content."],
+    ];
+    for (const [label, token, suffix, text] of scenarios) {
+      const path = `/share/${token}${suffix}`;
+      const visible = page.getByText(text).first();
+      await page.goto(base + path);
+      await visible.waitFor();
+      for (const revoked of [false, true]) {
+        if (revoked) await revokeShare(token);
+        const match = (url) => url.pathname === `/api${path}`;
+        const pending = Promise.withResolvers();
+        await page.route(match, (route) => pending.resolve(route), { times: 1 });
+        try {
+          await page.evaluate(() => {
+            // React Query listens for visibilitychange and reads visibilityState.
+            for (const state of ["hidden", "visible"]) {
+              Object.defineProperty(document, "visibilityState", {
+                configurable: true,
+                value: state,
+              });
+              window.dispatchEvent(new Event("visibilitychange"));
+            }
+            delete document.visibilityState;
+          });
+          const route = await withTimeout(pending.promise, 10_000, "No refocus request");
+          try {
+            const hidden = await visible.waitFor({ state: "hidden", timeout: 5000 }).then(
+              () => true,
+              () => false,
+            );
+            check(
+              `${prefix} ${label} hides ${revoked ? "revoked" : "cached"} content during refocus`,
+              hidden,
+            );
+          } finally {
+            await route.continue();
+          }
+        } finally {
+          await page.unroute(match);
+        }
+        if (revoked) {
+          await page
+            .getByText(/Couldn't load this file|Couldn't open this link/)
+            .first()
+            .waitFor();
+          check(`${prefix} ${label} stays hidden after revocation`, !(await visible.isVisible()));
+        } else {
+          await visible.waitFor();
+          check(`${prefix} ${label} restores the authorized view`, page.url() === base + path);
+        }
+      }
     }
 
     // Warmed revoke + browser Back/Forward must never show stale folder/file data.

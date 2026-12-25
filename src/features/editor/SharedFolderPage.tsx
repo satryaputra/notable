@@ -17,7 +17,7 @@
 
 import { Download01Icon, EyeIcon, Folder01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/EmptyState";
@@ -27,7 +27,7 @@ import { SkeletonGrid } from "@/components/SkeletonGrid";
 import { Surface } from "@/components/Surface";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
-import { useSharedFolder } from "@/data/shares";
+import { authorizedVisitorPayload, useSharedFolder } from "@/data/shares";
 import {
   type CollectionItem,
   fileToCollectionItem,
@@ -55,10 +55,11 @@ interface SharedFolderProps {
 
 export default function SharedFolderPage({ preloaded }: SharedFolderProps = {}) {
   const { token = "" } = useParams<{ token: string }>();
+  const mountedAtRef = useRef(Date.now());
   const folderQuery = useSharedFolder(preloaded ? "" : token);
-  const payload = preloaded ?? folderQuery.data ?? null;
+  const payload = preloaded ?? authorizedVisitorPayload(folderQuery, mountedAtRef.current);
 
-  if (folderQuery.isError) {
+  if (!preloaded && folderQuery.isError && !folderQuery.isFetching) {
     return (
       <Surface variant="page" className="grid place-items-center px-4">
         <EmptyState

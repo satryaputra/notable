@@ -170,10 +170,10 @@ and fails closed.
 | Setting | Default / contract |
 | --- | --- |
 | `DEPLOYMENT_MODE` | Absent defaults to `self-hosted`. Only exact `self-hosted` or `hosted` are accepted; anything else fails closed with `503`. |
-| `HOSTED_DOMAIN` | Required in hosted mode: a hostname (defaults to `https://`) or an explicit origin. `http://` is allowed only for loopback (`localhost`, `127.0.0.1`, `[::1]`) with an explicit port for local development. The Worker validates the request scheme, hostname, port and `Host` header exactly, and rejects a supplied mismatched browser `Origin` on `/api/*`. |
-| `REGISTRATION_ENABLED` | `false` by default; only the exact value `true` opens hosted registration. Production keeps it closed. |
+| `HOSTED_DOMAIN` | Required in hosted mode: a hostname (defaults to `https://`) or an explicit origin. `http://` is allowed only for loopback (`localhost`, `127.0.0.1`, `[::1]`). An explicit port is optional and recommended for local development. The Worker validates the request scheme, hostname, port and `Host` header exactly, and rejects a supplied mismatched browser `Origin` on `/api/*`. |
+| `REGISTRATION_ENABLED` | `false` by default; only the exact value `true` opens hosted registration. Keep it closed until hosted release checks pass. |
 | `OWNER_GITHUB_ID` | Reserved for the sole hosted Owner identity. Never exposed to the client. |
-| `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted limits with defaults `100` / `10` / `5` / `500` / `100`. Not applied in self-hosted mode. |
+| `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted limit settings with defaults `100` / `10` / `5` / `500` / `100`. The Worker parses these settings. Changing them has no effect on existing upload caps or other write paths. [Issue #22](https://github.com/satryaputra/notable/issues/22) tracks quota enforcement. |
 
 All visitor share links are read-only in both editions. Legacy `write` rows
 are normalized to read at runtime and by migration `0005_read_only_shares.sql`;
@@ -195,12 +195,19 @@ is unchanged.
 - `GET /api/config` publishes only safe client configuration:
   `{ "mode": "self-hosted", "hostedDomain": null, "registrationEnabled": false }`.
 
-### Hosted (official edition - explicit opt-in only)
+### Hosted (official edition - local development only for now)
 
-- `wrangler.hosted.toml` is the explicit hosted deployment config. It sets
-  `DEPLOYMENT_MODE = "hosted"`, `HOSTED_DOMAIN = "notable.satryaputra.com"`,
-  `REGISTRATION_ENABLED = "false"` and the hosted Cloudflare bindings. It is
-  never deployed by the automatic `main` deployment workflow.
+**Hosted deployment is disabled.** Hosted sign-in and separate production
+bindings are prerequisites for enabling it.
+
+- `wrangler.hosted.toml` is a local-development config. It sets
+  `DEPLOYMENT_MODE = "hosted"`, `HOSTED_DOMAIN = "http://localhost:5113"` and
+  `REGISTRATION_ENABLED = "false"`, with placeholder local D1/R2 bindings. It
+  declares no route or custom domain and references no production Worker,
+  database, bucket or domain. `pnpm deploy:hosted` is a guard that exits with an
+  error, and there are no remote hosted migration scripts. The automatic `main`
+  deployment workflow only deploys `wrangler.production.toml` in self-hosted
+  mode.
 - The Worker enforces `HOSTED_DOMAIN` before routing, including the SPA and its
   assets. Wrong scheme, host, port or `Host` receives `403`, and a mismatched
   `Origin` on hosted `/api/*` receives `403`. Missing/invalid hosted config
@@ -210,9 +217,9 @@ is unchanged.
   password authentication.
 - `GET /api/config` exposes only `{ mode, hostedDomain, registrationEnabled }`
   and never includes secrets, raw env or bindings.
-- Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`);
-  deploy explicitly with `pnpm deploy:hosted`. CI builds both client variants.
-  Registration stays closed until release checks pass.
+- Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`). CI
+  builds both client variants but never deploys the hosted one. Registration
+  stays closed until release checks pass.
 
 ### Isolated hosted local development
 
@@ -245,7 +252,7 @@ See [`package.json`](./package.json) for the full script list.
 ### Tests
 
 ```bash
-pnpm test     # vitest: keymap, fuzzy matcher, selection, upload classifier, naming, trash maths…
+pnpm test     # Node harness checks, then Vitest unit and Worker integration tests
 pnpm smoke    # Playwright end-to-end smoke against a running `pnpm dev` + `pnpm dev:worker`
 
 # Self-contained read-only sharing acceptance (isolated temp build/Worker/data,
