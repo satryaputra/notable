@@ -326,6 +326,39 @@ describe("self-hosted mode (T01)", () => {
     expect(logout.status).toBe(204);
     expect(String(logout.headers["set-cookie"])).toContain("Max-Age=0");
   });
+
+  it("still lets a self-hosted admin promote and demote another user", async () => {
+    const relogin = await request(worker, "/api/auth/login", {
+      method: "POST",
+      body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(relogin.status).toBe(200);
+    adminCookie = cookieFrom(relogin);
+
+    const users = await request(worker, "/api/admin/users", { cookie: adminCookie });
+    expect(users.status).toBe(200);
+    const member = (
+      (users.json as { users: Array<{ id: string; email: string }> }).users ?? []
+    ).find((user) => user.email === MEMBER_EMAIL);
+    expect(member?.id).toBeTruthy();
+    const memberId = member?.id ?? "";
+
+    const promoted = await request(worker, `/api/admin/users/${memberId}`, {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: { isAdmin: true },
+    });
+    expect(promoted.status).toBe(200);
+    expect(promoted.json).toMatchObject({ id: memberId, isAdmin: true });
+
+    const demoted = await request(worker, `/api/admin/users/${memberId}`, {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: { isAdmin: false },
+    });
+    expect(demoted.status).toBe(200);
+    expect(demoted.json).toMatchObject({ id: memberId, isAdmin: false });
+  });
 });
 
 describe("hosted mode on a local loopback origin (T02)", () => {

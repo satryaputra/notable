@@ -308,7 +308,7 @@ describe("Owner identity linking", () => {
     expect(await inventory()).toEqual(before);
   });
 
-  it("runs the local CLI twice and refuses remote, email and username matching", async () => {
+  it("runs the local CLI twice and refuses remote, email, username and github-login matching", async () => {
     const before = await inventory();
     await closeProxy();
 
@@ -340,6 +340,54 @@ describe("Owner identity linking", () => {
       OWNER_GITHUB_ID,
     ]);
     expect(email.status).toBe(1);
+
+    const username = runCli([
+      "--local",
+      "--username",
+      "satryaputra",
+      "--persist-to",
+      persistDir,
+      "--clerk-user-id",
+      OWNER_CLERK_ID,
+      "--github-id",
+      OWNER_GITHUB_ID,
+      "--owner-github-id",
+      OWNER_GITHUB_ID,
+    ]);
+    expect(username.status).toBe(1);
+    expect(username.stderr).toMatch(/never matches/i);
+
+    const githubLoginMatch = runCli([
+      "--local",
+      "--github-login-match",
+      "satryaputra",
+      "--persist-to",
+      persistDir,
+      "--clerk-user-id",
+      OWNER_CLERK_ID,
+      "--github-id",
+      OWNER_GITHUB_ID,
+      "--owner-github-id",
+      OWNER_GITHUB_ID,
+    ]);
+    expect(githubLoginMatch.status).toBe(1);
+    expect(githubLoginMatch.stderr).toMatch(/never matches/i);
+
+    const selfHostedConfig = runCli([
+      "--local",
+      "--config",
+      path.join(ROOT, "wrangler.toml"),
+      "--persist-to",
+      persistDir,
+      "--clerk-user-id",
+      OWNER_CLERK_ID,
+      "--github-id",
+      OWNER_GITHUB_ID,
+      "--owner-github-id",
+      OWNER_GITHUB_ID,
+    ]);
+    expect(selfHostedConfig.status).toBe(1);
+    expect(selfHostedConfig.stderr).toContain("not_hosted");
 
     const first = runCli([
       "--local",

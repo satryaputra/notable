@@ -16,8 +16,3 @@ export async function findByName(env: Env, name: string): Promise<HostedReserved
     .get();
   return row ?? null;
 }
-
-export async function insert(env: Env, row: HostedReservedNameRow): Promise<void> {
-  const db = getDb(env);
-  await db.insert(t.hostedReservedNames).values(row).run();
-}

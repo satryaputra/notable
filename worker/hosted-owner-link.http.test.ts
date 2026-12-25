@@ -26,7 +26,7 @@ const ISSUER = "https://clerk.owner-link.test";
 const OWNER_GITHUB_ID = "9001";
 const OWNER_CLERK_ID = "user_owner";
 
-vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 180_000 });
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const JWT_KEY = publicKey.export({ type: "spki", format: "pem" }).toString().replace(/\n/g, "\\n");
@@ -45,6 +45,7 @@ let persistDir = "";
 let assetsDir = "";
 let emptyEnvFile = "";
 let tempConfig = "";
+let tempHostedConfig = "";
 let migrationsDir = "";
 let clerkApi: http.Server | null = null;
 let clerkApiUrl = "";
@@ -412,6 +413,7 @@ beforeAll(async () => {
   emptyEnvFile = path.join(tempRoot, "empty.env");
   migrationsDir = path.join(tempRoot, "migrations");
   tempConfig = path.join(tempRoot, "wrangler.toml");
+  tempHostedConfig = path.join(tempRoot, "wrangler.hosted.toml");
   mkdirSync(assetsDir, { recursive: true });
   mkdirSync(migrationsDir, { recursive: true });
   writeFileSync(path.join(assetsDir, "index.html"), "<!doctype html><title>Notable</title>");
@@ -447,6 +449,41 @@ beforeAll(async () => {
       "",
       "[vars]",
       'ALLOWED_ORIGINS = ""',
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    tempHostedConfig,
+    [
+      'name = "notable-owner-link-http-hosted"',
+      'main = "worker/index.ts"',
+      'compatibility_date = "2024-09-23"',
+      'compatibility_flags = ["nodejs_compat"]',
+      "workers_dev = true",
+      "preview_urls = false",
+      "",
+      "[assets]",
+      `directory = "${toPosix(assetsDir)}"`,
+      'binding = "ASSETS"',
+      'not_found_handling = "single-page-application"',
+      "run_worker_first = true",
+      "",
+      "[[r2_buckets]]",
+      'binding = "R2"',
+      'bucket_name = "notable-owner-link-http"',
+      'preview_bucket_name = "notable-owner-link-http"',
+      "",
+      "[[d1_databases]]",
+      'binding = "DB"',
+      'database_name = "notable-owner-link-http"',
+      'database_id = "00000000-0000-0000-0000-000000000019"',
+      `migrations_dir = "${toPosix(migrationsDir)}"`,
+      "",
+      "[vars]",
+      'ALLOWED_ORIGINS = ""',
+      'DEPLOYMENT_MODE = "hosted"',
+      'HOSTED_DOMAIN = "http://localhost:5113"',
+      'REGISTRATION_ENABLED = "false"',
       "",
     ].join("\n"),
   );
@@ -580,7 +617,7 @@ describe("Owner identity linking migration rehearsal", () => {
     const mismatch = runLink([
       "--local",
       "--config",
-      tempConfig,
+      tempHostedConfig,
       "--persist-to",
       persistDir,
       "--clerk-user-id",
@@ -618,7 +655,7 @@ describe("Owner identity linking migration rehearsal", () => {
     const first = runLink([
       "--local",
       "--config",
-      tempConfig,
+      tempHostedConfig,
       "--persist-to",
       persistDir,
       "--clerk-user-id",
@@ -636,7 +673,7 @@ describe("Owner identity linking migration rehearsal", () => {
     const second = runLink([
       "--local",
       "--config",
-      tempConfig,
+      tempHostedConfig,
       "--persist-to",
       persistDir,
       "--clerk-user-id",

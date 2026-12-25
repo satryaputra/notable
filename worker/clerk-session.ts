@@ -34,7 +34,59 @@ export function readClerkSessionToken(req: Request): string | null {
   }
   const cookie = req.headers.get("cookie") || "";
   const found = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
-  return found?.[1] ? decodeURIComponent(found[1]) : null;
+  if (!found?.[1]) return null;
+  try {
+    return decodeURIComponent(found[1]);
+  } catch {
+    return null;
+  }
+}
+
+// Remember which Clerk session IDs already recorded last_login_at in this
+// isolate so later requests on the same signed session skip D1 writes.
+const recordedHostedLogins = new Map<string, number>();
+
+function hostedLoginSessionKey(userId: string, sessionId: string): string {
+  return `${userId}:${sessionId}`;
+}
+
+function pruneRecordedHostedLogins(nowMs: number): void {
+  for (const [key, expiresAt] of recordedHostedLogins) {
+    if (expiresAt <= nowMs) recordedHostedLogins.delete(key);
+  }
+}
+
+function shouldRecordHostedLogin(userId: string, sessionId: string): boolean {
+  const nowMs = Date.now();
+  pruneRecordedHostedLogins(nowMs);
+  const key = hostedLoginSessionKey(userId, sessionId);
+  const recordedUntil = recordedHostedLogins.get(key);
+  return !(recordedUntil && recordedUntil > nowMs);
+}
+
+const HOSTED_LOGIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function rememberHostedLogin(userId: string, sessionId: string, expiresAt: number): void {
+  const nowMs = Date.now();
+  recordedHostedLogins.set(
+    hostedLoginSessionKey(userId, sessionId),
+    Math.max(expiresAt, nowMs + HOSTED_LOGIN_SESSION_TTL_MS),
+  );
+}
+
+async function recordHostedLoginBestEffort(
+  env: Env,
+  userId: string,
+  sessionId: string,
+  expiresAt: number,
+): Promise<void> {
+  if (!shouldRecordHostedLogin(userId, sessionId)) return;
+  try {
+    await usersRepo.bumpLastLogin(env, userId);
+    rememberHostedLogin(userId, sessionId, expiresAt);
+  } catch {
+    // Login tracking is best-effort and must not reject a valid session.
+  }
 }
 
 function normalizePem(raw: string | undefined): string | undefined {
@@ -117,6 +169,7 @@ export async function validateHostedSession(
 
   let clerkUserId = "";
   let expiresAt = 0;
+  let clerkSessionId = "";
   try {
     const verified = await verifyToken(token, {
       secretKey: env.CLERK_SECRET_KEY,
@@ -127,6 +180,7 @@ export async function validateHostedSession(
     });
     clerkUserId = typeof verified.sub === "string" ? verified.sub : "";
     expiresAt = typeof verified.exp === "number" ? verified.exp * 1000 : 0;
+    clerkSessionId = typeof verified.sid === "string" ? verified.sid.trim() : "";
   } catch {
     return { ok: false, reason: "unauthenticated" };
   }
@@ -172,7 +226,7 @@ export async function validateHostedSession(
   if ((identity.github_login ?? null) !== (githubLogin ?? null)) {
     await identitiesRepo.updateLogin(env, identity.user_id, githubLogin, now());
   }
-  await usersRepo.bumpLastLogin(env, row.id);
+  await recordHostedLoginBestEffort(env, row.id, clerkSessionId || clerkUserId, expiresAt);
 
   return {
     ok: true,

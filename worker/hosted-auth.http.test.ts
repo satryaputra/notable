@@ -257,14 +257,17 @@ function sessionToken(clerkUserId: string, overrides: Record<string, unknown> = 
   });
 }
 
-async function startWorker(vars: Record<string, string>): Promise<Unstable_DevWorker> {
-  const port = await getFreePort();
+async function startWorker(
+  vars: Record<string, string>,
+  port?: number,
+): Promise<Unstable_DevWorker> {
+  const chosenPort = port ?? (await getFreePort());
   return await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
     config: WRANGLER_CONFIG,
     envFiles: [emptyEnvFile],
     persistTo: persistDir,
     assets: assetsDir,
-    port,
+    port: chosenPort,
     local: true,
     vars,
     logLevel: "none",
@@ -428,31 +431,11 @@ beforeAll(async () => {
   seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
   seedIdentity(ids.disabled, "user_disabled", "2003", "disabled-notes");
 
-  worker = await startWorker({
-    DEPLOYMENT_MODE: "hosted",
-    HOSTED_DOMAIN: "http://localhost:0",
-    REGISTRATION_ENABLED: "false",
-    OWNER_GITHUB_ID,
-    SESSION_SECRET,
-    CLERK_SECRET_KEY: CLERK_SECRET,
-    CLERK_PUBLISHABLE_KEY: CLERK_PUBLISHABLE,
-    CLERK_JWT_KEY: JWT_KEY,
-    CLERK_ISSUER: ISSUER,
-    CLERK_API_URL: clerkApiUrl,
-  });
-  // Restart with the actual origin once the port is known.
-  await worker.stop();
   const port = await getFreePort();
   host = `localhost:${port}`;
   origin = `http://${host}`;
-  worker = await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
-    config: WRANGLER_CONFIG,
-    envFiles: [emptyEnvFile],
-    persistTo: persistDir,
-    assets: assetsDir,
-    port,
-    local: true,
-    vars: {
+  worker = await startWorker(
+    {
       DEPLOYMENT_MODE: "hosted",
       HOSTED_DOMAIN: origin,
       REGISTRATION_ENABLED: "false",
@@ -464,12 +447,8 @@ beforeAll(async () => {
       CLERK_ISSUER: ISSUER,
       CLERK_API_URL: clerkApiUrl,
     },
-    logLevel: "none",
-    experimental: {
-      disableExperimentalWarning: true,
-      showInteractiveDevSession: false,
-    },
-  });
+    port,
+  );
 }, 180_000);
 
 afterAll(async () => {
@@ -617,6 +596,73 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
       cookie: "inkwell_session=legacy.1.sig",
     });
     expect(cookieSession.status).toBe(401);
+
+    const malformedCookie = await request(worker, "/api/me", {
+      host,
+      cookie: "__session=%",
+    });
+    expect(malformedCookie.status).toBe(401);
+  });
+
+  it("records last_login_at once per new Clerk session and skips later requests", async () => {
+    if (!worker) throw new Error("worker missing");
+    const firstSid = "sess_bob_login_a";
+    const secondSid = "sess_bob_login_b";
+
+    sql(`UPDATE users SET last_login_at = NULL WHERE id = '${ids.bob}'`);
+    const first = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_bob", { sid: firstSid }),
+    });
+    expect(first.status).toBe(200);
+    const afterFirst = sqlRows<{ last_login_at: number | null }>(
+      `SELECT last_login_at FROM users WHERE id = '${ids.bob}'`,
+    )[0]?.last_login_at;
+    expect(afterFirst).toEqual(expect.any(Number));
+
+    sql(`UPDATE users SET last_login_at = 4242 WHERE id = '${ids.bob}'`);
+    const sameSession = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_bob", { sid: firstSid }),
+    });
+    expect(sameSession.status).toBe(200);
+    expect(
+      sqlRows<{ last_login_at: number | null }>(
+        `SELECT last_login_at FROM users WHERE id = '${ids.bob}'`,
+      )[0]?.last_login_at,
+    ).toBe(4242);
+
+    const nextSession = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_bob", { sid: secondSid }),
+    });
+    expect(nextSession.status).toBe(200);
+    const afterNext = sqlRows<{ last_login_at: number | null }>(
+      `SELECT last_login_at FROM users WHERE id = '${ids.bob}'`,
+    )[0]?.last_login_at;
+    expect(afterNext).toEqual(expect.any(Number));
+    expect(afterNext).not.toBe(4242);
+  });
+
+  it("blocks extra hosted admin promotions and keeps the linked Owner signed in", async () => {
+    if (!worker) throw new Error("worker missing");
+    const ownerToken = sessionToken("user_owner");
+    const promote = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { isAdmin: true },
+    });
+    expect(promote.status).toBe(403);
+    expect(
+      sqlRows<{ is_admin: number }>(`SELECT is_admin FROM users WHERE id = '${ids.alice}'`)[0]
+        ?.is_admin,
+    ).toBe(0);
+
+    const ownerMe = await request(worker, "/api/me", { host, token: ownerToken });
+    expect(ownerMe.status).toBe(200);
+    expect(ownerMe.json).toMatchObject({ id: ids.owner, isAdmin: true });
   });
 
   it("rejects unlinked GitHub identities while registration is closed", async () => {

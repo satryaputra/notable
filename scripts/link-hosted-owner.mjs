@@ -125,7 +125,11 @@ async function main() {
 
   try {
     const db = proxy.env.DB;
-    if (!db) fail(JSON.stringify({ ok: false, reason: "not_hosted" }));
+    const deploymentMode = String(proxy.env.DEPLOYMENT_MODE ?? "");
+    const hostedDomain = String(proxy.env.HOSTED_DOMAIN ?? "").trim();
+    if (!db || deploymentMode !== "hosted" || !hostedDomain) {
+      fail(JSON.stringify({ ok: false, reason: "not_hosted" }));
+    }
     if (String(proxy.env.REGISTRATION_ENABLED ?? "false") === "true") {
       fail(JSON.stringify({ ok: false, reason: "registration_open" }));
     }

@@ -6,6 +6,7 @@
 import { Hono } from "hono";
 import * as invitesRepo from "../db/repos/invites";
 import * as usersRepo from "../db/repos/users";
+import { resolveDeploymentConfig } from "../deployment";
 import { newToken } from "../lib/crypto";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { now } from "../lib/util";
@@ -51,7 +52,13 @@ r.patch("/users/:id", async (c) => {
   if (!target) return errorResponse(404, "user not found");
 
   const patch: Partial<UserRow> = {};
-  if (typeof body.isAdmin === "boolean") patch.is_admin = body.isAdmin;
+  if (typeof body.isAdmin === "boolean") {
+    const deployment = resolveDeploymentConfig(c.env);
+    if (deployment.ok && deployment.config.mode === "hosted" && body.isAdmin) {
+      return errorResponse(403, "hosted mode keeps a single Owner admin");
+    }
+    patch.is_admin = body.isAdmin;
+  }
   if (typeof body.disabled === "boolean") patch.disabled = body.disabled;
   if (typeof body.firstName === "string") patch.first_name = trimName(body.firstName);
   if (typeof body.lastName === "string") patch.last_name = trimName(body.lastName);
