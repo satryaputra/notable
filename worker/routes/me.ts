@@ -6,13 +6,12 @@ import * as usersRepo from "../db/repos/users";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { requireSession } from "../middleware/auth";
 import { parseJson } from "../middleware/body";
+import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 
 const r = new Hono<AppEnv>();
 
-r.use("*", requireSession);
-
-r.get("/", async (c) => {
+r.get("/", requireSession, async (c) => {
   const session = c.get("session");
   // Re-read the user row so the SPA always sees up-to-date first/last
   // names and admin flags after a profile change. validateSession
@@ -35,7 +34,7 @@ interface ChangePasswordBody {
   newPassword?: string;
 }
 
-r.post("/password", async (c) => {
+r.post("/password", requireSelfHostedLocalAuth, requireSession, async (c) => {
   const session = c.get("session");
   const body = await parseJson<ChangePasswordBody>(c);
   if (body instanceof Response) return body;
@@ -46,6 +45,9 @@ r.post("/password", async (c) => {
     body.newPassword || "",
   );
   if (result.ok) return jsonResponse({ ok: true });
+  if (result.reason === "hosted_mode") {
+    return errorResponse(403, "local authentication is disabled in hosted mode");
+  }
   if (result.reason === "weak") {
     return errorResponse(400, "new password must be at least 8 characters");
   }

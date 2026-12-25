@@ -11,11 +11,14 @@ import { newId } from "../lib/crypto";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { now } from "../lib/util";
 import { parseJson } from "../middleware/body";
+import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 import { hashPassword } from "../passwords";
 import type { InviteRow, UserRow } from "../types";
 
 const r = new Hono<AppEnv>();
+
+r.use("*", requireSelfHostedLocalAuth);
 
 // ─── Internals ───────────────────────────────────────────────────────
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
