@@ -45,7 +45,15 @@ import {
   listNoteAttachments,
   rewriteNoteBlobAttachmentUrls,
 } from "./note-attachments";
-import { assertMemberAttachmentSize, assertMemberDocumentSize, withQuota } from "./quota";
+import {
+  assertMemberAttachmentSize,
+  assertMemberDocumentSize,
+  assertMemberUploadSize,
+  ensureFileThumbBytes,
+  ensureNoteAttachmentBytes,
+  memberQuotaApplies,
+  withQuota,
+} from "./quota";
 import { r2StaticSitePrefix } from "./static-site";
 
 type SqliteBatchItem = BatchItem<"sqlite">;
@@ -60,6 +68,8 @@ const R2_CONCURRENCY = 6;
 interface FilePlan {
   src: FileRow;
   row: FileRow;
+  thumbBytes: number;
+  attachmentBytes: number;
 }
 
 export class DuplicateError extends Error {
@@ -201,6 +211,8 @@ export async function duplicateItems(
   const planFile = (src: FileRow, folderId: string | null, name: string) => {
     plans.push({
       src,
+      thumbBytes: 0,
+      attachmentBytes: 0,
       row: {
         ...src,
         id: newId(),
@@ -227,14 +239,24 @@ export async function duplicateItems(
   }
 
   let copyBytes = 0;
-  for (const plan of plans) {
-    await assertMemberDocumentSize(env, owner, plan.src.size_bytes);
-    copyBytes += plan.src.size_bytes;
-    if (plan.src.kind === "notes") {
-      const attachments = await listNoteAttachments(env, plan.src.id);
-      for (const attachment of attachments) {
-        await assertMemberAttachmentSize(env, owner, attachment.sizeBytes);
-        copyBytes += attachment.sizeBytes;
+  const metered = await memberQuotaApplies(env, owner);
+  if (metered) {
+    for (const plan of plans) {
+      const blobBytes = await rewrittenCopyBlobBytes(env, plan.src, plan.row);
+      if (plan.src.kind === "file") {
+        await assertMemberUploadSize(env, owner, blobBytes, plan.src.mime);
+      } else {
+        await assertMemberDocumentSize(env, owner, blobBytes);
+      }
+      copyBytes += blobBytes;
+      copyBytes += await ensureFileThumbBytes(env, plan.src.id, plan.src.has_thumb);
+      if (plan.src.kind === "notes") {
+        const attachments = await listNoteAttachments(env, plan.src.id);
+        for (const attachment of attachments) {
+          await assertMemberAttachmentSize(env, owner, attachment.sizeBytes);
+          copyBytes += attachment.sizeBytes;
+        }
+        await ensureNoteAttachmentBytes(env, plan.src.id);
       }
     }
   }
@@ -243,17 +265,50 @@ export async function duplicateItems(
     env,
     owner,
     { bytes: copyBytes, files: plans.length, folders: newFolders.length },
-    async () => duplicatePlannedItems(env, owner, ts, plans, newFolders, folderIdMap),
+    async () => duplicatePlannedItems(env, owner, ts, plans, newFolders, folderIdMap, metered),
   );
+}
+
+async function rewrittenCopyBlobBytes(env: Env, src: FileRow, dest: FileRow): Promise<number> {
+  if (src.kind !== "notes" && src.kind !== "excalidraw") return src.size_bytes;
+  const blob = await env.R2.get(r2FileKey(src.id));
+  if (!blob) throw new DuplicateError(500, `blob missing for "${src.name}"`);
+  if (src.kind === "excalidraw") {
+    const text = await blob.text();
+    let out = text;
+    try {
+      const parsed = JSON.parse(text) as ExcalidrawFileBlob;
+      out = JSON.stringify({
+        ...parsed,
+        appState: { ...(parsed.appState ?? {}), name: dest.name },
+      });
+    } catch {
+      // Unparseable blob: copy verbatim.
+    }
+    return new TextEncoder().encode(out).byteLength;
+  }
+  if (src.kind === "notes") {
+    const original = new Uint8Array(await blob.arrayBuffer());
+    const rewritten = rewriteNoteBlobAttachmentUrls(
+      new TextDecoder().decode(original),
+      src.id,
+      dest.id,
+    );
+    return rewritten === null
+      ? original.byteLength
+      : new TextEncoder().encode(rewritten).byteLength;
+  }
+  return src.size_bytes;
 }
 
 async function duplicatePlannedItems(
   env: Env,
   owner: string,
   ts: number,
-  plans: { src: FileRow; row: FileRow }[],
+  plans: FilePlan[],
   newFolders: FolderRow[],
   folderIdMap: Map<string, string>,
+  metered: boolean,
 ): Promise<DuplicateResult> {
   const db = getDb(env);
 
@@ -303,6 +358,14 @@ async function duplicatePlannedItems(
     ).map((rows) => db.insert(t.files).values(rows)),
     ...chunk(newTaggings, 18).map((rows) => db.insert(t.taggings).values(rows)),
   ];
+  if (metered) {
+    const sizes = plans.map(({ row, thumbBytes, attachmentBytes }) => ({
+      file_id: row.id,
+      thumb_bytes: thumbBytes,
+      attachment_bytes: attachmentBytes,
+    }));
+    for (const rows of chunk(sizes, 30)) stmts.push(db.insert(t.fileStorageBytes).values(rows));
+  }
   try {
     if (stmts.length > 0) await db.batch(stmts as [SqliteBatchItem, ...SqliteBatchItem[]]);
   } catch (e) {
@@ -404,7 +467,7 @@ async function loadTaggings(
 
 // Copy every R2 object of one file. Mutates `p.row` with the actual
 // blob size (excalidraw blobs are rewritten) and thumb presence.
-async function copyFileObjects(env: Env, p: { src: FileRow; row: FileRow }): Promise<void> {
+async function copyFileObjects(env: Env, p: FilePlan): Promise<void> {
   const { src, row } = p;
   const blob = await env.R2.get(r2FileKey(src.id));
   if (!blob) throw new DuplicateError(500, `blob missing for "${src.name}"`);
@@ -425,6 +488,7 @@ async function copyFileObjects(env: Env, p: { src: FileRow; row: FileRow }): Pro
       httpMetadata: { contentType: "application/json" },
     });
     row.size_bytes = bytes.byteLength;
+    p.attachmentBytes = 0;
   } else if (src.kind === "notes") {
     // Point local attachment links at the copied note id. Legacy
     // BlockNote blobs and non-canonical JSON are copied byte-for-byte.
@@ -439,19 +503,24 @@ async function copyFileObjects(env: Env, p: { src: FileRow; row: FileRow }): Pro
       httpMetadata: { contentType: "application/json" },
     });
     row.size_bytes = bytes.byteLength;
-    await copyNoteAttachments(env, src.id, row.id);
+    p.attachmentBytes = await copyNoteAttachments(env, src.id, row.id);
   } else {
     await env.R2.put(r2FileKey(row.id), blob.body, { httpMetadata: blob.httpMetadata });
+    p.attachmentBytes = 0;
   }
 
   if (src.has_thumb) {
     const thumb = await env.R2.get(r2ThumbKey(src.id));
     if (thumb) {
       await env.R2.put(r2ThumbKey(row.id), thumb.body, { httpMetadata: thumb.httpMetadata });
+      p.thumbBytes = thumb.size;
     } else {
       row.has_thumb = false;
       row.thumb_updated_at = 0;
+      p.thumbBytes = 0;
     }
+  } else {
+    p.thumbBytes = 0;
   }
 
   if (src.kind === "static-site") {

@@ -23,7 +23,13 @@ import type {
   StaticSiteFileBlob,
 } from "../types";
 import { rowToMeta } from "../types";
-import { assertMemberDocumentSize, assertMemberUploadSize, QuotaError, withQuota } from "./quota";
+import {
+  assertMemberDocumentSize,
+  assertMemberUploadSize,
+  initFileStorageBytes,
+  QuotaError,
+  withQuota,
+} from "./quota";
 import {
   buildSeedAsset,
   deleteAllStaticSiteAssets,
@@ -367,6 +373,7 @@ export async function createFile(
       if (kind === "static-site") await deleteAllStaticSiteAssets(env, id);
       throw error;
     }
+    await initFileStorageBytes(env, id);
 
     const tags = opts.tags
       ? await tagsRepo.replaceForEntity(env, owner, "file", id, opts.tags)
@@ -434,6 +441,7 @@ export async function createUploadedFile(
       await env.R2.delete(r2FileKey(id)).catch(() => {});
       throw e;
     }
+    await initFileStorageBytes(env, id);
     return rowToMeta(row);
   });
 }

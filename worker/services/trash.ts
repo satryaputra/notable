@@ -44,6 +44,7 @@ import {
 import { now } from "../lib/util";
 import type { Env, FileKind, RestoredItemPublic, TrashItemPublic } from "../types";
 import { deleteFileObjects } from "./delete-cascade";
+import { deleteFileStorageBytes } from "./quota";
 
 function split(refs: readonly ItemRef[]): { fileIds: string[]; folderIds: string[] } {
   return {
@@ -411,6 +412,7 @@ export async function purgeItems(
     );
   }
   await runBatch(env, stmts);
+  await deleteFileStorageBytes(env, fIds);
   return fIds.length + dIds.length;
 }
 

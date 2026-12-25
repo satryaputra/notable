@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_HOSTED_LIMITS } from "../deployment";
 import {
   allowsNoGrow,
+  growthBytes,
   isImageMime,
   largestImageBytes,
   mbToBytes,
@@ -44,6 +45,12 @@ describe("hosted quota helpers", () => {
     expect(allowsNoGrow(100, 100)).toBe(true);
     expect(allowsNoGrow(80, 100)).toBe(true);
     expect(allowsNoGrow(101, 100)).toBe(false);
+  });
+
+  it("reserves only thumbnail growth on replacement", () => {
+    expect(growthBytes(120, 100)).toBe(20);
+    expect(growthBytes(100, 100)).toBe(0);
+    expect(growthBytes(80, 100)).toBe(0);
   });
 
   it("treats image MIME types as attachments", () => {

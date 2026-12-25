@@ -16,6 +16,7 @@ import * as filesRepo from "../db/repos/files";
 import { r2FileKey, r2ThumbKey } from "../lib/responses";
 import type { Env, FileKind } from "../types";
 import { deleteAllNoteAttachments } from "./note-attachments";
+import { deleteFileStorageBytes } from "./quota";
 import { deleteAllStaticSiteAssets } from "./static-site";
 
 // R2's multi-key delete accepts up to 1000 keys per call.
@@ -72,6 +73,10 @@ export async function deleteUserCascade(env: Env, userId: string): Promise<void>
     db.delete(t.tags).where(eq(t.tags.owner, userId)),
     db.delete(t.files).where(eq(t.files.owner, userId)),
   ]);
+  await deleteFileStorageBytes(
+    env,
+    fileRefs.map((file) => file.id),
+  );
 
   await deleteFileObjects(env, fileRefs);
 

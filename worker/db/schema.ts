@@ -251,6 +251,17 @@ export const files = sqliteTable(
   ],
 );
 
+// ─── file_storage_bytes ───────────────────────────────────────────────
+// Per-file thumbnail and note-attachment sizes for hosted quota
+// measurement. Missing rows are unknown and backfilled from R2.
+export const fileStorageBytes = sqliteTable("file_storage_bytes", {
+  file_id: text("file_id")
+    .primaryKey()
+    .references(() => files.id, { onDelete: "cascade" }),
+  thumb_bytes: integer("thumb_bytes"),
+  attachment_bytes: integer("attachment_bytes"),
+});
+
 // ─── tags ─────────────────────────────────────────────────────────────
 // One tag namespace per user; `name` is normalized in app code.
 export const tags = sqliteTable(

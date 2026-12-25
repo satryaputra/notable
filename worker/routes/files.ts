@@ -53,8 +53,12 @@ import {
   assertMemberAttachmentSize,
   assertMemberDocumentSize,
   assertMemberUploadSize,
+  ensureFileThumbBytes,
+  growthBytes,
   largestImageBytes,
+  markThumbBytesUnknown,
   quotaErrorResponse,
+  setFileThumbBytes,
   withQuota,
 } from "../services/quota";
 import {
@@ -520,20 +524,38 @@ r.put("/:id/thumb", async (c) => {
   if (buf.byteLength === 0) return errorResponse(400, "empty body");
   if (buf.byteLength > MAX_THUMB_BYTES) return errorResponse(413, "thumbnail too large");
 
-  await c.env.R2.put(r2ThumbKey(id), buf, {
-    httpMetadata: { contentType: "image/svg+xml" },
-  });
-  // Always update the bust token; conditionally flip `has_thumb`. We do
-  // not touch `version` or `updated_at` so list ordering and content
-  // versioning are unaffected by thumb activity.
-  const ts = now();
-  await filesRepo.updateMeta(
-    c.env,
-    owner,
-    id,
-    row.has_thumb ? { thumb_updated_at: ts } : { has_thumb: true, thumb_updated_at: ts },
-  );
-  return jsonResponse({ ok: true });
+  try {
+    const previousBytes = await ensureFileThumbBytes(c.env, row.id, row.has_thumb);
+    return await withQuota(
+      c.env,
+      owner,
+      { bytes: growthBytes(buf.byteLength, previousBytes) },
+      async () => {
+        await c.env.R2.put(r2ThumbKey(id), buf, {
+          httpMetadata: { contentType: "image/svg+xml" },
+        });
+        // Always update the bust token; conditionally flip `has_thumb`. We do
+        // not touch `version` or `updated_at` so list ordering and content
+        // versioning are unaffected by thumb activity.
+        const ts = now();
+        try {
+          await filesRepo.updateMeta(c.env, owner, id, {
+            has_thumb: true,
+            thumb_updated_at: ts,
+          });
+          await setFileThumbBytes(c.env, id, buf.byteLength);
+        } catch (error) {
+          await markThumbBytesUnknown(c.env, id).catch(() => {});
+          throw error;
+        }
+        return jsonResponse({ ok: true });
+      },
+    );
+  } catch (error) {
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // getThumb: served via a content-addressed URL (`?v=<thumbUpdatedAt>`)

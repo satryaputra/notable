@@ -6,12 +6,11 @@
 // first so concurrent requests cannot overshoot, and a refused write
 // must not mutate existing objects.
 
-import * as filesRepo from "../db/repos/files";
 import * as identitiesRepo from "../db/repos/hosted-identities";
 import { type DeploymentLimits, resolveDeploymentConfig } from "../deployment";
 import { resolveOwnerUserId } from "../hosted-identity";
 import { newId } from "../lib/crypto";
-import { errorResponse } from "../lib/responses";
+import { errorResponse, r2ThumbKey } from "../lib/responses";
 import { now } from "../lib/util";
 import type { Env } from "../types";
 
@@ -78,6 +77,10 @@ export function largestImageBytes(assets: readonly { contentType: string; bytes:
     (max, asset) => (isImageMime(asset.contentType) ? Math.max(max, asset.bytes.byteLength) : max),
     0,
   );
+}
+
+export function growthBytes(nextBytes: number, previousBytes: number): number {
+  return Math.max(0, nextBytes - previousBytes);
 }
 
 function hostedLimits(env: Env): DeploymentLimits | null {
@@ -185,10 +188,197 @@ export async function noteAttachmentBytes(env: Env, noteId: string): Promise<num
   return total;
 }
 
+async function readThumbBytesFromR2(env: Env, fileId: string, hasThumb: boolean): Promise<number> {
+  if (!hasThumb) return 0;
+  const head = await env.R2.head(r2ThumbKey(fileId));
+  return head?.size ?? 0;
+}
+
+async function storageTableReady(env: Env): Promise<boolean> {
+  try {
+    await env.DB.prepare("SELECT file_id FROM file_storage_bytes LIMIT 1").first();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readStorageRow(
+  env: Env,
+  fileId: string,
+): Promise<{ thumb_bytes: number | null; attachment_bytes: number | null } | null> {
+  if (!(await storageTableReady(env))) return null;
+  return await env.DB.prepare(
+    "SELECT thumb_bytes, attachment_bytes FROM file_storage_bytes WHERE file_id = ?",
+  )
+    .bind(fileId)
+    .first<{ thumb_bytes: number | null; attachment_bytes: number | null }>();
+}
+
+async function ensureStorageRow(env: Env, fileId: string): Promise<void> {
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes) VALUES (?, NULL, NULL)",
+  )
+    .bind(fileId)
+    .run();
+}
+
+async function casUnknownBytes(
+  env: Env,
+  fileId: string,
+  column: "thumb_bytes" | "attachment_bytes",
+  bytes: number,
+): Promise<number> {
+  await ensureStorageRow(env, fileId);
+  await env.DB.prepare(
+    `UPDATE file_storage_bytes SET ${column} = ? WHERE file_id = ? AND ${column} IS NULL`,
+  )
+    .bind(bytes, fileId)
+    .run();
+  const row = await env.DB.prepare(
+    `SELECT ${column} AS bytes FROM file_storage_bytes WHERE file_id = ?`,
+  )
+    .bind(fileId)
+    .first<{ bytes: number | null }>();
+  return Number(row?.bytes ?? bytes);
+}
+
+export async function initFileStorageBytes(env: Env, fileId: string): Promise<void> {
+  // The file already exists. A missing cache row is backfilled on the next
+  // measurement, so a cache failure must not report a failed file creation.
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes) VALUES (?, 0, 0)",
+  )
+    .bind(fileId)
+    .run()
+    .catch(() => {});
+}
+
+export async function deleteFileStorageBytes(env: Env, fileIds: readonly string[]): Promise<void> {
+  if (fileIds.length === 0 || !(await storageTableReady(env))) return;
+  for (let i = 0; i < fileIds.length; i += 50) {
+    const batch = fileIds.slice(i, i + 50);
+    const placeholders = batch.map(() => "?").join(", ");
+    await env.DB.prepare(`DELETE FROM file_storage_bytes WHERE file_id IN (${placeholders})`)
+      .bind(...batch)
+      .run();
+  }
+}
+
+export async function markThumbBytesUnknown(env: Env, fileId: string): Promise<void> {
+  if (!(await storageTableReady(env))) return;
+  await ensureStorageRow(env, fileId);
+  await env.DB.prepare("UPDATE file_storage_bytes SET thumb_bytes = NULL WHERE file_id = ?")
+    .bind(fileId)
+    .run();
+}
+
+export async function markAttachmentBytesUnknown(env: Env, fileId: string): Promise<void> {
+  if (!(await storageTableReady(env))) return;
+  await ensureStorageRow(env, fileId);
+  await env.DB.prepare("UPDATE file_storage_bytes SET attachment_bytes = NULL WHERE file_id = ?")
+    .bind(fileId)
+    .run();
+}
+
+export async function ensureFileThumbBytes(
+  env: Env,
+  fileId: string,
+  hasThumb: boolean,
+): Promise<number> {
+  if (!(await storageTableReady(env))) return await readThumbBytesFromR2(env, fileId, hasThumb);
+  const row = await readStorageRow(env, fileId);
+  if (row?.thumb_bytes !== null && row?.thumb_bytes !== undefined) return row.thumb_bytes;
+  const measured = await readThumbBytesFromR2(env, fileId, hasThumb);
+  return await casUnknownBytes(env, fileId, "thumb_bytes", measured);
+}
+
+export async function ensureNoteAttachmentBytes(env: Env, noteId: string): Promise<number> {
+  if (!(await storageTableReady(env))) return await noteAttachmentBytes(env, noteId);
+  const row = await readStorageRow(env, noteId);
+  if (row?.attachment_bytes !== null && row?.attachment_bytes !== undefined) {
+    return row.attachment_bytes;
+  }
+  const measured = await noteAttachmentBytes(env, noteId);
+  return await casUnknownBytes(env, noteId, "attachment_bytes", measured);
+}
+
+export async function addNoteAttachmentBytes(
+  env: Env,
+  noteId: string,
+  size: number,
+): Promise<void> {
+  if (!(await storageTableReady(env))) return;
+  // Increment only after the caller has initialized a known counter.
+  // Listing R2 here would race with the object that was just written.
+  const updated = await env.DB.prepare(
+    `UPDATE file_storage_bytes SET attachment_bytes = attachment_bytes + ?
+     WHERE file_id = ? AND attachment_bytes IS NOT NULL`,
+  )
+    .bind(size, noteId)
+    .run();
+  if (!updated.meta.changes) {
+    await markAttachmentBytesUnknown(env, noteId);
+    throw new Error("attachment byte metadata update failed");
+  }
+}
+
+export async function setFileThumbBytes(env: Env, fileId: string, bytes: number): Promise<void> {
+  if (!(await storageTableReady(env))) return;
+  await env.DB.prepare(
+    `INSERT INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes) VALUES (?, ?, NULL)
+     ON CONFLICT(file_id) DO UPDATE SET thumb_bytes = excluded.thumb_bytes`,
+  )
+    .bind(fileId, bytes)
+    .run();
+}
+
+async function backfillUnknownStorage(env: Env, userId: string): Promise<void> {
+  const rows = await env.DB.prepare(
+    `SELECT f.id, f.kind, f.has_thumb, s.thumb_bytes, s.attachment_bytes
+     FROM files f
+     LEFT JOIN file_storage_bytes s ON s.file_id = f.id
+     WHERE f.owner = ? AND (
+       s.file_id IS NULL OR s.thumb_bytes IS NULL
+       OR (f.kind = 'notes' AND s.attachment_bytes IS NULL)
+     )`,
+  )
+    .bind(userId)
+    .all<{
+      id: string;
+      kind: string;
+      has_thumb: number;
+      thumb_bytes: number | null;
+      attachment_bytes: number | null;
+    }>();
+
+  await mapLimit(rows.results ?? [], MEASURE_NOTE_CONCURRENCY, async (row) => {
+    if (row.thumb_bytes === null || row.thumb_bytes === undefined) {
+      await ensureFileThumbBytes(env, row.id, Boolean(row.has_thumb));
+    }
+    if (
+      row.kind === "notes" &&
+      (row.attachment_bytes === null || row.attachment_bytes === undefined)
+    ) {
+      await ensureNoteAttachmentBytes(env, row.id);
+    }
+  });
+}
+
 export async function measureUsage(env: Env, userId: string): Promise<MeasuredUsage> {
+  if (!(await storageTableReady(env))) {
+    throw new QuotaError(503, "hosted quota store is unavailable");
+  }
+  await backfillUnknownStorage(env, userId);
+
   const files = await env.DB.prepare(
-    `SELECT COALESCE(SUM(size_bytes), 0) AS storage_bytes, COUNT(*) AS file_count
-     FROM files WHERE owner = ?`,
+    `SELECT COALESCE(SUM(
+              f.size_bytes + COALESCE(s.thumb_bytes, 0) + COALESCE(s.attachment_bytes, 0)
+            ), 0) AS storage_bytes,
+            COUNT(*) AS file_count
+     FROM files f
+     LEFT JOIN file_storage_bytes s ON s.file_id = f.id
+     WHERE f.owner = ?`,
   )
     .bind(userId)
     .first<{ storage_bytes: number; file_count: number }>();
@@ -198,16 +388,8 @@ export async function measureUsage(env: Env, userId: string): Promise<MeasuredUs
     .bind(userId)
     .first<{ folder_count: number }>();
 
-  const owned = await filesRepo.listAllIdsIncludingTrashed(env, userId);
-  const notes = owned.filter((file) => file.kind === "notes");
-  let attachmentBytes = 0;
-  await mapLimit(notes, MEASURE_NOTE_CONCURRENCY, async (note) => {
-    const bytes = await noteAttachmentBytes(env, note.id);
-    attachmentBytes += bytes;
-  });
-
   return {
-    storageBytes: Number(files?.storage_bytes ?? 0) + attachmentBytes,
+    storageBytes: Number(files?.storage_bytes ?? 0),
     fileCount: Number(files?.file_count ?? 0),
     folderCount: Number(folders?.folder_count ?? 0),
   };

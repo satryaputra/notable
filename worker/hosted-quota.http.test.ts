@@ -287,7 +287,7 @@ function seedIdentity(userId: string, clerkUserId: string, githubId: string, log
 function wipeMembers(): void {
   const owners = `'${ids.alice}', '${ids.bob}', '${ids.owner}'`;
   sql(
-    `DELETE FROM files WHERE owner IN (${owners}); DELETE FROM folders WHERE owner IN (${owners}); DELETE FROM hosted_quota_holds WHERE user_id IN (${owners}); DELETE FROM hosted_quota_usage WHERE user_id IN (${owners});`,
+    `DELETE FROM file_storage_bytes WHERE file_id IN (SELECT id FROM files WHERE owner IN (${owners})); DELETE FROM files WHERE owner IN (${owners}); DELETE FROM folders WHERE owner IN (${owners}); DELETE FROM hosted_quota_holds WHERE user_id IN (${owners}); DELETE FROM hosted_quota_usage WHERE user_id IN (${owners});`,
   );
 }
 
@@ -590,6 +590,190 @@ describe("hosted member quota enforcement", () => {
     expect(await ownedFileCount("user_bob")).toBe(1);
   });
 
+  it("counts thumbnail bytes toward storage and reserves only replacement growth", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Thumb note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.7)),
+    });
+    expect(thumb.status).toBe(200);
+
+    const upload = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.4)),
+    });
+    expect(upload.status).toBe(413);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+
+    const shrunk = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "s".repeat(Math.floor(MB * 0.2)),
+    });
+    expect(shrunk.status).toBe(200);
+
+    const filled = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.75)),
+    });
+    expect(filled.status).toBe(200);
+
+    const tooBig = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "x".repeat(Math.floor(MB * 0.5)),
+    });
+    expect(tooBig.status).toBe(413);
+    const kept = await hosted(`/api/files/${fileId}/thumb`, "user_bob");
+    expect(kept.status).toBe(200);
+    expect(kept.body.length).toBe(Math.floor(MB * 0.2));
+
+    const smaller = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "n".repeat(Math.floor(MB * 0.1)),
+    });
+    expect(smaller.status).toBe(200);
+  });
+
+  it("backfills preexisting attachment and thumbnail bytes from R2", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Legacy", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.45)),
+    });
+    expect(attachment.status).toBe(200);
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(thumb.status).toBe(200);
+
+    sql(`DELETE FROM file_storage_bytes WHERE file_id = '${fileId}'`);
+
+    const extra = await hosted(`/api/files/${fileId}/attachments?name=extra.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(extra.status).toBe(413);
+  });
+
+  it("reclaims thumbnail and attachment bytes after purge", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Purge me", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.5)),
+    });
+    expect(attachment.status).toBe(200);
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(thumb.status).toBe(200);
+
+    const blocked = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(blocked.status).toBe(413);
+
+    const trashed = await hosted(`/api/files/${fileId}`, "user_bob", { method: "DELETE" });
+    expect(trashed.status).toBe(200);
+    const stillBlocked = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(stillBlocked.status).toBe(413);
+
+    const purged = await hosted("/api/items/purge", "user_bob", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(purged.status).toBe(200);
+    const afterPurge = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "b".repeat(Math.floor(MB * 0.3)),
+    });
+    expect(afterPurge.status).toBe(200);
+  });
+
+  it("does not leave a copy when storage metadata cannot be committed", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Original", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    sql(`CREATE TRIGGER reject_copy_bytes BEFORE INSERT ON file_storage_bytes
+         WHEN NEW.file_id != '${fileId}' BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;`);
+    try {
+      const copy = await hosted("/api/items/duplicate", "user_bob", {
+        method: "POST",
+        body: { items: [{ type: "file", id: fileId }] },
+      });
+      expect(copy.status).toBeGreaterThanOrEqual(500);
+      expect(await ownedFileCount("user_bob")).toBe(1);
+    } finally {
+      sql("DROP TRIGGER IF EXISTS reject_copy_bytes");
+    }
+  });
+
+  it("counts duplicate copies by rewritten blobs, images and thumbnails", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Copy me", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.35)),
+    });
+    expect(attachment.status).toBe(200);
+    const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.25)),
+    });
+    expect(thumb.status).toBe(200);
+
+    const copy = await hosted("/api/items/duplicate", "user_bob", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(copy.status).toBe(413);
+    expect(await ownedFileCount("user_bob")).toBe(1);
+  });
+
   it("counts attachments on different notes together", async () => {
     const ids: string[] = [];
     for (const name of ["First", "Second"]) {
@@ -663,6 +847,24 @@ describe("hosted member quota enforcement", () => {
     });
     expect(folderA.status).toBe(200);
     expect(folderB.status).toBe(200);
+
+    const created = await hosted("/api/files", "user_owner", {
+      method: "POST",
+      body: { name: "Owner copy source", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_owner", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: "a".repeat(Math.floor(MB * 0.7)),
+    });
+    expect(attachment.status).toBe(200);
+    const copy = await hosted("/api/items/duplicate", "user_owner", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(copy.status).toBe(200);
   });
 });
 
@@ -696,5 +898,16 @@ describe("self-hosted quota exemption", () => {
       },
     );
     expect(oversizedMemberCap.status).toBe(200);
+
+    const listed = await request(selfHostedWorker, "/api/files", { cookie });
+    const fileId = ((listed.json as { files?: Array<{ id: string }> }).files ?? [])[0]?.id;
+    expect(fileId).toBeTruthy();
+    const thumb = await request(selfHostedWorker, `/api/files/${fileId}/thumb`, {
+      method: "PUT",
+      cookie,
+      headers: { "content-type": "image/svg+xml" },
+      body: "t".repeat(Math.floor(MB * 0.2)),
+    });
+    expect(thumb.status).toBe(200);
   });
 });
