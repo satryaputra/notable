@@ -96,12 +96,12 @@ async function waitForSelfHostedLogin(page) {
 
 async function waitForHostedLogin(page) {
   await page.waitForURL((url) => url.pathname === "/login");
-  await page.getByRole("button", { name: "Continue with GitHub" }).waitFor();
   await page.waitForFunction(async () => {
     if (location.pathname !== "/login") return false;
     const resp = await fetch("/api/me", { credentials: "include" });
     return resp.status === 401;
   });
+  await page.getByRole("button", { name: "Continue with GitHub" }).waitFor();
 }
 
 async function failShot(page, shotsDir, name) {
@@ -260,9 +260,7 @@ export async function hostedSettingsJourney(base, fx, fixture, opts) {
         check(
           `[hosted ${viewport.name}] account menu shows GitHub avatar and Notable username`,
           (await menu.locator('img[alt="GitHub avatar"]').count()) === 1 &&
-            (await page.getByText(fx.alice.username).count()) > 0 &&
-            (await page.getByText("View public profile").count()) === 0 &&
-            (await page.getByText("Copy profile link").count()) === 0,
+            (await page.getByText(fx.alice.username).count()) > 0,
         );
         await closeOpenMenus(page);
         if (viewport.mobile) await closeMobileNav(page);

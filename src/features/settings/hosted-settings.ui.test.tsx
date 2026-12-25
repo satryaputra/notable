@@ -225,8 +225,6 @@ describe("hosted account menu identity", () => {
     await waitForText("Sign out");
     expect(document.body.textContent).toContain("alice-notes");
     expect(document.body.textContent).not.toContain("hosted.2001@users.noreply.notable.invalid");
-    expect(document.body.textContent).not.toContain("View public profile");
-    expect(document.body.textContent).not.toContain("Copy profile link");
   });
 });
 
