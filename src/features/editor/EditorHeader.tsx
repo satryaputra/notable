@@ -143,6 +143,11 @@ export function EditorHeader(props: EditorHeaderProps) {
   const [renaming, setRenaming] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const me = useMe();
+  const exporters = bridge.exporters ?? [];
+  // Download permission governs every visitor export entry point: the
+  // shortcut, the header button, the external nonce and the rendered dialog.
+  const allowExport = isVisitor ? (visitor?.allowDownload ?? false) : true;
+  const availableExporters = allowExport ? exporters : [];
 
   const goBack = useCallback(() => {
     if (!onBack) return;
@@ -156,6 +161,8 @@ export function EditorHeader(props: EditorHeaderProps) {
   canRenameRef.current = canRename;
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
+  const canExportRef = useRef(false);
+  canExportRef.current = allowExport && exporters.length > 0;
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -190,7 +197,7 @@ export function EditorHeader(props: EditorHeaderProps) {
       e.preventDefault();
       e.stopPropagation();
       if (e.shiftKey) {
-        if (bridgeRef.current.exporters?.length) setExportOpen(true);
+        if (canExportRef.current) setExportOpen(true);
         return;
       }
       const save = bridgeRef.current.saveNow;
@@ -227,10 +234,8 @@ export function EditorHeader(props: EditorHeaderProps) {
   useEffect(() => {
     if (exportNonce === seenExportRef.current) return;
     seenExportRef.current = exportNonce;
-    if (bridgeRef.current.exporters?.length) setExportOpen(true);
+    if (canExportRef.current) setExportOpen(true);
   }, [exportNonce]);
-
-  const exporters = bridge.exporters ?? [];
 
   // Responsive breadcrumb: measure the header and the kind's toolbar slot,
   // then pick a collapse level from the width that is really left over.
@@ -342,13 +347,13 @@ export function EditorHeader(props: EditorHeaderProps) {
           <VisitorActions
             visitor={visitor}
             extras={bridge.menuExtras}
-            onExport={exporters.length ? () => setExportOpen(true) : undefined}
+            onExport={availableExporters.length ? () => setExportOpen(true) : undefined}
           />
         ) : (
           <OwnerActions
             {...props}
             onRenameRequest={() => setRenaming(true)}
-            onExportRequest={exporters.length ? () => setExportOpen(true) : undefined}
+            onExportRequest={availableExporters.length ? () => setExportOpen(true) : undefined}
           />
         )}
 
@@ -371,10 +376,10 @@ export function EditorHeader(props: EditorHeaderProps) {
       {props.conflict ? <ConflictBanner {...props.conflict} /> : null}
 
       <ExportDialog
-        open={exportOpen}
+        open={exportOpen && availableExporters.length > 0}
         onOpenChange={setExportOpen}
         fileName={file.name}
-        exporters={exporters}
+        exporters={availableExporters}
       />
     </div>
   );

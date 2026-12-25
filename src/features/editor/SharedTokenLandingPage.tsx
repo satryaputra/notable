@@ -13,41 +13,35 @@
 //
 // We deliberately do NOT do the same redirect for folder shares (a
 // folder share never resolves to a single previewable artifact) or
-// for non-static-site file shares (those need the in-app editor for
-// view/edit semantics). The analogous redirect for folder-share
-// CHILDREN that happen to be static-site files lives in
-// `SharedEditorPage` — it can't run here because the dispatcher
-// doesn't see the child fileId.
+// for non-static-site file shares (those need the in-app read-only
+// viewer). The analogous redirect for folder-share CHILDREN that happen
+// to be static-site files lives in `SharedEditorPage` - it can't run
+// here because the dispatcher doesn't see the child fileId.
 
-import { useQuery } from "@tanstack/react-query";
+import { useRef } from "react";
 import { useParams } from "react-router-dom";
 import { EmptyState } from "@/components/EmptyState";
 import { Surface } from "@/components/Surface";
-import { shares } from "@/lib/api/client";
-import { keys } from "@/lib/api/query-keys";
+import { useSharedPeek } from "@/data/shares";
 import { errorMessage } from "@/lib/errors";
-
 import { SharedEditorPage } from "./SharedEditorPage";
 import SharedFolderPage from "./SharedFolderPage";
 import { SharedStaticSitePreviewRedirect } from "./StaticSitePreviewRedirect";
 
 export function SharedTokenLandingPage() {
   const { token = "" } = useParams<{ token: string }>();
+  const mountedAtRef = useRef(Date.now());
+  const peek = useSharedPeek(token);
+  // Never render a payload cached by a previous mount while the fresh
+  // authorization check is still in flight.
+  const fresh = !!peek.data && peek.dataUpdatedAt >= mountedAtRef.current;
+  const usable = fresh || !peek.isFetching;
 
-  const peek = useQuery({
-    queryKey: keys.publicShare.peek(token),
-    queryFn: () => shares.peek(token),
-    enabled: !!token,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
-
-  // While loading, render nothing — the children show their own
+  // While loading, render nothing - the children show their own
   // skeletons after re-mount, and a top-level skeleton would just flash.
-  if (peek.isPending) return null;
+  if (peek.isPending || (peek.isFetching && !fresh)) return null;
 
-  if (peek.isError) {
+  if (peek.isError || !usable) {
     return (
       <Surface variant="page" className="grid place-items-center px-4">
         <EmptyState

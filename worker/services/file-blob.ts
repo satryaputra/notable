@@ -203,13 +203,12 @@ export async function writeR2Blob(
   });
 }
 
-// ─── Shared PUT pipeline (used by owner + share-token writes) ──────
+// ─── Owner PUT pipeline ─────────────────────────────────────────
 //
-// Owner endpoint and the two share-token write paths (file share write,
-// folder-share child write) all run the same body-validate + R2 write +
-// version bump + JSON response, so the implementation lives in one
-// place. `row` must already be loaded; the caller is responsible for
-// authorization (owner check, share-token resolution, etc.).
+// The owner update endpoint runs body-validate + R2 write + version bump +
+// JSON response in one place. `row` must already be loaded; the caller is
+// responsible for authorization. Share-token writes are rejected before
+// reaching this function.
 export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise<Response> {
   // Static-site manifests are server-managed — owners mutate the site
   // through the dedicated /api/files/:id/assets* endpoints, which keep
@@ -282,10 +281,8 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
 
 // Create a file: one R2 seed blob plus the D1 row, in that order.
 //
-// Used by the owner create endpoint, the owner `.excalidraw` import
-// endpoint, and the folder-share write endpoint (where the share's
-// `owner` is the file's `owner`). `folderId === null` creates at the
-// root level.
+// Used by the owner create endpoint and the owner `.excalidraw` import
+// endpoint. `folderId === null` creates at the root level.
 export async function createFile(
   env: Env,
   owner: string,

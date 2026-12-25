@@ -48,6 +48,20 @@ export function sharedFolderTrail(
   return start >= 0 ? path.slice(start) : [root];
 }
 
+function shareQuery(opts: {
+  rootId?: string | null;
+  folderId?: string | null;
+  layout?: CollectionLayout | null;
+}): string {
+  const params = new URLSearchParams();
+  if (opts.folderId && (!opts.rootId || opts.folderId !== opts.rootId)) {
+    params.set("folder", opts.folderId);
+  }
+  if (opts.layout) params.set("view", shareViewParam(opts.layout));
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
 export function sharedFolderUrl(
   token: string,
   opts: {
@@ -56,13 +70,7 @@ export function sharedFolderUrl(
     layout?: CollectionLayout | null;
   } = {},
 ): string {
-  const params = new URLSearchParams();
-  if (opts.folderId && (!opts.rootId || opts.folderId !== opts.rootId)) {
-    params.set("folder", opts.folderId);
-  }
-  if (opts.layout) params.set("view", shareViewParam(opts.layout));
-  const query = params.toString();
-  return `/share/${encodeURIComponent(token)}${query ? `?${query}` : ""}`;
+  return `/share/${encodeURIComponent(token)}${shareQuery(opts)}`;
 }
 
 export function sharedFileUrl(
@@ -74,13 +82,7 @@ export function sharedFileUrl(
     layout?: CollectionLayout | null;
   } = {},
 ): string {
-  const params = new URLSearchParams();
-  if (opts.folderId && (!opts.rootId || opts.folderId !== opts.rootId)) {
-    params.set("folder", opts.folderId);
-  }
-  if (opts.layout) params.set("view", shareViewParam(opts.layout));
-  const query = params.toString();
-  return `/share/${encodeURIComponent(token)}/files/${encodeURIComponent(fileId)}${query ? `?${query}` : ""}`;
+  return `/share/${encodeURIComponent(token)}/files/${encodeURIComponent(fileId)}${shareQuery(opts)}`;
 }
 
 /**

@@ -7,6 +7,6 @@
 # never touches production.
 
 DEPLOYMENT_MODE=hosted
-HOSTED_DOMAIN=localhost
+HOSTED_DOMAIN=http://localhost:5113
 REGISTRATION_ENABLED=false
 SESSION_SECRET=local-hosted-development-session-secret-not-for-production

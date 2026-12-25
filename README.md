@@ -53,9 +53,8 @@ hosted paid product. Notable keeps multiple drawings and notes in folders on you
   for whiteboards (fullscreen, laser pointer, frames as slides).
   Kinds: Excalidraw, draw.io, **Markdown** via [CodeMirror](https://codemirror.net/)
   with GFM, Mermaid and TeX previews, and **Static sites**.
-- **Share links** for individual files or whole folder subtrees, read or
-  read-write, with optional expiry and downloads, managed from *Files →
-  Shared*.
+- **Share links** for individual files or whole folder subtrees, read-only,
+  with optional expiry and downloads, managed from *Files → Shared*.
 - **Settings** is one page: Profile & password, Appearance (theme,
   editor fonts), Admin (users and invites, admins only) and About.
 - **Email + password auth**, invitation-only signup (invites can carry a
@@ -164,33 +163,47 @@ single-use invite links generated from *Settings → Admin*.
 ## Deployment modes
 
 Notable runs in one of two explicit modes from the same checkout. When
-`DEPLOYMENT_MODE` is omitted it defaults to `self-hosted`.
+`DEPLOYMENT_MODE` is absent it defaults to `self-hosted`. An explicit blank or
+non-canonical value (for example `""`, `"TRUE"` or `" hosted "`) is rejected
+and fails closed.
 
 | Setting | Default / contract |
 | --- | --- |
-| `DEPLOYMENT_MODE` | `self-hosted` when omitted. Set `hosted` explicitly for the hosted edition. Any other value fails closed. |
-| `HOSTED_DOMAIN` | Required in hosted mode: a hostname (optionally with port) or an `http(s)` origin. The Worker rejects every request for a different host. |
+| `DEPLOYMENT_MODE` | Absent defaults to `self-hosted`. Only exact `self-hosted` or `hosted` are accepted; anything else fails closed with `503`. |
+| `HOSTED_DOMAIN` | Required in hosted mode: a hostname (defaults to `https://`) or an explicit origin. `http://` is allowed only for loopback (`localhost`, `127.0.0.1`, `[::1]`) with an explicit port for local development. The Worker validates the request scheme, hostname, port and `Host` header exactly, and rejects a supplied mismatched browser `Origin` on `/api/*`. |
 | `REGISTRATION_ENABLED` | `false` by default; only the exact value `true` opens hosted registration. Production keeps it closed. |
 | `OWNER_GITHUB_ID` | Reserved for the sole hosted Owner identity. Never exposed to the client. |
 | `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted limits with defaults `100` / `10` / `5` / `500` / `100`. Not applied in self-hosted mode. |
+
+All visitor share links are read-only in both editions. Legacy `write` rows
+are normalized to read at runtime and by migration `0005_read_only_shares.sql`;
+token-based writes are rejected by the Worker. Owner-editing in the workspace
+is unchanged.
 
 ### Self-hosted (default)
 
 - `wrangler.toml` contains only self-hosted defaults. It has no official hosted
   domain, no official storage bindings and no secrets. Replace the placeholder
   D1 `database_id` and resource names with your own before deploying.
+- Existing production deployments use the explicit `wrangler.production.toml`
+  (the original self-hosted bindings and `notable.satryaputra.com` custom
+  domain, pinned to `DEPLOYMENT_MODE = "self-hosted"`). `pnpm deploy:production`
+  and the automatic deploy workflow use that config, never the placeholder
+  values in `wrangler.toml`.
 - Admin bootstrap, invitations, password changes, Home and all file types work
   without Clerk credentials or network calls.
 - `GET /api/config` publishes only safe client configuration:
   `{ "mode": "self-hosted", "hostedDomain": null, "registrationEnabled": false }`.
 
-### Hosted (official edition)
+### Hosted (official edition - explicit opt-in only)
 
 - `wrangler.hosted.toml` is the explicit hosted deployment config. It sets
   `DEPLOYMENT_MODE = "hosted"`, `HOSTED_DOMAIN = "notable.satryaputra.com"`,
-  `REGISTRATION_ENABLED = "false"` and the hosted Cloudflare bindings.
+  `REGISTRATION_ENABLED = "false"` and the hosted Cloudflare bindings. It is
+  never deployed by the automatic `main` deployment workflow.
 - The Worker enforces `HOSTED_DOMAIN` before routing, including the SPA and its
-  assets. Wrong-host requests receive `403`. Missing/invalid hosted config
+  assets. Wrong scheme, host, port or `Host` receives `403`, and a mismatched
+  `Origin` on hosted `/api/*` receives `403`. Missing/invalid hosted config
   returns `503` instead of falling back to self-hosted behavior.
 - Hosted mode rejects legacy `inkwell_session` cookies, password login, invite
   peek/acceptance and password changes at the API. It never falls back to local
@@ -198,8 +211,8 @@ Notable runs in one of two explicit modes from the same checkout. When
 - `GET /api/config` exposes only `{ mode, hostedDomain, registrationEnabled }`
   and never includes secrets, raw env or bindings.
 - Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`);
-  deploy with `pnpm deploy:hosted`. The production deployment workflow uses
-  `wrangler.hosted.toml` and keeps registration closed.
+  deploy explicitly with `pnpm deploy:hosted`. CI builds both client variants.
+  Registration stays closed until release checks pass.
 
 ### Isolated hosted local development
 
@@ -212,8 +225,11 @@ Starts the hosted Worker on `http://localhost:8813` and Vite on
 D1/R2 storage under `.wrangler/hosted` (separate from normal local dev's
 `.wrangler/state` and from production) and loads `.dev.vars.hosted.example`
 with `--env-file` instead of your root `.dev.vars`. Local hosted mode uses
-`HOSTED_DOMAIN=localhost` and keeps registration closed. Normal `pnpm dev` /
-`pnpm dev:worker` (ports `3838` / `8888`) remain unchanged.
+`HOSTED_DOMAIN=http://localhost:5113` (the Vite origin, forwarded with the
+browser's Host header) and keeps registration closed. Hosted Vite deliberately
+ignores `WORKER_ORIGIN`, so your normal self-hosted override cannot point it at
+the default local Worker or data. Normal `pnpm dev` / `pnpm dev:worker` (ports
+`3838` / `8888`) remain unchanged.
 
 You can also manage the isolated hosted local data explicitly with
 `pnpm db:migrate:hosted:local` and `pnpm db:migrations:list:hosted:local`, and
@@ -231,12 +247,29 @@ See [`package.json`](./package.json) for the full script list.
 ```bash
 pnpm test     # vitest: keymap, fuzzy matcher, selection, upload classifier, naming, trash maths…
 pnpm smoke    # Playwright end-to-end smoke against a running `pnpm dev` + `pnpm dev:worker`
+
+# Self-contained read-only sharing acceptance (isolated temp build/Worker/data,
+# HTTP + Playwright, both deployment modes; screenshots in an OS temp dir):
+node scripts/acceptance-14-read-only-sharing.mjs
+node scripts/acceptance-14-read-only-sharing.mjs --http-only
+
+# Self-contained shared-folder navigation journey (desktop + mobile, Grid + List,
+# header Back + browser Back; isolated temp build/Worker/data):
+node scripts/journey-shared-folder-navigation.mjs
 ```
 
 `pnpm test` includes Worker HTTP acceptance tests for deployment modes
-(`worker/deployment.http.test.ts`) that run the Worker against disposable local
-D1 and R2 bindings. `pnpm build` and `pnpm build:hosted` build the two client
-variants.
+(`worker/deployment.http.test.ts`) and the pre-0005 upgrade rehearsal
+(`worker/share-upgrade.http.test.ts`) that run the Worker against disposable
+local D1 and R2 bindings. `pnpm build` and `pnpm build:hosted` build the two
+client variants.
+
+Both share scripts create their own temp build, D1/R2 state, generated env
+file with synthetic credentials and local Worker, and clean up only their own
+temp state and processes. They never read the root `.dev.vars` or contact a
+remote URL. Optional `ACCEPTANCE_14_SHOTS` / `JOURNEY_SHOTS` select an output
+directory that is preserved (never deleted); otherwise a fresh OS temp child
+directory is created and printed.
 
 `pnpm smoke` walks the redesigned UI (Home, creation, Recents, projects,
 folder pages, Files hub, Settings → Admin, uploads) and logs in with `SMOKE_EMAIL` / `SMOKE_PASSWORD` (falling back to
@@ -268,6 +301,26 @@ its children up to the parent. Now the **whole subtree goes to Trash**, and
 it can be restored for 30 days. `DELETE /api/files/:id` and
 `DELETE /api/folders/:id` also move items to Trash rather than deleting them
 permanently.
+
+## Upgrading to read-only shares (migration 0005)
+
+Migration `drizzle/0005_read_only_shares.sql` normalizes legacy `write` share
+grants to `read` while preserving token URLs, targets, ownership, labels,
+expiry, revocation and download settings. The Worker also enforces read-only
+at runtime, so an unmigrated legacy row can never write.
+
+Existing self-hosted installs must keep their existing D1/R2 bindings and
+secrets while upgrading: retain your current `database_id`, `bucket_name`,
+route and Worker secrets in your deployment config (the live production config
+is `wrangler.production.toml`); do **not** replace them with the placeholder
+values in `wrangler.toml`. Back up D1, then apply migrations before deploying
+the new Worker:
+
+```bash
+pnpm db:migrations:list:production:remote
+pnpm db:migrate:production:remote
+pnpm deploy:production
+```
 
 ## Costs
 

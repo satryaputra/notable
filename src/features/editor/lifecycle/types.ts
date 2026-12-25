@@ -7,8 +7,8 @@ export type EditorSaveStatus = "dirty" | "saving" | "saved" | "error";
 
 /**
  * Transport interface the lifecycle calls into. The editor wires this
- * to its specific persistence client (owner `files.save`, share-token
- * `shares.save`, etc.).
+ * to its specific persistence client (owner `files.save`; read-only
+ * visitor sessions use a no-op save).
  */
 export interface SaveLifecycleTransport<TBlob, TLoaded> {
   /** Persist the blob. Throw `ApiError(409)` on optimistic-concurrency conflict. */

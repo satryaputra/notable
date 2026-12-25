@@ -2,19 +2,30 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_HOSTED_LIMITS,
   isHostAllowed,
+  isOriginAllowed,
   publicDeploymentConfig,
   resolveDeploymentConfig,
 } from "./deployment";
 
 describe("resolveDeploymentConfig", () => {
-  it("defaults to self-hosted when DEPLOYMENT_MODE is absent or blank", () => {
-    for (const env of [{}, { DEPLOYMENT_MODE: "" }, { DEPLOYMENT_MODE: "   " }]) {
-      const result = resolveDeploymentConfig(env);
-      expect(result.ok).toBe(true);
-      if (!result.ok) throw new Error(result.message);
-      expect(result.config.mode).toBe("self-hosted");
-      expect(result.config.hostedDomain).toBeNull();
-      expect(result.config.registrationEnabled).toBe(false);
+  it("defaults to self-hosted only when DEPLOYMENT_MODE is absent", () => {
+    const result = resolveDeploymentConfig({});
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.config.mode).toBe("self-hosted");
+    expect(result.config.hostedDomain).toBeNull();
+    expect(result.config.hostedOrigin).toBeNull();
+    expect(result.config.registrationEnabled).toBe(false);
+  });
+
+  it("rejects explicit blank or non-canonical DEPLOYMENT_MODE values", () => {
+    for (const value of ["", "   ", "SELF-HOSTED", "Hosted", " self-hosted ", "hosted "]) {
+      const result = resolveDeploymentConfig({ DEPLOYMENT_MODE: value });
+      expect(result).toMatchObject({
+        ok: false,
+        mode: null,
+        reason: "invalid_mode",
+      });
     }
   });
 
@@ -28,6 +39,7 @@ describe("resolveDeploymentConfig", () => {
     if (!result.ok) throw new Error(result.message);
     expect(result.config.mode).toBe("self-hosted");
     expect(result.config.hostedDomain).toBeNull();
+    expect(result.config.hostedOrigin).toBeNull();
     expect(result.config.registrationEnabled).toBe(false);
   });
 
@@ -40,14 +52,17 @@ describe("resolveDeploymentConfig", () => {
     if (!result.ok) throw new Error(result.message);
     expect(result.config.mode).toBe("hosted");
     expect(result.config.hostedDomain).toBe("notable.satryaputra.com");
+    expect(result.config.hostedOrigin).toBe("https://notable.satryaputra.com");
     expect(result.config.registrationEnabled).toBe(false);
     expect(result.config.limits).toEqual(DEFAULT_HOSTED_LIMITS);
   });
 
-  it("only opens hosted registration for an explicit true value", () => {
+  it("only opens hosted registration for the exact value true", () => {
     for (const [value, expected] of [
       ["true", true],
-      ["TRUE", true],
+      ["TRUE", false],
+      ["True", false],
+      [" true ", false],
       ["false", false],
       ["1", false],
       ["yes", false],
@@ -64,14 +79,24 @@ describe("resolveDeploymentConfig", () => {
     }
   });
 
-  it("normalizes a hosted domain written as a URL", () => {
-    const result = resolveDeploymentConfig({
+  it("normalizes a hosted domain written as a URL and keeps its protocol", () => {
+    const https = resolveDeploymentConfig({
       DEPLOYMENT_MODE: "hosted",
       HOSTED_DOMAIN: "  HTTPS://Notable.Satryaputra.com:443/  ",
     });
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error(result.message);
-    expect(result.config.hostedDomain).toBe("notable.satryaputra.com");
+    expect(https.ok).toBe(true);
+    if (!https.ok) throw new Error(https.message);
+    expect(https.config.hostedDomain).toBe("notable.satryaputra.com");
+    expect(https.config.hostedOrigin).toBe("https://notable.satryaputra.com");
+
+    const local = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: "http://localhost:5113",
+    });
+    expect(local.ok).toBe(true);
+    if (!local.ok) throw new Error(local.message);
+    expect(local.config.hostedDomain).toBe("localhost:5113");
+    expect(local.config.hostedOrigin).toBe("http://localhost:5113");
   });
 
   it("rejects an unknown deployment mode instead of falling back to self-hosted", () => {
@@ -105,6 +130,8 @@ describe("resolveDeploymentConfig", () => {
     "notable satryaputra.com",
     "notable.satryaputra.com:0",
     "https://notable.satryaputra.com?x=1",
+    "http://notable.satryaputra.com",
+    "ftp://notable.satryaputra.com",
   ])("fails closed when HOSTED_DOMAIN is invalid: %s", (domain) => {
     const result = resolveDeploymentConfig({
       DEPLOYMENT_MODE: "hosted",
@@ -158,10 +185,17 @@ describe("isHostAllowed", () => {
     expect(isHostAllowed(selfHosted(), new URL("https://example.com/"), "example.com")).toBe(true);
   });
 
-  it("allows only the configured hosted host", () => {
+  it("allows only the exact configured https host and default port", () => {
     const config = hosted("notable.satryaputra.com");
     expect(
       isHostAllowed(config, new URL("https://notable.satryaputra.com/"), "notable.satryaputra.com"),
+    ).toBe(true);
+    expect(
+      isHostAllowed(
+        config,
+        new URL("https://notable.satryaputra.com/"),
+        "NOTABLE.SATRYAPUTRA.COM:443",
+      ),
     ).toBe(true);
     expect(
       isHostAllowed(config, new URL("https://NOTABLE.SATRYAPUTRA.COM/"), "notable.satryaputra.com"),
@@ -183,17 +217,84 @@ describe("isHostAllowed", () => {
     ).toBe(false);
   });
 
-  it("rejects a request whose Host header disagrees with the configured domain", () => {
+  it("rejects a mismatched scheme or port on the request URL", () => {
     const config = hosted("notable.satryaputra.com");
+    expect(
+      isHostAllowed(config, new URL("http://notable.satryaputra.com/"), "notable.satryaputra.com"),
+    ).toBe(false);
+    expect(
+      isHostAllowed(
+        config,
+        new URL("https://notable.satryaputra.com:8443/"),
+        "notable.satryaputra.com:8443",
+      ),
+    ).toBe(false);
+  });
+
+  it("rejects a missing or mismatched Host header", () => {
+    const config = hosted("notable.satryaputra.com");
+    expect(isHostAllowed(config, new URL("https://notable.satryaputra.com/"), null)).toBe(false);
+    expect(isHostAllowed(config, new URL("https://notable.satryaputra.com/"), "")).toBe(false);
     expect(isHostAllowed(config, new URL("https://notable.satryaputra.com/"), "example.com")).toBe(
       false,
     );
+    expect(
+      isHostAllowed(
+        config,
+        new URL("https://notable.satryaputra.com/"),
+        "notable.satryaputra.com:80",
+      ),
+    ).toBe(false);
   });
 
-  it("matches an optional port when the hosted domain includes one", () => {
-    const config = hosted("localhost:8813");
+  it("matches an explicit local development port and scheme", () => {
+    const config = hosted("http://localhost:8813");
     expect(isHostAllowed(config, new URL("http://localhost:8813/"), "localhost:8813")).toBe(true);
     expect(isHostAllowed(config, new URL("http://localhost:9999/"), "localhost:9999")).toBe(false);
+    expect(isHostAllowed(config, new URL("https://localhost:8813/"), "localhost:8813")).toBe(false);
+  });
+});
+
+describe("isOriginAllowed", () => {
+  const hosted = (domain: string) => {
+    const result = resolveDeploymentConfig({ DEPLOYMENT_MODE: "hosted", HOSTED_DOMAIN: domain });
+    if (!result.ok) throw new Error(result.message);
+    return result.config;
+  };
+  const selfHosted = () => {
+    const result = resolveDeploymentConfig({});
+    if (!result.ok) throw new Error(result.message);
+    return result.config;
+  };
+
+  it("accepts absent and matching hosted origins", () => {
+    const config = hosted("notable.satryaputra.com");
+    expect(isOriginAllowed(config, null)).toBe(true);
+    expect(isOriginAllowed(config, undefined)).toBe(true);
+    expect(isOriginAllowed(config, "")).toBe(true);
+    expect(isOriginAllowed(config, "https://notable.satryaputra.com")).toBe(true);
+    expect(isOriginAllowed(config, "HTTPS://NOTABLE.SATRYAPUTRA.COM")).toBe(true);
+  });
+
+  it("rejects mismatched or malformed hosted origins", () => {
+    const config = hosted("notable.satryaputra.com");
+    expect(isOriginAllowed(config, "https://example.com")).toBe(false);
+    expect(isOriginAllowed(config, "http://notable.satryaputra.com")).toBe(false);
+    expect(isOriginAllowed(config, "https://notable.satryaputra.com:8443")).toBe(false);
+    expect(isOriginAllowed(config, "https://notable.satryaputra.com/")).toBe(false);
+    expect(isOriginAllowed(config, "https://notable.satryaputra.com/path")).toBe(false);
+    expect(isOriginAllowed(config, "null")).toBe(false);
+    expect(isOriginAllowed(config, "not-an-origin")).toBe(false);
+  });
+
+  it("accepts the local Vite origin configured for hosted development", () => {
+    const config = hosted("http://localhost:5113");
+    expect(isOriginAllowed(config, "http://localhost:5113")).toBe(true);
+    expect(isOriginAllowed(config, "http://localhost:3838")).toBe(false);
+  });
+
+  it("does not restrict self-hosted origins", () => {
+    expect(isOriginAllowed(selfHosted(), "https://anything.example")).toBe(true);
   });
 });
 
@@ -211,7 +312,7 @@ describe("publicDeploymentConfig", () => {
   it("publishes only safe client configuration for hosted mode", () => {
     const result = resolveDeploymentConfig({
       DEPLOYMENT_MODE: "hosted",
-      HOSTED_DOMAIN: "notable.satryaputra.com",
+      HOSTED_DOMAIN: "http://localhost:5113",
       REGISTRATION_ENABLED: "false",
       OWNER_GITHUB_ID: "123456",
     });
@@ -219,7 +320,7 @@ describe("publicDeploymentConfig", () => {
     const published = publicDeploymentConfig(result.config);
     expect(published).toEqual({
       mode: "hosted",
-      hostedDomain: "notable.satryaputra.com",
+      hostedDomain: "localhost:5113",
       registrationEnabled: false,
     });
     expect(Object.keys(published).sort()).toEqual(["hostedDomain", "mode", "registrationEnabled"]);

@@ -341,6 +341,30 @@ export interface FolderSharePayload {
   files: FileMeta[];
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Runtime discriminant for `/api/share/:token` folder payloads. */
+export function isFolderSharePayload(value: unknown): value is FolderSharePayload {
+  if (!isRecord(value)) return false;
+  const share = value.share;
+  const root = value.root;
+  return (
+    isRecord(share) &&
+    typeof share.token === "string" &&
+    typeof share.allowDownload === "boolean" &&
+    isRecord(root) &&
+    typeof root.id === "string" &&
+    Array.isArray(value.folders) &&
+    Array.isArray(value.files)
+  );
+}
+
+export type ShareTarget =
+  | { type: "file"; file: LoadedFile }
+  | { type: "folder"; payload: FolderSharePayload };
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -792,10 +816,9 @@ export const shares = {
   // ── Public token operations (file shares) ─────────────────────────
   // Visitor links are read-only: there is no token write method here.
   async load(token: string): Promise<LoadedFile> {
-    const resp = await fetch(`/api/share/${token}`, { credentials: "include" });
-    if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
-    const allowDownload = resp.headers.get("x-share-allow-download") === "1";
-    return readFileResponse(resp, "read", allowDownload);
+    const target = await fetchShareTarget(token);
+    if (target.type !== "file") throw new ApiError(404, "this link is not a file share");
+    return target.file;
   },
 
   downloadUrl: (token: string) => `/api/share/${token}/download`,
@@ -807,23 +830,14 @@ export const shares = {
    * Resolves a token without committing to file/folder semantics. The
    * `targetType` header from the worker tells us which page to render.
    */
-  async peek(
-    token: string,
-  ): Promise<{ type: "file"; file: LoadedFile } | { type: "folder"; payload: FolderSharePayload }> {
-    const resp = await fetch(`/api/share/${token}`, { credentials: "include" });
-    if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
-    const targetType = resp.headers.get("x-share-target-type") || "file";
-    if (targetType === "folder") {
-      const payload = (await resp.json()) as FolderSharePayload;
-      return { type: "folder", payload };
-    }
-    const allowDownload = resp.headers.get("x-share-allow-download") === "1";
-    const file = await readFileResponse(resp, "read", allowDownload);
-    return { type: "file", file };
-  },
+  peek: (token: string): Promise<ShareTarget> => fetchShareTarget(token),
 
   // ── Public token operations (folder shares) ───────────────────────
-  loadFolder: (token: string) => request<FolderSharePayload>(`/api/share/${token}`),
+  async loadFolder(token: string): Promise<FolderSharePayload> {
+    const target = await fetchShareTarget(token);
+    if (target.type !== "folder") throw new ApiError(404, "this link is not a folder share");
+    return target.payload;
+  },
 
   async loadFolderFile(token: string, fileId: string): Promise<LoadedFile> {
     const resp = await fetch(`/api/share/${token}/files/${fileId}`, {
@@ -831,7 +845,9 @@ export const shares = {
     });
     if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
     const allowDownload = resp.headers.get("x-share-allow-download") === "1";
-    return readFileResponse(resp, "read", allowDownload);
+    const file = await readFileResponse(resp, "read", allowDownload);
+    if (!file.meta.id) throw new ApiError(resp.status, "invalid shared file response");
+    return file;
   },
 
   folderFileThumbUrl: (token: string, fileId: string) =>
@@ -852,6 +868,26 @@ export const shares = {
 };
 
 // ─── Internal helpers ─────────────────────────────────────────────────
+async function fetchShareTarget(token: string): Promise<ShareTarget> {
+  const resp = await fetch(`/api/share/${token}`, { credentials: "include" });
+  if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
+  const targetType = resp.headers.get("x-share-target-type");
+  if (targetType === "folder") {
+    const payload: unknown = await resp.json();
+    if (!isFolderSharePayload(payload)) {
+      throw new ApiError(resp.status, "invalid shared folder response");
+    }
+    return { type: "folder", payload };
+  }
+  if (targetType && targetType !== "file") {
+    throw new ApiError(resp.status, "invalid share response");
+  }
+  const allowDownload = resp.headers.get("x-share-allow-download") === "1";
+  const file = await readFileResponse(resp, "read", allowDownload);
+  if (!file.meta.id) throw new ApiError(resp.status, "invalid shared file response");
+  return { type: "file", file };
+}
+
 async function readFileResponse(
   resp: Response,
   permission: "read" | "write",

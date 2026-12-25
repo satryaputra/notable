@@ -77,10 +77,33 @@ interface DrawioMessage {
 
 interface DrawioWindow extends Window {
   editorUi?: {
-    editor?: { graph?: { setEnabled?: (enabled: boolean) => void } };
+    editor?: {
+      graph?: {
+        setEnabled?: (enabled: boolean) => void;
+        setPanning?: (enabled: boolean) => void;
+        panningHandler?: {
+          ignoreCell?: boolean;
+          useLeftButtonForPanning?: boolean;
+          usePopupTrigger?: boolean;
+        };
+      };
+    };
     updateUi?: () => void;
   };
 }
+
+// Visitor-only overrides: hide drawio's editing toolbars/sidebars while
+// leaving the diagram canvas visible for pan/zoom.
+const VISITOR_CSS = `
+.geToolbarContainer,
+.geMenubarContainer,
+.geSidebarContainer,
+.geFormatContainer,
+.geTabContainer,
+.geStatusContainer {
+  display: none !important;
+}
+`;
 
 // 8s thumbnail debounce — used ONLY for the on-init backfill path
 // (a file the server has no thumb for yet). Drawio needs a few
@@ -280,11 +303,11 @@ html body.geEditor { background: ${bg}; }
 `;
 }
 
-function ensureStylesheet(doc: Document) {
+function ensureStylesheet(doc: Document, readOnly = false) {
   if (doc.getElementById(MENUBAR_STYLE_ID)) return;
   const style = doc.createElement("style");
   style.id = MENUBAR_STYLE_ID;
-  style.textContent = themeCss() + MENUBAR_CSS;
+  style.textContent = themeCss() + MENUBAR_CSS + (readOnly ? VISITOR_CSS : "");
   doc.head.appendChild(style);
 }
 
@@ -335,6 +358,29 @@ export default function DrawioEditor({
     },
     [targetOrigin],
   );
+
+  // draw.io enables the graph asynchronously in its embed message handler
+  // (`setGraphEnabled(true)` before the diagram is parsed), so applying this
+  // synchronously after `load` is posted is not enough. Re-apply it whenever
+  // draw.io reports that a diagram finished loading (initial load and reload).
+  const enforceReadOnly = useCallback(() => {
+    if (!readOnly) return;
+    const win = iframeRef.current?.contentWindow as DrawioWindow | null;
+    try {
+      const graph = win?.editorUi?.editor?.graph;
+      graph?.setEnabled?.(false);
+      // Keep the reader able to move around the diagram with a plain drag.
+      if (graph?.panningHandler) {
+        graph.panningHandler.ignoreCell = true;
+        graph.panningHandler.useLeftButtonForPanning = true;
+        graph.panningHandler.usePopupTrigger = false;
+      }
+      graph?.setPanning?.(true);
+      win?.editorUi?.updateUi?.();
+    } catch {
+      // Cross-origin or older drawio build: the canvas stays non-persistent.
+    }
+  }, [readOnly]);
 
   // Ask drawio to export the current diagram as SVG. The reply lands
   // in the `onMessage` handler as `{ event: 'export', format: 'svg',
@@ -489,7 +535,7 @@ export default function DrawioEditor({
         // its UI (`init` fires after the DOM exists). Also done on the
         // iframe `load` event to minimise the flash of stock colours.
         const initDoc = iframeRef.current?.contentDocument;
-        if (initDoc) ensureStylesheet(initDoc);
+        if (initDoc) ensureStylesheet(initDoc, readOnly);
         // Keystrokes inside the iframe never reach the parent window:
         // forward the editor chords (save, export, palette, shortcut
         // sheet) so they behave like in every other editor.
@@ -506,17 +552,6 @@ export default function DrawioEditor({
           noSaveBtn: 1,
           noExitBtn: 1,
         });
-        if (readOnly) {
-          // Share visitors get a read-only canvas: pan/zoom stay available,
-          // but drawio's editing gestures and mutation actions are disabled.
-          const win = iframeRef.current?.contentWindow as DrawioWindow | null;
-          try {
-            win?.editorUi?.editor?.graph?.setEnabled?.(false);
-            win?.editorUi?.updateUi?.();
-          } catch {
-            // Cross-origin or older drawio build: the canvas stays non-persistent.
-          }
-        }
         // Backfill: if the server has no thumb for this file yet,
         // schedule one so opening an existing file (no edits required)
         // generates a preview. The 8s debounce gives drawio time to
@@ -527,6 +562,13 @@ export default function DrawioEditor({
         if (!loaded.meta.hasThumb && !readOnly && saveThumb) {
           debouncedThumb();
         }
+        return;
+      }
+
+      if (msg.event === "load") {
+        // draw.io has finished parsing/loading the diagram (and has already
+        // re-enabled its edit graph), so lock it now for visitor sessions.
+        enforceReadOnly();
         return;
       }
 
@@ -550,6 +592,8 @@ export default function DrawioEditor({
           window.clearTimeout(pending.timer);
           if (msg.data) pending.resolve(msg.data);
           else pending.reject(new Error(msg.error || "draw.io returned an empty export"));
+          // draw.io re-enables its graph while rendering exports; lock it again.
+          enforceReadOnly();
           return;
         }
       }
@@ -575,6 +619,7 @@ export default function DrawioEditor({
           .catch(() => {
             thumbFpRef.current = previousFp;
           });
+        enforceReadOnly();
       }
     }
 
@@ -582,6 +627,7 @@ export default function DrawioEditor({
     return () => window.removeEventListener("message", onMessage);
   }, [
     debouncedThumb,
+    enforceReadOnly,
     lifecycle,
     loaded.meta.hasThumb,
     loaded.meta.name,
@@ -740,7 +786,7 @@ export default function DrawioEditor({
       requestLeave,
       exporters,
       toolbar:
-        drawioStyle === "classic" ? (
+        drawioStyle === "classic" && !readOnly ? (
           <DrawioSidebarToggles iframe={ready ? iframeRef.current : null} />
         ) : undefined,
     }),
@@ -773,7 +819,7 @@ export default function DrawioEditor({
           allow="clipboard-read; clipboard-write"
           onLoad={(e) => {
             const doc = e.currentTarget.contentDocument;
-            if (doc?.head) ensureStylesheet(doc);
+            if (doc?.head) ensureStylesheet(doc, readOnly);
           }}
         />
         {ready ? null : (

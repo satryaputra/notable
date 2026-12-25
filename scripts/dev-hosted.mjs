@@ -9,9 +9,14 @@
 // bindings: wrangler dev runs with --local, and --env-file selects
 // .dev.vars.hosted.example instead of a developer's root .dev.vars.
 //
-// The Worker's hosted domain is `localhost` for local development and
+// The Worker's hosted domain is http://localhost:5113 (the Vite origin, which
+// the hosted Vite proxy forwards with the browser's Host header) and
 // REGISTRATION_ENABLED stays false. Apply schema migrations automatically
 // before starting.
+//
+// Child processes are stopped as a process tree (Windows taskkill /T) with a
+// bounded shutdown so Ctrl+C or an early exit never leaves Wrangler/Vite
+// running.
 
 // biome-ignore-all lint/suspicious/noConsole: CLI script reports to stdout
 import { spawn, spawnSync } from "node:child_process";
@@ -37,6 +42,11 @@ const childEnv = {
   NOTABLE_WORKER_PORT: WORKER_PORT,
   NOTABLE_DEV_PORT: WEB_PORT,
 };
+// Hosted dev always targets its own isolated Worker; drop a developer's
+// self-hosted override and remote credentials.
+delete childEnv.WORKER_ORIGIN;
+delete childEnv.CLOUDFLARE_API_TOKEN;
+delete childEnv.CLOUDFLARE_ACCOUNT_ID;
 
 if (!existsSync(path.join(ASSETS_DIR, "index.html"))) {
   mkdirSync(ASSETS_DIR, { recursive: true });
@@ -67,22 +77,115 @@ const migrate = spawnSync(
   ],
   { cwd: ROOT, env: childEnv, stdio: "inherit" },
 );
-if (migrate.status !== 0) {
+if (migrate.error || migrate.status !== 0) {
+  if (migrate.error) console.error(String(migrate.error.message ?? migrate.error));
   process.exit(migrate.status ?? 1);
 }
 
+const children = new Set();
+let shuttingDown = false;
+
+function killTree(child, signal) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+      stdio: "ignore",
+      timeout: 3000,
+    });
+  } else {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      try {
+        child.kill(signal);
+      } catch {
+        // already gone
+      }
+    }
+  }
+}
+
+function shutdown(code = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const active = [...children].filter((child) => child.exitCode === null);
+  for (const child of active) killTree(child, "SIGTERM");
+  if (active.length === 0) {
+    process.exit(code);
+    return;
+  }
+
+  let remaining = active.length;
+  for (const child of active) {
+    child.once("exit", () => {
+      remaining -= 1;
+      if (remaining === 0) {
+        clearTimeout(forceTimer);
+        process.exit(code);
+      }
+    });
+  }
+  const forceTimer = setTimeout(() => {
+    for (const child of active) killTree(child, "SIGKILL");
+    setTimeout(() => process.exit(code), 500);
+  }, 3000);
+  forceTimer.unref();
+}
+
+const spawnChild = (command, args, label) => {
+  const child = spawn(process.execPath, [command, ...args], {
+    cwd: ROOT,
+    env: childEnv,
+    stdio: "inherit",
+    detached: process.platform !== "win32",
+  });
+  children.add(child);
+  child.on("exit", (code) => {
+    children.delete(child);
+    if (!shuttingDown) {
+      console.error(`${label} exited with code ${code ?? 1}`);
+      shutdown(code ?? 1);
+    }
+  });
+  child.on("error", (error) => {
+    if (!shuttingDown) {
+      console.error(`${label} failed to start: ${String(error.message ?? error)}`);
+      shutdown(1);
+    }
+  });
+  return child;
+};
+
+process.on("SIGINT", () => shutdown(0));
+process.on("SIGTERM", () => shutdown(0));
+process.on("uncaughtException", (error) => {
+  console.error(`Hosted dev error: ${String(error.message ?? error)}`);
+  shutdown(1);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error(`Hosted dev error: ${String(reason?.message ?? reason)}`);
+  shutdown(1);
+});
+
 console.log(`Starting hosted Worker on http://localhost:${WORKER_PORT} ...`);
-const worker = spawn(
-  process.execPath,
+spawnChild(
+  WRANGLER_BIN,
   [
-    WRANGLER_BIN,
     "dev",
     "--config",
     CONFIG,
     "--env-file",
     ENV_FILE,
-    "--host",
-    "localhost",
+    // Overrides the production [vars] value in wrangler.hosted.toml and tracks
+    // NOTABLE_HOSTED_WEB_PORT so the Vite origin always matches exactly.
+    "--var",
+    `HOSTED_DOMAIN:http://localhost:${WEB_PORT}`,
+    // wrangler.hosted.toml declares the production custom domain; in local
+    // mode act as the Vite origin so the Worker's exact-origin check matches.
+    "--local-upstream",
+    `localhost:${WEB_PORT}`,
+    "--ip",
+    "127.0.0.1",
     "--port",
     WORKER_PORT,
     "--persist-to",
@@ -90,37 +193,8 @@ const worker = spawn(
     "--local",
     "--show-interactive-dev-session=false",
   ],
-  { cwd: ROOT, env: childEnv, stdio: "inherit" },
+  "Hosted Worker",
 );
 
 console.log(`Starting hosted web client on http://localhost:${WEB_PORT} ...`);
-const web = spawn(process.execPath, [VITE_BIN, "--mode", "hosted", "--port", WEB_PORT], {
-  cwd: ROOT,
-  env: childEnv,
-  stdio: "inherit",
-});
-
-let shuttingDown = false;
-function shutdown(code = 0) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  for (const child of [worker, web]) {
-    if (!child.killed) child.kill();
-  }
-  setTimeout(() => process.exit(code), 250);
-}
-
-process.on("SIGINT", () => shutdown(0));
-process.on("SIGTERM", () => shutdown(0));
-worker.on("exit", (code) => {
-  if (!shuttingDown) {
-    console.error(`Hosted Worker exited with code ${code ?? 1}`);
-    shutdown(code ?? 1);
-  }
-});
-web.on("exit", (code) => {
-  if (!shuttingDown) {
-    console.error(`Hosted web client exited with code ${code ?? 1}`);
-    shutdown(code ?? 1);
-  }
-});
+spawnChild(VITE_BIN, ["--mode", "hosted", "--port", WEB_PORT], "Hosted web client");

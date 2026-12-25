@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,6 @@ const ROOT = process.cwd();
 const WRANGLER_BIN = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 const WRANGLER_CONFIG = path.join(ROOT, "wrangler.toml");
 
-const HOSTED_DOMAIN = "notable.satryaputra.com";
 const ADMIN_EMAIL = "admin@http-test.local";
 const ADMIN_PASSWORD = "admin-password-123";
 const MEMBER_EMAIL = "member@http-test.local";
@@ -83,8 +83,14 @@ function getFreePort(): Promise<number> {
   });
 }
 
-async function startWorker(vars: Record<string, string>): Promise<Unstable_DevWorker> {
+type WorkerVars = Record<string, string> | ((port: number) => Record<string, string>);
+
+async function startWorker(
+  vars: WorkerVars,
+  opts: { localProtocol?: "http" | "https" } = {},
+): Promise<Unstable_DevWorker> {
   const port = await getFreePort();
+  const resolvedVars = typeof vars === "function" ? vars(port) : vars;
   return await unstable_dev(path.join(ROOT, "worker", "index.ts"), {
     config: WRANGLER_CONFIG,
     envFiles: [emptyEnvFile],
@@ -92,7 +98,8 @@ async function startWorker(vars: Record<string, string>): Promise<Unstable_DevWo
     assets: assetsDir,
     port,
     local: true,
-    vars,
+    localProtocol: opts.localProtocol ?? "http",
+    vars: resolvedVars,
     logLevel: "none",
     experimental: {
       disableExperimentalWarning: true,
@@ -107,6 +114,7 @@ interface RequestOptions {
   headers?: Record<string, string>;
   body?: unknown;
   cookie?: string;
+  protocol?: "http" | "https";
 }
 
 interface HttpResult {
@@ -121,6 +129,8 @@ function request(
   pathname: string,
   options: RequestOptions = {},
 ): Promise<HttpResult> {
+  const protocol = options.protocol ?? "http";
+  const transport = protocol === "https" ? https : http;
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { ...(options.headers ?? {}) };
     if (options.host) headers.host = options.host;
@@ -133,13 +143,14 @@ function request(
       headers["content-length"] = String(Buffer.byteLength(payload));
     }
 
-    const req = http.request(
+    const req = transport.request(
       {
         host: "127.0.0.1",
         port: worker.port,
         path: pathname,
         method: options.method ?? "GET",
         headers,
+        rejectUnauthorized: false,
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -317,17 +328,23 @@ describe("self-hosted mode (T01)", () => {
   });
 });
 
-describe("hosted mode (T02)", () => {
+describe("hosted mode on a local loopback origin (T02)", () => {
   let worker: Unstable_DevWorker;
+  let host = "";
+  let origin = "";
 
   beforeAll(async () => {
-    worker = await startWorker({
-      DEPLOYMENT_MODE: "hosted",
-      HOSTED_DOMAIN,
-      REGISTRATION_ENABLED: "false",
-      SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
-      SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
-      SESSION_SECRET,
+    worker = await startWorker((port) => {
+      host = `localhost:${port}`;
+      origin = `http://${host}`;
+      return {
+        DEPLOYMENT_MODE: "hosted",
+        HOSTED_DOMAIN: origin,
+        REGISTRATION_ENABLED: "false",
+        SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
+        SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
+        SESSION_SECRET,
+      };
     });
   }, 120_000);
 
@@ -335,48 +352,71 @@ describe("hosted mode (T02)", () => {
     await worker?.stop();
   });
 
-  it("serves only safe client configuration on the configured host", async () => {
-    const config = await request(worker, "/api/config", { host: HOSTED_DOMAIN });
+  it("serves only safe client configuration on the configured origin", async () => {
+    const config = await request(worker, "/api/config", { host });
     expect(config.status).toBe(200);
     expect(config.json).toEqual({
       mode: "hosted",
-      hostedDomain: HOSTED_DOMAIN,
+      hostedDomain: host,
       registrationEnabled: false,
     });
     expect(config.body).not.toContain(ADMIN_PASSWORD);
     expect(config.body).not.toContain(SESSION_SECRET);
   });
 
-  it("rejects password login and never bootstraps a local admin", async () => {
-    const before = userCount();
-    const existing = await request(worker, "/api/auth/login", {
+  it("rejects mismatched browser Origin while keeping same-origin and absent Origin", async () => {
+    const mismatched = await request(worker, "/api/config", {
+      host,
+      headers: { origin: "http://localhost:9999" },
+    });
+    expect(mismatched.status).toBe(403);
+    expect((mismatched.json as { error?: string }).error).toBe("origin not allowed");
+
+    const sameOrigin = await request(worker, "/api/config", {
+      host,
+      headers: { origin },
+    });
+    expect(sameOrigin.status).toBe(200);
+
+    const absentOrigin = await request(worker, "/api/config", { host });
+    expect(absentOrigin.status).toBe(200);
+
+    const crossOriginLogin = await request(worker, "/api/auth/login", {
       method: "POST",
-      host: HOSTED_DOMAIN,
+      host,
+      headers: { origin: "https://evil.example" },
       body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
     });
-    expect(existing.status).toBe(403);
-    expect(existing.headers["set-cookie"]).toBeUndefined();
+    expect(crossOriginLogin.status).toBe(403);
+    expect((crossOriginLogin.json as { error?: string }).error).toBe("origin not allowed");
+  });
 
-    const fresh = await request(worker, "/api/auth/login", {
-      method: "POST",
-      host: HOSTED_DOMAIN,
-      body: { email: "new-hosted@http-test.local", password: "new-password-123" },
-    });
-    expect(fresh.status).toBe(403);
-    expect(fresh.headers["set-cookie"]).toBeUndefined();
+  it("rejects password login and never bootstraps a local admin", async () => {
+    const before = userCount();
+    for (const [email, password] of [
+      [ADMIN_EMAIL, ADMIN_PASSWORD],
+      ["new-hosted@http-test.local", "new-password-123"],
+    ]) {
+      const login = await request(worker, "/api/auth/login", {
+        method: "POST",
+        host,
+        headers: { origin },
+        body: { email, password },
+      });
+      expect(login.status).toBe(403);
+      expect(login.headers["set-cookie"]).toBeUndefined();
+    }
     expect(userCount()).toBe(before);
   });
 
   it("rejects invitation peek and acceptance without creating a user", async () => {
     const before = userCount();
-    const peek = await request(worker, `/api/invites/${pendingInviteToken}`, {
-      host: HOSTED_DOMAIN,
-    });
+    const peek = await request(worker, `/api/invites/${pendingInviteToken}`, { host });
     expect(peek.status).toBe(403);
 
     const accept = await request(worker, `/api/invites/${pendingInviteToken}/accept`, {
       method: "POST",
-      host: HOSTED_DOMAIN,
+      host,
       body: { email: "invitee@http-test.local", password: "invitee-password" },
     });
     expect(accept.status).toBe(403);
@@ -385,34 +425,39 @@ describe("hosted mode (T02)", () => {
   });
 
   it("rejects legacy self-hosted session cookies and password changes", async () => {
-    const me = await request(worker, "/api/me", { host: HOSTED_DOMAIN, cookie: adminCookie });
+    const me = await request(worker, "/api/me", { host, cookie: adminCookie });
     expect(me.status).toBe(401);
 
     const files = await request(worker, "/api/files", {
-      host: HOSTED_DOMAIN,
+      host,
       cookie: memberCookie,
     });
     expect(files.status).toBe(401);
 
     const admin = await request(worker, "/api/admin/users", {
-      host: HOSTED_DOMAIN,
+      host,
       cookie: adminCookie,
     });
     expect(admin.status).toBe(401);
 
     const password = await request(worker, "/api/me/password", {
       method: "POST",
-      host: HOSTED_DOMAIN,
+      host,
       cookie: memberCookie,
       body: { currentPassword: MEMBER_PASSWORD_2, newPassword: "ignored-password-999" },
     });
     expect(password.status).toBe(403);
   });
 
-  it("rejects every request for a host other than the configured domain", async () => {
-    const config = await request(worker, "/api/config", { host: "example.com" });
-    expect(config.status).toBe(403);
-
+  it("rejects every request for a different host, port or scheme", async () => {
+    for (const pathname of ["/api/config", "/"]) {
+      const otherHost = await request(worker, pathname, { host: "example.com" });
+      expect(otherHost.status).toBe(403);
+      const spoofedPrefix = await request(worker, pathname, { host: `sub.${host}` });
+      expect(spoofedPrefix.status).toBe(403);
+      const otherPort = await request(worker, pathname, { host: "localhost:9999" });
+      expect(otherPort.status).toBe(403);
+    }
     const login = await request(worker, "/api/auth/login", {
       method: "POST",
       host: "example.com",
@@ -420,34 +465,66 @@ describe("hosted mode (T02)", () => {
     });
     expect(login.status).toBe(403);
     expect(login.headers["set-cookie"]).toBeUndefined();
+  });
+});
 
-    const spoofedSuffix = await request(worker, "/api/config", {
-      host: `${HOSTED_DOMAIN}.evil.example`,
+describe("hosted production origin uses HTTPS exactly (T02)", () => {
+  let worker: Unstable_DevWorker;
+
+  beforeAll(async () => {
+    worker = await startWorker(
+      {
+        DEPLOYMENT_MODE: "hosted",
+        HOSTED_DOMAIN: "notable.satryaputra.com",
+        REGISTRATION_ENABLED: "false",
+        SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
+        SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
+        SESSION_SECRET,
+      },
+      { localProtocol: "https" },
+    );
+  }, 120_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it("accepts the configured host over HTTPS and rejects plain HTTP or another port", async () => {
+    const ok = await request(worker, "/api/config", {
+      host: "notable.satryaputra.com",
+      protocol: "https",
     });
-    expect(spoofedSuffix.status).toBe(403);
+    expect(ok.status).toBe(200);
+    expect(ok.json).toEqual({
+      mode: "hosted",
+      hostedDomain: "notable.satryaputra.com",
+      registrationEnabled: false,
+    });
 
-    const home = await request(worker, "/", { host: "example.com" });
-    expect(home.status).toBe(403);
+    const wrongPort = await request(worker, "/api/config", {
+      host: "notable.satryaputra.com:8443",
+      protocol: "https",
+    });
+    expect(wrongPort.status).toBe(403);
+
+    const wrongHost = await request(worker, "/api/config", {
+      host: "example.com",
+      protocol: "https",
+    });
+    expect(wrongHost.status).toBe(403);
   });
 });
 
 describe("hosted misconfiguration fails closed (T02)", () => {
-  it("returns 503 for every request when HOSTED_DOMAIN is missing", async () => {
+  const assertFailsClosed = async (vars: Record<string, string>, host: string) => {
     const before = userCount();
-    const worker = await startWorker({
-      DEPLOYMENT_MODE: "hosted",
-      HOSTED_DOMAIN: "",
-      SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
-      SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
-      SESSION_SECRET,
-    });
+    const worker = await startWorker(vars);
     try {
-      const config = await request(worker, "/api/config", { host: HOSTED_DOMAIN });
+      const config = await request(worker, "/api/config", { host });
       expect(config.status).toBe(503);
-
       const login = await request(worker, "/api/auth/login", {
         method: "POST",
-        host: HOSTED_DOMAIN,
+        host,
         body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
       });
       expect(login.status).toBe(503);
@@ -456,41 +533,45 @@ describe("hosted misconfiguration fails closed (T02)", () => {
     } finally {
       await worker.stop();
     }
+  };
+
+  it("returns 503 when HOSTED_DOMAIN is missing", async () => {
+    await assertFailsClosed(
+      {
+        DEPLOYMENT_MODE: "hosted",
+        HOSTED_DOMAIN: "",
+        SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
+        SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
+        SESSION_SECRET,
+      },
+      "notable.satryaputra.com",
+    );
   }, 120_000);
 
   it("returns 503 when HOSTED_DOMAIN is invalid", async () => {
-    const worker = await startWorker({
-      DEPLOYMENT_MODE: "hosted",
-      HOSTED_DOMAIN: "https://notable.satryaputra.com/nested/path",
-      SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
-      SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
-      SESSION_SECRET,
-    });
-    try {
-      const config = await request(worker, "/api/config", { host: HOSTED_DOMAIN });
-      expect(config.status).toBe(503);
-    } finally {
-      await worker.stop();
-    }
+    await assertFailsClosed(
+      {
+        DEPLOYMENT_MODE: "hosted",
+        HOSTED_DOMAIN: "https://notable.satryaputra.com/nested/path",
+        SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
+        SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
+        SESSION_SECRET,
+      },
+      "notable.satryaputra.com",
+    );
   }, 120_000);
 
-  it("returns 503 for an unknown DEPLOYMENT_MODE instead of falling back to self-hosted auth", async () => {
-    const worker = await startWorker({
-      DEPLOYMENT_MODE: "clerk-only",
-      SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
-      SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
-      SESSION_SECRET,
-    });
-    try {
-      const login = await request(worker, "/api/auth/login", {
-        method: "POST",
-        host: HOSTED_DOMAIN,
-        body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-      });
-      expect(login.status).toBe(503);
-      expect(login.headers["set-cookie"]).toBeUndefined();
-    } finally {
-      await worker.stop();
+  it("returns 503 for unknown, blank or non-canonical DEPLOYMENT_MODE instead of falling back to self-hosted auth", async () => {
+    for (const mode of ["clerk-only", "", " Hosted "]) {
+      await assertFailsClosed(
+        {
+          DEPLOYMENT_MODE: mode,
+          SUPER_ADMIN_EMAIL: ADMIN_EMAIL,
+          SUPER_ADMIN_PASSWORD: ADMIN_PASSWORD,
+          SESSION_SECRET,
+        },
+        "notable.satryaputra.com",
+      );
     }
-  }, 120_000);
+  }, 180_000);
 });

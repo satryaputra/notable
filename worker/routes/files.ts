@@ -376,8 +376,8 @@ r.get("/:id/attachments/:attachmentId", async (c) => {
 // ─── Update (full body) ──────────────────────────────────────────────
 //
 // Body validation, R2 write, version bump, and JSON response live in
-// `services/file-blob.ts#putFileBlob` so the share-token write paths
-// can reuse them verbatim.
+// `services/file-blob.ts#putFileBlob`. Share-token writes are rejected
+// in `worker/routes/public-share.ts`.
 r.put("/:id", async (c) => {
   const owner = c.get("session").userId;
   const id = c.req.param("id");

@@ -13,11 +13,23 @@ import { defineConfig } from "vite";
 // Hosted local development (`pnpm dev:hosted`) uses mode=hosted:
 // Vite :5113 -> Worker :8813 (isolated data under .wrangler/hosted) and
 // `pnpm build:hosted` writes ./dist-hosted.
+//
+// Hosted dev deliberately ignores WORKER_ORIGIN so a developer's normal
+// self-hosted override can never point the hosted client at the self-hosted
+// local Worker/data. In hosted mode the proxy preserves the browser's Host
+// header (changeOrigin: false) so the Worker sees the same origin the
+// browser used (`http://localhost:5113` by default).
 export default defineConfig(({ mode }) => {
   const hosted = mode === "hosted";
   const workerPort = process.env.NOTABLE_WORKER_PORT ?? (hosted ? "8813" : "8888");
-  const devPort = Number(process.env.NOTABLE_DEV_PORT ?? (hosted ? 5113 : 3838));
-  const workerOrigin = process.env.WORKER_ORIGIN ?? `http://127.0.0.1:${workerPort}`;
+  const devPort = Number(process.env.NOTABLE_DEV_PORT ?? (hosted ? "5113" : "3838"));
+  const workerOrigin = hosted
+    ? `http://127.0.0.1:${workerPort}`
+    : (process.env.WORKER_ORIGIN ?? `http://127.0.0.1:${workerPort}`);
+  const proxyTarget = {
+    target: workerOrigin,
+    changeOrigin: !hosted,
+  };
 
   return {
     plugins: [react(), tailwindcss()],
@@ -30,25 +42,12 @@ export default defineConfig(({ mode }) => {
       port: devPort,
       strictPort: true,
       proxy: {
-        "/api": {
-          target: workerOrigin,
-          changeOrigin: true,
-        },
-        "/sites": {
-          target: workerOrigin,
-          changeOrigin: true,
-        },
-        "/shared": {
-          target: workerOrigin,
-          changeOrigin: true,
-        },
+        "/api": proxyTarget,
+        "/sites": proxyTarget,
+        "/shared": proxyTarget,
       },
     },
     define: {
-      // Non-secret deployment mode baked into the client build. The Worker's
-      // runtime deployment mode remains authoritative; this is only for
-      // build-time UI defaults.
-      __DEPLOYMENT_MODE__: JSON.stringify(hosted ? "hosted" : "self-hosted"),
       // Excalidraw expects this to be set; using "production" silences its dev warning
       // when running the prod build. In `vite dev` Vite will override it to "development".
       "process.env.IS_PREACT": JSON.stringify("false"),

@@ -324,15 +324,17 @@ export default function ExcalidrawEditor({
       toolbar: (
         <>
           {/* Let the click toggle Library before Excalidraw dismisses it on pointerdown. */}
-          <EditorTool
-            icon={BookOpen01Icon}
-            label="Library"
-            data-prevent-outside-click
-            aria-pressed={libraryOpen}
-            onClick={toggleLibrary}
-            title="Shape library"
-            data-testid="editor-library"
-          />
+          {readOnly ? null : (
+            <EditorTool
+              icon={BookOpen01Icon}
+              label="Library"
+              data-prevent-outside-click
+              aria-pressed={libraryOpen}
+              onClick={toggleLibrary}
+              title="Shape library"
+              data-testid="editor-library"
+            />
+          )}
           <EditorTool
             icon={PlayIcon}
             label="Present"

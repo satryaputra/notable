@@ -21,7 +21,7 @@
 import type { MiddlewareHandler } from "hono";
 import * as sharesRepo from "../db/repos/shares";
 import { errorResponse } from "../lib/responses";
-import { asReadOnlyShare, type ShareTargetType } from "../types";
+import type { ShareTargetType } from "../types";
 import type { AppEnv } from "./types";
 
 interface ShareTokenOpts {
@@ -39,7 +39,8 @@ export function requireShareToken(opts: ShareTokenOpts = {}): MiddlewareHandler<
     if (opts.target && row.target_type !== opts.target) {
       return errorResponse(404, opts.targetMismatchMessage ?? "invalid or expired token");
     }
-    c.set("share", asReadOnlyShare(row));
+    // `findActive` normalizes legacy write rows to read at the repo boundary.
+    c.set("share", row);
 
     // Fire-and-forget last-access tracker.
     const ctx = c.executionCtx;

@@ -8,7 +8,7 @@
 // Trash — see the `[triggers]` block in wrangler.toml.
 
 import { Hono } from "hono";
-import { isHostAllowed, resolveDeploymentConfig } from "./deployment";
+import { isHostAllowed, isOriginAllowed, resolveDeploymentConfig } from "./deployment";
 import { errorResponse } from "./lib/responses";
 import { cors } from "./middleware/cors";
 import type { AppEnv } from "./middleware/types";
@@ -112,6 +112,12 @@ export default {
     }
     if (!isHostAllowed(deployment.config, url, req.headers.get("host"))) {
       return deploymentFailure(url, 403, "host not allowed");
+    }
+    if (
+      url.pathname.startsWith("/api/") &&
+      !isOriginAllowed(deployment.config, req.headers.get("origin"))
+    ) {
+      return deploymentFailure(url, 403, "origin not allowed");
     }
 
     if (

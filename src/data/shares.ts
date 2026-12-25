@@ -22,6 +22,7 @@ import {
   folders,
   type LoadedFile,
   type Share,
+  type ShareTarget,
   type ShareTargetType,
   shares,
 } from "@/lib/api/client";
@@ -98,13 +99,33 @@ export function useRevokeShareByToken() {
 }
 
 // ─── Public-token (visitor) hooks ─────────────────────────────────────
+// Visitor authorization is re-checked on every mount/reopen/back: no
+// stale cached payload may render after a token is revoked, expires or a
+// file moves out of a shared subtree.
+const FRESH_SHARE_QUERY = {
+  staleTime: 0,
+  gcTime: 0,
+  refetchOnMount: "always",
+  refetchOnWindowFocus: "always",
+  refetchOnReconnect: "always",
+  retry: false,
+} as const;
+
+export function useSharedPeek(token: string) {
+  return useQuery<ShareTarget, ApiError>({
+    queryKey: keys.publicShare.peek(token),
+    queryFn: () => shares.peek(token),
+    enabled: !!token,
+    ...FRESH_SHARE_QUERY,
+  });
+}
+
 export function useSharedFolder(token: string) {
   return useQuery<FolderSharePayload, ApiError>({
     queryKey: keys.publicShare.token(token),
     queryFn: () => shares.loadFolder(token),
     enabled: !!token,
-    retry: false,
-    staleTime: Infinity,
+    ...FRESH_SHARE_QUERY,
   });
 }
 
@@ -116,11 +137,9 @@ export function useSharedFolder(token: string) {
  */
 export function useSharedFile(token: string, fileId?: string) {
   return useQuery<LoadedFile, ApiError>({
-    queryKey: keys.publicShare.token(token, fileId),
+    queryKey: keys.publicShare.file(token, fileId),
     queryFn: () => (fileId ? shares.loadFolderFile(token, fileId) : shares.load(token)),
     enabled: !!token,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: Infinity,
+    ...FRESH_SHARE_QUERY,
   });
 }

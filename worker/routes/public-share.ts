@@ -266,19 +266,26 @@ r.get("/:token/files/:fileId/download", requireShareToken(), async (c) => {
 // Read is the only visitor permission. Resolve the token first so
 // missing/expired/revoked links stay an opaque 404, then reject every write
 // for active links regardless of a legacy stored permission.
-const rejectShareWrite = () => errorResponse(403, "shared links are read-only");
-const readOnlyToken = requireShareToken();
+const activeShareToken = requireShareToken();
+const rejectTokenWrite = () => errorResponse(403, "shared links are read-only");
+const registerRejectedWrite = (method: "POST" | "PUT" | "PATCH" | "DELETE", route: string) => {
+  r.on(method, route, activeShareToken, rejectTokenWrite);
+};
 
-r.put("/:token", readOnlyToken, rejectShareWrite);
-r.patch("/:token", readOnlyToken, rejectShareWrite);
-r.delete("/:token", readOnlyToken, rejectShareWrite);
-r.post("/:token/files", readOnlyToken, rejectShareWrite);
-r.post("/:token/folders", readOnlyToken, rejectShareWrite);
-r.post("/:token/files/:fileId/attachments", readOnlyToken, rejectShareWrite);
-r.put("/:token/files/:fileId", readOnlyToken, rejectShareWrite);
-r.delete("/:token/files/:fileId", readOnlyToken, rejectShareWrite);
+for (const [method, route] of [
+  ["PUT", "/:token"],
+  ["PATCH", "/:token"],
+  ["DELETE", "/:token"],
+  ["POST", "/:token/files"],
+  ["POST", "/:token/folders"],
+  ["POST", "/:token/files/:fileId/attachments"],
+  ["PUT", "/:token/files/:fileId"],
+  ["DELETE", "/:token/files/:fileId"],
+] as const) {
+  registerRejectedWrite(method, route);
+}
 for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const) {
-  r.on(method, "/:token/*", readOnlyToken, rejectShareWrite);
+  registerRejectedWrite(method, "/:token/*");
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────

@@ -1,16 +1,18 @@
 // Deployment mode and hosted configuration contract.
 //
 // Notable runs in one of two explicit modes:
-//   * `self-hosted` (default, including when DEPLOYMENT_MODE is omitted) —
+//   * `self-hosted` (the default only when DEPLOYMENT_MODE is absent) -
 //     local email/password auth, invites, admin bootstrap and the full
 //     workspace. No hosted domain or hosted secrets are required.
-//   * `hosted` — the official hosted deployment. The Worker only accepts
+//   * `hosted` - the official hosted deployment. The Worker only accepts
 //     requests for its configured HOSTED_DOMAIN and local password/invite
 //     authentication is closed (Clerk-backed member auth is layered on top
 //     of this contract in later work).
 //
-// Invalid configuration fails closed: an unknown mode or a hosted deployment
-// without a valid HOSTED_DOMAIN never falls back to self-hosted behavior.
+// DEPLOYMENT_MODE is never trimmed or lowercased: an explicit blank or
+// non-canonical value is invalid. Invalid configuration fails closed: an
+// unknown mode or a hosted deployment without a valid HOSTED_DOMAIN never
+// falls back to self-hosted behavior.
 
 export type DeploymentMode = "self-hosted" | "hosted";
 
@@ -46,6 +48,10 @@ export interface DeploymentConfig {
   mode: DeploymentMode;
   /** Canonical `hostname[:port]` for hosted mode; `null` in self-hosted mode. */
   hostedDomain: string | null;
+  /** Full canonical origin for hosted mode; `null` in self-hosted mode. */
+  hostedOrigin: string | null;
+  /** Parsed hosted target reused by host/origin checks; `null` in self-hosted mode. */
+  hostedTarget: ParsedHostedDomain | null;
   registrationEnabled: boolean;
   ownerGithubId: string | null;
   limits: DeploymentLimits;
@@ -67,25 +73,55 @@ export interface PublicDeploymentConfig {
 }
 
 export interface ParsedHostedDomain {
+  protocol: "http:" | "https:";
   hostname: string;
+  /** Explicit non-default port, or `null` when the scheme default is used. */
   port: string | null;
+  /** Resolved port including the scheme default ("443" / "80"). */
+  effectivePort: string;
+  /** Canonical `scheme://hostname[:port]` origin. */
+  origin: string;
+  /** Canonical `hostname[:port]` for the public config. */
   canonical: string;
 }
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function defaultPort(protocol: "http:" | "https:"): string {
+  return protocol === "https:" ? "443" : "80";
+}
+
+function normalizeHostname(hostname: string): string {
+  return hostname.toLowerCase().replace(/\.$/, "");
+}
+
+function isValidHostname(hostname: string): boolean {
+  if (!hostname) return false;
+  // Bracketed IPv6 literals are valid hostnames for local loopback only.
+  if (hostname.startsWith("[") && hostname.endsWith("]")) {
+    return /^\[[0-9a-f:.]+\]$/i.test(hostname);
+  }
+  return hostname.split(".").every((label) => HOST_LABEL.test(label));
+}
 
 /**
- * Parses and validates a hosted domain setting. Accepts a bare hostname
- * (`notable.satryaputra.com`), `host:port`, or an http(s) origin. Rejects
- * credentials, paths, queries, fragments and wildcards.
+ * Parses and validates a hosted domain setting.
+ *
+ * Accepts a bare hostname (`notable.satryaputra.com`, which defaults to
+ * HTTPS), `host:port`, or an explicit http(s) origin. `http` is only valid
+ * for a loopback host so local development can use an explicit port or a
+ * local Vite proxy origin. Rejects credentials, paths, queries, fragments,
+ * wildcards and port 0.
  */
 export function parseHostedDomain(raw: string | undefined): ParsedHostedDomain | null {
   const value = raw?.trim();
   if (!value || /\s/.test(value)) return null;
 
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
   let url: URL;
   try {
-    url = new URL(value.includes("://") ? value : `http://${value}`);
+    url = new URL(hasScheme ? value : `https://${value}`);
   } catch {
     return null;
   }
@@ -95,17 +131,22 @@ export function parseHostedDomain(raw: string | undefined): ParsedHostedDomain |
   if (url.pathname !== "/" && url.pathname !== "") return null;
   if (url.search || url.hash) return null;
 
-  const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
-  if (!hostname) return null;
-  if (!hostname.split(".").every((label) => HOST_LABEL.test(label))) return null;
+  const hostname = normalizeHostname(url.hostname);
+  if (!isValidHostname(hostname)) return null;
+
+  if (url.protocol === "http:" && !LOOPBACK_HOSTS.has(hostname)) return null;
 
   // URL already drops default ports (http:80 / https:443).
   const port = url.port || null;
   if (port === "0") return null;
+  const protocol = url.protocol;
 
   return {
+    protocol,
     hostname,
     port,
+    effectivePort: port ?? defaultPort(protocol),
+    origin: `${protocol}//${hostname}${port ? `:${port}` : ""}`,
     canonical: port ? `${hostname}:${port}` : hostname,
   };
 }
@@ -117,18 +158,36 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 }
 
 function parseRegistrationEnabled(raw: string | undefined): boolean {
-  return (raw ?? "").trim().toLowerCase() === "true";
+  // Only the exact canonical value opens registration.
+  return raw === "true";
 }
 
 export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolution {
-  const rawMode = (env.DEPLOYMENT_MODE ?? "").trim().toLowerCase();
+  const rawMode = env.DEPLOYMENT_MODE;
 
-  if (rawMode === "" || rawMode === "self-hosted") {
+  if (rawMode === undefined) {
     return {
       ok: true,
       config: {
         mode: "self-hosted",
         hostedDomain: null,
+        hostedOrigin: null,
+        hostedTarget: null,
+        registrationEnabled: false,
+        ownerGithubId: null,
+        limits: { ...DEFAULT_HOSTED_LIMITS },
+      },
+    };
+  }
+
+  if (rawMode === "self-hosted") {
+    return {
+      ok: true,
+      config: {
+        mode: "self-hosted",
+        hostedDomain: null,
+        hostedOrigin: null,
+        hostedTarget: null,
         registrationEnabled: false,
         ownerGithubId: null,
         limits: { ...DEFAULT_HOSTED_LIMITS },
@@ -141,7 +200,7 @@ export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolutio
       ok: false,
       mode: null,
       reason: "invalid_mode",
-      message: `Unsupported DEPLOYMENT_MODE "${env.DEPLOYMENT_MODE ?? ""}"`,
+      message: `Unsupported DEPLOYMENT_MODE "${rawMode}"`,
     };
   }
 
@@ -161,7 +220,8 @@ export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolutio
       ok: false,
       mode: "hosted",
       reason: "invalid_hosted_domain",
-      message: "HOSTED_DOMAIN must be a hostname or http(s) origin without a path",
+      message:
+        "HOSTED_DOMAIN must be a hostname or http(s) origin without a path (http is only allowed for localhost)",
     };
   }
 
@@ -172,6 +232,8 @@ export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolutio
     config: {
       mode: "hosted",
       hostedDomain: parsedDomain.canonical,
+      hostedOrigin: parsedDomain.origin,
+      hostedTarget: parsedDomain,
       registrationEnabled: parseRegistrationEnabled(env.REGISTRATION_ENABLED),
       ownerGithubId,
       limits: {
@@ -200,35 +262,31 @@ export function publicDeploymentConfig(config: DeploymentConfig): PublicDeployme
 function parseHostHeader(raw: string): { hostname: string; port: string | null } | null {
   const value = raw.trim().toLowerCase();
   if (!value) return null;
-  try {
-    const url = new URL(`http://${value}`);
-    if (url.username || url.password) return null;
-    if (url.pathname !== "/" || url.search || url.hash) return null;
-    return {
-      hostname: url.hostname.replace(/\.$/, ""),
-      port: url.port || null,
-    };
-  } catch {
-    return null;
+  const match = /^(\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/i.exec(value);
+  if (!match) return null;
+  const hostname = normalizeHostname(match[1]);
+  if (!isValidHostname(hostname)) return null;
+  const port = match[2] ?? null;
+  if (port !== null) {
+    const n = Number(port);
+    if (!Number.isInteger(n) || n < 1 || n > 65535) return null;
   }
+  return { hostname, port };
 }
 
-function hostMatches(
+function matchesTarget(
   expected: ParsedHostedDomain,
   hostname: string,
   port: string | null,
-  protocol: "http:" | "https:",
 ): boolean {
-  if (hostname.toLowerCase().replace(/\.$/, "") !== expected.hostname) return false;
-  if (!expected.port) return true;
-  const effectivePort = port || (protocol === "https:" ? "443" : "80");
-  return effectivePort === expected.port;
+  if (normalizeHostname(hostname) !== expected.hostname) return false;
+  return (port ?? defaultPort(expected.protocol)) === expected.effectivePort;
 }
 
 /**
  * Host check enforced by the Worker before routing. Self-hosted deployments
- * accept any host; hosted deployments accept only the configured domain (and
- * require a matching Host header when one is supplied).
+ * accept any host; hosted deployments require the exact configured scheme,
+ * hostname, port and Host header.
  */
 export function isHostAllowed(
   config: DeploymentConfig,
@@ -236,21 +294,53 @@ export function isHostAllowed(
   hostHeader?: string | null,
 ): boolean {
   if (config.mode === "self-hosted") return true;
-  if (!config.hostedDomain) return false;
-
-  const expected = parseHostedDomain(config.hostedDomain);
+  const expected = config.hostedTarget;
   if (!expected) return false;
 
-  const protocol = url.protocol === "https:" ? "https:" : "http:";
-  if (!hostMatches(expected, url.hostname, url.port || null, protocol)) return false;
+  if (url.protocol !== expected.protocol) return false;
+  if (!matchesTarget(expected, url.hostname, url.port || null)) return false;
 
-  if (hostHeader !== undefined && hostHeader !== null && hostHeader.trim() !== "") {
-    const parsedHeader = parseHostHeader(hostHeader);
-    if (!parsedHeader) return false;
-    if (!hostMatches(expected, parsedHeader.hostname, parsedHeader.port, protocol)) return false;
-  }
+  const header = hostHeader?.trim();
+  if (!header) return false;
+  const parsedHeader = parseHostHeader(header);
+  if (!parsedHeader) return false;
+  if (!matchesTarget(expected, parsedHeader.hostname, parsedHeader.port)) return false;
 
   return true;
+}
+
+/**
+ * Validates a browser Origin header against the configured hosted origin.
+ * Hosted API requests may omit Origin (same-origin GETs, server clients,
+ * curl) but a supplied Origin must match exactly.
+ */
+export function isOriginAllowed(
+  config: DeploymentConfig,
+  originHeader: string | null | undefined,
+): boolean {
+  if (config.mode === "self-hosted") return true;
+  if (originHeader === null || originHeader === undefined || originHeader.trim() === "") {
+    return true;
+  }
+  const expected = config.hostedTarget;
+  if (!expected) return false;
+  const value = originHeader.trim();
+  if (value === "null") return false;
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (url.username || url.password) return false;
+  if (url.pathname !== "/" || url.search || url.hash) return false;
+  // Reject non-canonical spellings such as a trailing slash or explicit default port.
+  const canonical = `${url.protocol}//${url.host}`;
+  if (value.toLowerCase() !== canonical.toLowerCase()) return false;
+  if (url.protocol !== expected.protocol) return false;
+  return matchesTarget(expected, url.hostname, url.port || null);
 }
 
 /** True when local email/password auth, invites and password changes may run. */

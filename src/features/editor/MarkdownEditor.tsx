@@ -305,7 +305,7 @@ export default function MarkdownEditor({
       flush: conflict ? async () => false : saveNow,
       discard: discardPendingLocalWork,
       requestLeave,
-      toolbar: <MarkdownEditorChrome />,
+      toolbar: <MarkdownEditorChrome readOnly={readOnly} />,
       menuExtras:
         shareToken || readOnly
           ? undefined
