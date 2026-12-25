@@ -54,13 +54,15 @@ r.use("*", async (c, next) => {
 // Folder-share: render the subtree listing with the same headers.
 r.get("/:token", requireShareToken(), async (c) => {
   const tk = c.get("share");
-  const sharedBy = await usersRepo.displayName(c.env, tk.owner);
   if (tk.target_type === "file") {
     const file = await filesRepo.findById(c.env, tk.owner, tk.target_id);
     if (!file) return errorResponse(404, "file not found");
+    if (c.req.query("permission") === "download") return downloadPermission(tk);
+    const sharedBy = await usersRepo.displayName(c.env, tk.owner);
     const resp = await streamFileResponse(c.env, file);
     return mergeShareHeaders(resp, tk, sharedBy);
   }
+  const sharedBy = await usersRepo.displayName(c.env, tk.owner);
   const resp = await renderFolderShareListing(c.env, tk, sharedBy);
   return mergeShareHeaders(resp, tk, sharedBy);
 });
@@ -216,6 +218,7 @@ r.get("/:token/files/:fileId", requireShareToken(), async (c) => {
   }
   const file = await filesRepo.findById(c.env, tk.owner, fileId);
   if (!file) return errorResponse(404, "file not found");
+  if (c.req.query("permission") === "download") return downloadPermission(tk);
   const resp = await streamFileResponse(c.env, file);
   const merged = new Headers(resp.headers);
   merged.set("x-share-permission", "read");
@@ -292,6 +295,16 @@ for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const) {
 // ─── helpers ─────────────────────────────────────────────────────────
 
 type SharedBy = { firstName: string; lastName: string } | null;
+
+function downloadPermission(tk: ShareRow): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "cache-control": "no-store",
+      "x-share-allow-download": tk.allow_download ? "1" : "0",
+    },
+  });
+}
 
 // "Shared by" travels as `x-share-shared-by`: URI-encoded JSON
 // `{"firstName","lastName"}` (names may be non-ASCII, same encoding as

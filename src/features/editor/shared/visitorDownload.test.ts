@@ -31,7 +31,7 @@ describe("fetchVisitorAllowDownload", () => {
   it("reads a file-share download grant from headers without parsing the blob", async () => {
     let jsonParsed = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      expect(String(input)).toBe("/api/share/file-token");
+      expect(String(input)).toBe("/api/share/file-token?permission=download");
       const resp = shareResponse({ allowDownload: true });
       const originalJson = resp.json.bind(resp);
       resp.json = async () => {
@@ -50,7 +50,7 @@ describe("fetchVisitorAllowDownload", () => {
   it("reads a nested folder-file download grant without parsing the blob", async () => {
     let jsonParsed = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      expect(String(input)).toBe("/api/share/folder-token/files/nested-1");
+      expect(String(input)).toBe("/api/share/folder-token/files/nested-1?permission=download");
       const resp = shareResponse({ allowDownload: false });
       const originalJson = resp.json.bind(resp);
       resp.json = async () => {

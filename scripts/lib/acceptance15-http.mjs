@@ -20,6 +20,23 @@ export async function verifyHttpDownloads(
   const anon = (pathname, opts = {}) => request(base, pathname, opts);
   const owner = (pathname, opts = {}) => request(base, pathname, { ...opts, cookie: fx.cookie });
 
+  for (const [label, path, expected] of [
+    ["file", fx.defaultFileShare.token, "1"],
+    ["nested", `${fx.deniedFolderShare.token}/files/${fx.deniedNote.id}`, "0"],
+  ]) {
+    const grant = await anon(`/api/share/${path}?permission=download`);
+    check(
+      `${prefix} ${label} permission check returns only the current grant`,
+      grant.status === 204 &&
+        grant.headers.get("cache-control") === "no-store" &&
+        grant.headers.get("x-share-allow-download") === expected,
+    );
+  }
+  const outside = await anon(
+    `/api/share/${fx.deniedFolderShare.token}/files/${fx.nestedNote.id}?permission=download`,
+  );
+  check(`${prefix} permission check enforces folder membership`, outside.status === 404);
+
   const defaultFile = await anon(`/api/share/${fx.defaultFileShare.token}`);
   const defaultFileDownload = await anon(`/api/share/${fx.defaultFileShare.token}/download`);
   check(
