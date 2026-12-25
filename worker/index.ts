@@ -9,6 +9,19 @@
 
 import { Hono } from "hono";
 import { isHostAllowed, isOriginAllowed, resolveDeploymentConfig } from "./deployment";
+import {
+  hostedPublicPath,
+  loadPublicProfile,
+  loadPublicPublishedItem,
+  parseProfileView,
+} from "./hosted-profile";
+import {
+  injectSpaBoot,
+  publicHtmlResponse,
+  renderPublicItemHtml,
+  renderPublicProfileHtml,
+  renderUnavailableHtml,
+} from "./hosted-profile-html";
 import { errorResponse } from "./lib/responses";
 import { cors } from "./middleware/cors";
 import type { AppEnv } from "./middleware/types";
@@ -20,6 +33,7 @@ import foldersRoutes from "./routes/folders";
 import invitesRoutes from "./routes/invites";
 import itemsRoutes from "./routes/items";
 import meRoutes from "./routes/me";
+import publicProfileRoutes from "./routes/public-profile";
 import publicShareRoutes from "./routes/public-share";
 import { ownerSites, sharedSites } from "./routes/render";
 import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/shares";
@@ -51,6 +65,7 @@ app.route("/api/items", itemsRoutes);
 app.route("/api/trash", trashRoutes);
 app.route("/api/shares", sharesRoot);
 app.route("/api/share", publicShareRoutes);
+app.route("/api/public", publicProfileRoutes);
 // Static-site asset serving (signature-gated, session-less). Mounted
 // at top-level paths OUTSIDE `/api/` so the URL the user sees in
 // "Open in new tab" looks like a site URL, not an API call:
@@ -120,6 +135,26 @@ async function withShareDiscoveryHeaders(asset: Response): Promise<Response> {
   return new Response(html, { status: asset.status, headers });
 }
 
+async function hostedPublicHtml(
+  req: Request,
+  env: AppEnv["Bindings"],
+  html: string,
+  status = 200,
+): Promise<Response> {
+  try {
+    const spa = await env.ASSETS.fetch(new Request(new URL("/", req.url), req));
+    if (spa.ok) {
+      const contentType = spa.headers.get("content-type") ?? "";
+      if (contentType.includes("text/html")) {
+        return publicHtmlResponse(injectSpaBoot(html, await spa.text()), status);
+      }
+    }
+  } catch {
+    // Keep the server-rendered profile usable when the SPA shell is missing.
+  }
+  return publicHtmlResponse(html, status);
+}
+
 function deploymentFailure(url: URL, status: number, message: string): Response {
   if (url.pathname.startsWith("/api/")) {
     const response = errorResponse(status, message);
@@ -164,6 +199,32 @@ export default {
     ) {
       return await app.fetch(req, env, ctx);
     }
+
+    if (deployment.config.mode === "hosted") {
+      const publicPath = hostedPublicPath(url.pathname);
+      if (publicPath) {
+        const origin = deployment.config.hostedOrigin ?? url.origin;
+        if (publicPath.slug) {
+          const item = publicPath.username
+            ? await loadPublicPublishedItem(env, publicPath.username, publicPath.slug)
+            : null;
+          if (!item) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+          return hostedPublicHtml(req, env, renderPublicItemHtml({ item, origin }));
+        }
+        const profile = await loadPublicProfile(env, publicPath.username);
+        if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+        return hostedPublicHtml(
+          req,
+          env,
+          renderPublicProfileHtml({
+            profile,
+            origin,
+            view: parseProfileView(url.searchParams.get("view")),
+          }),
+        );
+      }
+    }
+
     // Everything else — serve the SPA via the ASSETS binding.
     const asset = await env.ASSETS.fetch(req);
     if (isShareTokenPage(url.pathname)) return withShareDiscoveryHeaders(asset);

@@ -1,0 +1,338 @@
+// Server-rendered hosted profile HTML. Guest chrome only: Sign in and
+// Try free never depend on the current session, so shared caches cannot
+// leak Dashboard or other member controls.
+
+import type {
+  PublicProfile,
+  PublicProfileItem,
+  PublicProfileView,
+  PublicPublishedItem,
+} from "./hosted-profile";
+import { PUBLIC_UNAVAILABLE } from "./hosted-profile";
+
+const KIND_LABELS: Record<string, string> = {
+  notes: "Note",
+  excalidraw: "Whiteboard",
+  drawio: "Diagram",
+  "static-site": "HTML site",
+  file: "File",
+  folder: "Folder",
+};
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+function relTime(ms: number, now: number): string {
+  const diff = Math.max(0, now - ms);
+  const min = 60_000;
+  const hour = 60 * min;
+  const day = 24 * hour;
+  if (diff < min) return "just now";
+  if (diff < hour) return `${Math.floor(diff / min)}m ago`;
+  if (diff < day) return `${Math.floor(diff / hour)}h ago`;
+  if (diff < 2 * day) return "yesterday";
+  return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? "File";
+}
+
+const PAGE_CSS = `
+:root{color-scheme:light dark;--bg:#fff;--fg:#1c1c1c;--muted:#666;--border:#e8e8e8;--card:#fff;--sidebar:#f8f8f8;--input:#d9d9d9;--ink-top:#363635;--ink-bottom:#252525;--ink-fg:#fff;--folder:#9979d0;--brand:#c7aff8}
+@media (prefers-color-scheme:dark){:root{--bg:#171717;--fg:#f2f2f2;--muted:#b0b0b0;--border:#323232;--card:#202020;--sidebar:#111;--input:#484848;--ink-top:#fff;--ink-bottom:#fafafa;--ink-fg:#252525}}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:400 14px/1.45 Inter,system-ui,sans-serif}
+a{color:inherit}img{max-width:100%}
+.wrap{width:min(1056px,calc(100% - 32px));margin:0 auto}
+header.top{height:80px;display:flex;align-items:center;justify-content:space-between}
+.logo{display:inline-flex;align-items:center;gap:9px;font-weight:600;letter-spacing:-.055em;font-size:20px;text-decoration:none}
+.logo svg{width:28px;height:28px}
+.signin{color:var(--fg);font-weight:520;text-decoration:none}
+.signin:hover,.foot a:hover{text-decoration:underline;text-underline-offset:4px}
+.banner{display:flex;align-items:stretch;min-height:286px;border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--card)}
+.banner-copy{flex:1;display:flex;flex-direction:column;justify-content:center;padding:24px 32px}
+.banner h1{margin:0;font:600 34px/39px Inter,system-ui,sans-serif;letter-spacing:-.043em}
+.banner p{margin:14px 0 24px;font-size:16px;line-height:25px;color:var(--muted)}
+.banner p strong{color:var(--fg);font-weight:520}
+.ctas{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border-radius:8px;border:1px solid transparent;text-decoration:none;font-weight:520}
+.btn-ink{background:linear-gradient(var(--ink-top),var(--ink-bottom));color:var(--ink-fg)}
+.btn-outline{border-color:var(--input);background:var(--card)}
+.btn-ghost{color:var(--fg)}
+.diagram{position:relative;width:min(492px,100%);flex:none;display:flex;align-items:center;justify-content:center;background-color:var(--sidebar);background-image:radial-gradient(circle,var(--input) .9px,transparent 1px);background-size:14px 14px;background-position:center;border-left:1px solid var(--border);padding:24px}
+.flow{position:relative;width:468px;max-width:100%;height:204px;font-weight:570;letter-spacing:-.018em}
+.connections{position:absolute;left:0;top:0;display:block}
+.node{position:absolute;display:flex;align-items:center;justify-content:center;gap:8px;height:54px;border:1px solid var(--border);border-radius:14px;background:var(--card);font-weight:570;box-shadow:0 2px 3px rgba(20,20,20,.04),0 5px 12px rgba(20,20,20,.035)}
+.node svg{display:block;flex:none}
+.node.app{left:22px;top:71px;width:62px;height:62px}
+.node.workers{left:145px;top:75px;width:133px}
+.node.workers svg{color:#df6808}
+.node.d1,.node.r2{left:363px;width:83px}
+.node.d1{top:23px}.node.r2{top:127px}
+.node.d1 svg{color:#6546af}
+.node.r2 svg{color:#2176a2}
+.cf-outline{position:absolute;top:0;right:0;pointer-events:none}
+.cf-label{position:absolute;top:19px;left:50%;margin-left:8px;pointer-events:none;background:var(--sidebar);box-shadow:0 0 0 3px var(--sidebar)}
+.identity{display:flex;justify-content:space-between;align-items:center;margin:36px 0 16px;gap:12px}
+.who{display:flex;align-items:center;gap:11px}
+.who img{width:34px;height:34px;border-radius:999px;object-fit:cover;background:var(--sidebar)}
+.who h2{margin:0;font:570 20px/28px Inter,system-ui,sans-serif;letter-spacing:-.024em}
+.views{display:inline-flex;border:1px solid var(--border);border-radius:10px;padding:2px;background:var(--card)}
+.views a{display:grid;place-items:center;width:32px;height:28px;border-radius:8px;text-decoration:none;color:var(--muted)}
+.views a[aria-current=page]{background:#eee;color:var(--fg)}
+.folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:16px}
+.folder-card,.file-card,.list a{border:1px solid var(--border);border-radius:14px;background:var(--card);text-decoration:none;color:inherit}
+.folder-card{display:flex;gap:12px;align-items:center;padding:10px 12px}
+.files{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
+.file-card{overflow:hidden;display:flex;flex-direction:column}
+.preview{aspect-ratio:16/10;background:var(--sidebar);display:grid;place-items:center;color:var(--muted);border-bottom:1px solid var(--border)}
+.meta{padding:12px;display:flex;justify-content:space-between;gap:8px}
+.meta .name{font-weight:500}
+.sub{color:var(--muted);font-size:12px}
+.list{width:100%;border-collapse:collapse}
+.list th,.list td{text-align:left;padding:12px 8px;border-bottom:1px solid var(--border);font-weight:400}
+.list th{color:var(--muted);font-size:12px}
+.empty{padding:48px 8px;color:var(--muted)}
+footer.foot{display:flex;justify-content:space-between;gap:12px;padding:24px 0 32px;color:var(--muted);font-size:13px}
+.unavailable{min-height:100dvh;display:grid;place-items:center;padding:24px;text-align:center}
+@media (max-width:860px){
+  .banner{flex-direction:column;min-height:0}
+  .diagram{width:100%;border-left:0;border-top:1px solid var(--border)}
+  .flow{transform:scale(.86);transform-origin:center}
+  .cf-outline,.cf-label{display:none}
+  header.top{height:64px}
+  .banner h1{font-size:28px;line-height:34px}
+}
+`;
+
+const LOGO = `<svg viewBox="0 0 100 100" aria-hidden="true"><rect x="12" y="20" width="80" height="53" rx="8" fill="currentColor"/><rect x="16" y="5" width="68" height="58" rx="7.5" fill="#c7aff8"/><path fill="currentColor" d="M2 32A9 9 0 0 1 11 23H33C42 23 41 33.5 50 33.5H89A9 9 0 0 1 98 43L94 86A10 10 0 0 1 84 95H16A10 10 0 0 1 6 86Z"/><path d="M25 57 C29 51 39 36 41 45 C42 49 39 63 37 70 C44 54 58 34 62 42 C66 50 51 81 76 61" fill="none" stroke="#fff" stroke-width="5.9" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 10)"/></svg>`;
+
+const WORKERS_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="29" height="29" viewBox="0 0 48 49"><path fill="currentColor" d="m18.63 37.418-9.645-12.9 9.592-12.533-1.852-2.527L5.917 23.595l-.015 1.808 10.86 14.542z"/><path fill="currentColor" d="M21.997 6.503h-3.712l13.387 18.3-13.072 17.7h3.735L35.4 24.81z"/><path fill="currentColor" d="M29.175 6.503h-3.758l13.598 18.082-13.598 17.918h3.765l12.908-17.01v-1.808z"/></svg>`;
+
+const D1_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="27" height="27" viewBox="0 0 65 64"><path fill="currentColor" d="m23.6 22.2 3.03 1.75v3.5L23.6 29.2l-3.03-1.75v-3.5zM20.06 49l3.54-3.54L27.14 49l-3.54 3.54zm3.54-14.7c.593 0 1.17.176 1.67.506.493.33.878.798 1.1 1.35a3 3 0 0 1-.65 3.27c-.42.42-.954.705-1.54.821a3 3 0 0 1-1.73-.171 3.04 3.04 0 0 1-1.35-1.1 3 3 0 0 1-.506-1.67c0-.796.316-1.56.879-2.12a3 3 0 0 1 2.12-.879zM10.3 11.2l6.42-4.89 1.21-.37h29l1.19.39 6.61 4.89.82 1.61v38L55 52.21l-4.83 5.11-1.46.63h-31.7l-1.37-.54-5.48-5.11-.64-1.47v-38zm3.21 25.4 4.47 4.94h.056v4h-1.83l-2.7-3v7.39l4.26 4h30l3.7-3.91V42.3l-3.67 3.24h-18.6v-4h17.2l5.19-4.61v-7.44l-3.67 3.25h-18.7v-4h17.2l5.19-4.6v-6.92l-3.67 3.26h-31.6l-2.74-2.8v6.12l4.47 4.94h.056v4h-1.83l-2.7-3zm32.7-26.7h-27.6l-4.07 3.11 3.4 3.48h28.4l4-3.56z"/></svg>`;
+
+const R2_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="25" height="25" viewBox="0 0 40 40"><path fill="currentColor" fill-rule="evenodd" d="M30.289 6.423c-2.43-.813-5.958-1.362-9.977-1.362-4.018 0-7.545.549-9.976 1.362-1.228.41-2.033.842-2.48 1.195q-.14.111-.204.18c.052.171.196.395.562.67.524.394 1.372.783 2.563 1.119 2.368.666 5.731 1.023 9.536 1.023s7.167-.357 9.535-1.023c1.191-.336 2.04-.725 2.563-1.119.366-.275.51-.499.562-.67a2 2 0 0 0-.204-.18c-.447-.353-1.252-.784-2.48-1.195m-20.24 5.624c-.885-.25-1.71-.552-2.424-.922v4.393c0 .196.097.514.625.941.535.433 1.391.869 2.576 1.252 2.36.764 5.71 1.222 9.486 1.222 3.778 0 7.128-.458 9.487-1.222 1.185-.383 2.041-.82 2.576-1.252.528-.427.625-.745.625-.94v-4.394c-.715.37-1.539.673-2.424.922-2.7.76-6.336 1.124-10.264 1.124s-7.564-.364-10.263-1.124m25.576 3.471V7.622c0-2.829-6.856-5.122-15.313-5.122C11.857 2.5 5 4.793 5 7.622v24.756c0 2.829 6.856 5.122 15.313 5.122 8.456 0 15.312-2.293 15.312-5.122zM33 19.134c-.7.393-1.505.726-2.375 1.008-2.708.877-6.358 1.352-10.313 1.352-3.954 0-7.604-.475-10.312-1.352-.87-.282-1.676-.615-2.375-1.008v4.28c0 .196.097.514.625.942.535.432 1.391.868 2.576 1.252 2.36.763 5.71 1.221 9.486 1.221 3.778 0 7.128-.458 9.487-1.221 1.185-.384 2.041-.82 2.576-1.252.528-.428.625-.746.625-.941v-4.28Zm-23 8.904c-.87-.281-1.676-.615-2.375-1.007v5.143c.044.048.116.117.231.208.447.353 1.252.785 2.48 1.195 2.43.813 5.958 1.362 9.976 1.362s7.546-.549 9.977-1.362c1.228-.41 2.033-.842 2.48-1.195a2 2 0 0 0 .231-.208v-5.143c-.7.392-1.505.726-2.375 1.007-2.708.877-6.358 1.352-10.313 1.352-3.954 0-7.604-.475-10.312-1.352m23.06 4.06-.01.016zm-25.495 0 .01.016zm3.997-15.726c.725 0 1.313-.573 1.313-1.28s-.588-1.281-1.313-1.281c-.724 0-1.312.573-1.312 1.28s.588 1.281 1.313 1.281Zm1.313 6.83c0 .706-.588 1.28-1.313 1.28-.724 0-1.312-.574-1.312-1.28 0-.708.588-1.281 1.313-1.281.724 0 1.312.573 1.312 1.28Zm-1.313 9.176c.725 0 1.313-.573 1.313-1.28s-.588-1.28-1.313-1.28c-.724 0-1.312.572-1.312 1.28 0 .707.588 1.28 1.313 1.28Z" clip-rule="evenodd"/></svg>`;
+
+const CLOUDFLARE_MARK = `<svg role="img" aria-label="Cloudflare" xmlns="http://www.w3.org/2000/svg" width="100" height="12" viewBox="0 0 215 26"><g transform="scale(.1666667)" fill="none"><path d="M275.125 68.25C311.507 68.25 341 97.9335 341 134.55C341 141.077 340.063 147.385 338.317 153.343C337.848 154.943 336.363 156 334.706 156H243.056C241.697 156 240.76 154.628 241.247 153.351L242.999 148.76C248.595 134.03 264.56 121.963 279.331 121.256L307.33 119.813C308.826 119.736 310 118.492 310 116.985C310 115.485 308.838 114.245 307.351 114.157L281.059 112.601C266.924 111.877 260.018 99.2932 263.82 86.179L268.195 71.0866C268.64 69.5514 269.971 68.4343 271.557 68.3476C272.738 68.2831 273.928 68.25 275.125 68.25Z" fill="#ff9910"/><path d="M184.062 0C222 0 253.868 26.1297 262.882 61.4824C263.26 62.967 263.142 64.5333 262.601 65.9662L255.383 85.0897C249.787 99.8196 235.406 112.593 219.134 112.593L93.7928 114.043C92.2801 114.061 91.063 115.3 91.0625 116.823C91.0625 118.344 92.2776 119.585 93.789 119.605L217.365 121.248C231.531 121.248 238.406 134.556 234.606 147.671L233.011 153.189C232.53 154.855 231.014 156 229.291 156H3.90889C1.98075 156 0.330745 154.574 0.17634 152.64C0.0594555 151.175 0 149.695 0 148.2C0 119.723 21.6617 96.3403 49.306 93.8266C48.7387 91.2419 48.4375 88.5564 48.4375 85.8C48.4375 65.3379 64.919 48.75 85.25 48.75C93.3413 48.75 100.822 51.3789 106.897 55.8321C117.716 23.3806 148.176 0 184.062 0Z" fill="#ff5f08"/></g><g transform="translate(69 9) scale(.20339)" fill="currentColor"><path d="M77.102 1.1h15.6v42.5h27.1v13.6h-42.7V1.1ZM135.898 29.3v-.1c0-16.1 13-29.2 30.3-29.2s30.1 12.9 30.1 29v.2c0 16.1-13 29.2-30.3 29.2-17.2-.1-30.1-13-30.1-29.1Zm44.6 0v-.1c0-8.1-5.8-15.1-14.4-15.1-8.5 0-14.2 6.9-14.2 15v.2c0 8.1 5.8 15.1 14.3 15.1 8.6-.1 14.3-7 14.3-15.1ZM215.398 32.6V1.1h15.8v31.2c0 8.1 4.1 11.9 10.3 11.9s10.3-3.7 10.3-11.5V1.1h15.8v31.1c0 18.1-10.3 26-26.3 26-15.9.1-25.9-8-25.9-25.6ZM291.398 1.1h21.7c20 0 31.7 11.5 31.7 27.7v.2c0 16.2-11.8 28.2-32 28.2h-21.3l-.1-56.1Zm21.9 42.3c9.3 0 15.5-5.1 15.5-14.2V29c0-9-6.2-14.2-15.5-14.2h-6.3v28.5l6.3.1ZM367.297 1.1h44.9v13.7h-29.4v9.5h26.6v12.9h-26.6v20h-15.5V1.1ZM433.797 1.1h15.5v42.5h27.2v13.6h-42.7V1.1ZM517.097.7h15l23.9 56.5h-16.7l-4.1-10h-21.6l-4 10h-16.3L517.097.7Zm13.7 34.4-6.2-15.9-6.3 15.9h12.5ZM576 1.1h26.5c8.6 0 14.5 2.2 18.3 6.1 3.3 3.2 5 7.5 5 13.1v.2c0 8.6-4.6 14.3-11.5 17.2l13.4 19.6h-18l-11.3-17h-6.8v17h-15.5L576 1.1Zm25.8 27c5.3 0 8.3-2.6 8.3-6.6v-.3c0-4.4-3.2-6.6-8.4-6.6h-10.2v13.5h10.3ZM648.203 1.1h45.1v13.3h-29.7v8.4h26.9v12.3h-26.9V44h30.1v13.2h-45.5V1.1ZM43.1 35.9c-2.2 4.9-6.8 8.4-12.8 8.4-8.5 0-14.3-7.1-14.3-15.1V29c0-8.1 5.7-15 14.2-15 6.4 0 11.3 3.9 13.3 9.3h16.4C57.3 9.9 45.5 0 30.3 0 13 0 0 13.1 0 29.2v.2c0 16.1 12.8 29 30.1 29 14.8 0 26.4-9.6 29.4-22.4l-16.4-.1Z"/></g></svg>`;
+
+function documentShell(opts: {
+  title: string;
+  description: string;
+  canonical: string;
+  origin: string;
+  body: string;
+  robots?: string;
+}): string {
+  const ogImage = `${opts.origin}/apple-touch-icon.png`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>${escapeHtml(opts.title)}</title>
+  <meta name="description" content="${escapeHtml(opts.description)}"/>
+  <link rel="canonical" href="${escapeHtml(opts.canonical)}"/>
+  <meta property="og:title" content="${escapeHtml(opts.title)}"/>
+  <meta property="og:description" content="${escapeHtml(opts.description)}"/>
+  <meta property="og:url" content="${escapeHtml(opts.canonical)}"/>
+  <meta property="og:type" content="website"/>
+  <meta property="og:image" content="${escapeHtml(ogImage)}"/>
+  ${opts.robots ? `<meta name="robots" content="${escapeHtml(opts.robots)}"/>` : ""}
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+  <style>${PAGE_CSS}</style>
+</head>
+<body>
+${opts.body}
+</body>
+</html>`;
+}
+
+function header(): string {
+  return `<div class="wrap"><header class="top"><a class="logo" href="/">${LOGO}<span>Notable</span></a><a class="signin" href="/login">Sign in</a></header></div>`;
+}
+
+function banner(): string {
+  return `<section class="banner" aria-label="Try Notable">
+    <div class="banner-copy">
+      <h1>Your engineering tools,<br/>in one workspace.</h1>
+      <p>Bring <strong>Markdown</strong>, <strong>Excalidraw</strong>, and <strong>draw.io</strong> together.<br/>Use Notable for free or self-host on Cloudflare Workers.</p>
+      <div class="ctas">
+        <a class="btn btn-ink" href="/login">Try free</a>
+        <a class="btn btn-outline" href="https://github.com/satryaputra/notable">Self hosted</a>
+        <a class="btn btn-ghost" href="#architecture">View architecture</a>
+      </div>
+    </div>
+    <div class="diagram" id="architecture">
+      <div class="flow" role="img" aria-label="Notable runs on Cloudflare Workers. D1 indexes files and R2 stores their contents.">
+        <svg class="connections" xmlns="http://www.w3.org/2000/svg" width="468" height="204" viewBox="0 0 468 204" fill="none" aria-hidden="true">
+          <g stroke="var(--folder)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M84 102H144 M138 97L144 102L138 107"/>
+            <path d="M278 102H302 M302 102Q316 102 316 88V64Q316 50 330 50H362 M356 45L362 50L356 55 M302 102Q316 102 316 116V140Q316 154 330 154H362 M356 149L362 154L356 159"/>
+          </g>
+        </svg>
+        <div class="node app">${LOGO}</div>
+        <div class="node workers">${WORKERS_MARK}Workers</div>
+        <div class="node d1">${D1_MARK}D1</div>
+        <div class="node r2">${R2_MARK}R2</div>
+      </div>
+      <svg class="cf-outline" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="493" height="286" viewBox="0 0 493 286"><path d="M130 136V67q0 -24 24 -24 H451q24 0 24 24V222.5q0 24 -24 24H154q-24 0 -24 -24V150" fill="none" stroke="color-mix(in srgb,var(--fg) 30.5%,var(--sidebar))" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="5 5"/></svg>
+      <div class="cf-label">${CLOUDFLARE_MARK}</div>
+    </div>
+  </section>`;
+}
+
+function footer(): string {
+  return `<div class="wrap"><footer class="foot"><span>© 2026 Notable</span><span>Built by <a href="https://satryaputra.com">satryaputra</a></span></footer></div>`;
+}
+
+function itemHref(username: string, item: PublicProfileItem, view: PublicProfileView): string {
+  const viewQuery = view === "list" ? "?view=list" : "";
+  return `/${encodeURIComponent(username)}/${encodeURIComponent(item.slug)}${viewQuery}`;
+}
+
+function gridItems(profile: PublicProfile, view: PublicProfileView, now: number): string {
+  const folders = profile.items.filter((item) => item.type === "folder");
+  const files = profile.items.filter((item) => item.type === "file");
+  const folderHtml = folders
+    .map((item) => {
+      const count = item.itemCount ?? 0;
+      return `<a class="folder-card" href="${escapeHtml(itemHref(profile.username, item, view))}"><span class="sub">Folder</span><span><span class="name">${escapeHtml(item.name)}</span><div class="sub">${count} ${count === 1 ? "item" : "items"}</div></span></a>`;
+    })
+    .join("");
+  const fileHtml = files
+    .map((item) => {
+      const preview = item.hasThumb
+        ? `<img alt="" src="/api/public/${encodeURIComponent(profile.username)}/thumbs/${encodeURIComponent(item.id)}?v=${item.thumbUpdatedAt}"/>`
+        : `<span>${escapeHtml(kindLabel(item.kind))}</span>`;
+      return `<a class="file-card" href="${escapeHtml(itemHref(profile.username, item, view))}"><div class="preview">${preview}</div><div class="meta"><div><div class="name">${escapeHtml(item.name)}</div><div class="sub">${escapeHtml(kindLabel(item.kind))}</div></div><div class="sub">${escapeHtml(relTime(item.updatedAt, now))}</div></div></a>`;
+    })
+    .join("");
+  return `${folders.length ? `<div class="folders">${folderHtml}</div>` : ""}<div class="files">${fileHtml}</div>`;
+}
+
+function listItems(profile: PublicProfile, view: PublicProfileView, now: number): string {
+  const rows = profile.items
+    .map((item) => {
+      const size =
+        item.type === "folder"
+          ? `${item.itemCount ?? 0} ${(item.itemCount ?? 0) === 1 ? "item" : "items"}`
+          : formatBytes(item.sizeBytes ?? 0);
+      return `<tr><td><a href="${escapeHtml(itemHref(profile.username, item, view))}">${escapeHtml(item.name)}</a></td><td>${escapeHtml(relTime(item.updatedAt, now))}</td><td>${escapeHtml(size)}</td></tr>`;
+    })
+    .join("");
+  return `<table class="list"><thead><tr><th>Name</th><th>Modified</th><th>Size</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+export function renderPublicProfileHtml(opts: {
+  profile: PublicProfile;
+  origin: string;
+  view: PublicProfileView;
+  now?: number;
+}): string {
+  const now = opts.now ?? Date.now();
+  const title = `${opts.profile.username} · Notable`;
+  const description = `Public files from ${opts.profile.username} on Notable.`;
+  const canonical = `${opts.origin}${opts.profile.canonicalPath}`;
+  const viewPath = opts.profile.canonicalPath;
+  const collection =
+    opts.profile.items.length === 0
+      ? `<p class="empty">No public files yet.</p>`
+      : opts.view === "list"
+        ? listItems(opts.profile, opts.view, now)
+        : gridItems(opts.profile, opts.view, now);
+  const body = `${header()}
+<main class="wrap">
+  ${banner()}
+  <div class="identity">
+    <div class="who">
+      <img src="${escapeHtml(opts.profile.avatarUrl)}" alt=""/>
+      <h2>${escapeHtml(opts.profile.username)}'s public files</h2>
+    </div>
+    <div class="views" role="group" aria-label="Collection layout">
+      <a href="${escapeHtml(viewPath)}" aria-label="Grid view"${opts.view === "grid" ? ' aria-current="page"' : ""}>▦</a>
+      <a href="${escapeHtml(`${viewPath}?view=list`)}" aria-label="List view"${opts.view === "list" ? ' aria-current="page"' : ""}>☰</a>
+    </div>
+  </div>
+  ${collection}
+</main>
+${footer()}`;
+  return documentShell({ title, description, canonical, origin: opts.origin, body });
+}
+
+export function renderPublicItemHtml(opts: { item: PublicPublishedItem; origin: string }): string {
+  const title = `${opts.item.name} · ${opts.item.username} · Notable`;
+  const description = `${opts.item.name} by ${opts.item.username} on Notable.`;
+  const canonical = `${opts.origin}${opts.item.canonicalPath}`;
+  const body = `${header()}
+<main class="wrap">
+  <div class="identity">
+    <div class="who">
+      <img src="${escapeHtml(opts.item.avatarUrl)}" alt=""/>
+      <h2><a href="/${escapeHtml(opts.item.username)}">${escapeHtml(opts.item.username)}</a></h2>
+    </div>
+  </div>
+  <article>
+    <h1>${escapeHtml(opts.item.name)}</h1>
+    <p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>
+  </article>
+</main>
+${footer()}`;
+  return documentShell({ title, description, canonical, origin: opts.origin, body });
+}
+
+export function renderUnavailableHtml(origin: string): string {
+  return documentShell({
+    title: "Unavailable · Notable",
+    description: PUBLIC_UNAVAILABLE,
+    canonical: `${origin}/`,
+    origin,
+    robots: "noindex, nofollow",
+    body: `<main class="unavailable"><div><h1>${PUBLIC_UNAVAILABLE}</h1><p><a href="/">Back to Notable</a></p></div></main>`,
+  });
+}
+
+export function injectSpaBoot(ssrHtml: string, spaHtml: string): string {
+  const headBits: string[] = [];
+  const scripts: string[] = [];
+  for (const match of spaHtml.matchAll(/<script\b[\s\S]*?<\/script>/gi)) {
+    scripts.push(match[0]);
+  }
+  for (const match of spaHtml.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = match[0];
+    if (/rel=["'](?:stylesheet|modulepreload|manifest)["']/i.test(tag)) headBits.push(tag);
+  }
+  let html = ssrHtml;
+  if (headBits.length) html = html.replace("</head>", `${headBits.join("\n  ")}\n</head>`);
+  html = html.replace(/<body([^>]*)>/i, `<body$1><div id="root">`);
+  html = html.replace(/<\/body>/i, `</div>\n${scripts.join("\n")}\n</body>`);
+  return html;
+}
+
+export function publicHtmlResponse(html: string, status = 200): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "public, max-age=0, must-revalidate",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
