@@ -27,9 +27,11 @@ import { errorMessage } from "@/lib/errors";
 import { SharedEditorPage } from "./SharedEditorPage";
 import SharedFolderPage from "./SharedFolderPage";
 import { SharedStaticSitePreviewRedirect } from "./StaticSitePreviewRedirect";
+import { useShareRobots } from "./shared/useShareRobots";
 
 export function SharedTokenLandingPage() {
   const { token = "" } = useParams<{ token: string }>();
+  useShareRobots();
   const mountedAtRef = useRef(Date.now());
   const peek = useSharedPeek(token);
   // Hide cached visitor content while authorization is in flight, including

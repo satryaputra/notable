@@ -15,9 +15,10 @@ import { errorResponse, jsonResponse } from "../lib/responses";
 import { requireSession } from "../middleware/auth";
 import { parseJsonOrEmpty } from "../middleware/body";
 import type { AppEnv } from "../middleware/types";
+import { loadShareAccess } from "../services/share-access";
 import { rotateShare } from "../services/share-cascade";
 import { type CreateShareBody, createShareRow } from "../services/share-create";
-import type { SharePermission, SharePublic, ShareRow } from "../types";
+import type { SharePermission, ShareRow } from "../types";
 import { rowToSharePublic } from "../types";
 
 // ─── Owner: list / patch / rotate / delete generic ──────────────────
@@ -116,6 +117,31 @@ sharesRoot.delete("/:token", async (c) => {
   return jsonResponse({ ok: true });
 });
 
+async function privateBlockedResponse(
+  env: AppEnv["Bindings"],
+  owner: string,
+  targetType: "file" | "folder",
+  targetId: string,
+) {
+  const state = await loadShareAccess(env, owner, targetType, targetId);
+  if (!state)
+    return errorResponse(404, targetType === "file" ? "file not found" : "folder not found");
+  if (!state.canMakePrivate) {
+    const names = state.inherited.map((g) => g.folderName).join(", ");
+    return jsonResponse(
+      {
+        error: `This item is still available through ${names}. Move it out of that folder to make it Private.`,
+        inherited: state.inherited,
+        access: state.access,
+        canMakePrivate: false,
+      },
+      { status: 409 },
+    );
+  }
+  await sharesRepo.revokeAllForTarget(env, owner, targetType, targetId);
+  return jsonResponse({ ok: true, access: "private" });
+}
+
 // ─── Nested under /api/files/:id ────────────────────────────────────
 //
 // Hono nested routers receive their parent path params via `c.req.param`,
@@ -127,11 +153,9 @@ fileSharesNested.get("/", async (c) => {
   const owner = c.get("session").userId;
   const fileId = c.req.param("id");
   if (!fileId) return errorResponse(404, "file not found");
-  const row = await filesRepo.findById(c.env, owner, fileId);
-  if (!row) return errorResponse(404, "file not found");
-  const rows = await sharesRepo.listForTarget(c.env, owner, "file", fileId);
-  const tokens: SharePublic[] = rows.filter((r) => !r.revoked_at).map((r) => rowToSharePublic(r));
-  return jsonResponse({ tokens });
+  const state = await loadShareAccess(c.env, owner, "file", fileId);
+  if (!state) return errorResponse(404, "file not found");
+  return jsonResponse(state);
 });
 
 fileSharesNested.post("/", async (c) => {
@@ -144,6 +168,13 @@ fileSharesNested.post("/", async (c) => {
   if (body.permission === "write") return errorResponse(400, "shares are read-only");
   const created = await createShareRow(c.env, owner, "file", fileId, body);
   return jsonResponse(rowToSharePublic(created));
+});
+
+fileSharesNested.delete("/", async (c) => {
+  const owner = c.get("session").userId;
+  const fileId = c.req.param("id");
+  if (!fileId) return errorResponse(404, "file not found");
+  return await privateBlockedResponse(c.env, owner, "file", fileId);
 });
 
 fileSharesNested.delete("/:token", async (c) => {
@@ -166,12 +197,9 @@ folderSharesNested.get("/", async (c) => {
   const owner = c.get("session").userId;
   const folderId = c.req.param("id");
   if (!folderId) return errorResponse(404, "folder not found");
-  if (!(await foldersRepo.existsForOwner(c.env, owner, folderId))) {
-    return errorResponse(404, "folder not found");
-  }
-  const rows = await sharesRepo.listForTarget(c.env, owner, "folder", folderId);
-  const tokens: SharePublic[] = rows.filter((r) => !r.revoked_at).map((r) => rowToSharePublic(r));
-  return jsonResponse({ tokens });
+  const state = await loadShareAccess(c.env, owner, "folder", folderId);
+  if (!state) return errorResponse(404, "folder not found");
+  return jsonResponse(state);
 });
 
 folderSharesNested.post("/", async (c) => {
@@ -185,6 +213,13 @@ folderSharesNested.post("/", async (c) => {
   if (body.permission === "write") return errorResponse(400, "shares are read-only");
   const created = await createShareRow(c.env, owner, "folder", folderId, body);
   return jsonResponse(rowToSharePublic(created));
+});
+
+folderSharesNested.delete("/", async (c) => {
+  const owner = c.get("session").userId;
+  const folderId = c.req.param("id");
+  if (!folderId) return errorResponse(404, "folder not found");
+  return await privateBlockedResponse(c.env, owner, "folder", folderId);
 });
 
 folderSharesNested.delete("/:token", async (c) => {

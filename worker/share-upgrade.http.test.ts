@@ -214,9 +214,10 @@ function insertShare(row: {
   expiresAt: number | null;
   revokedAt: number | null;
   label: string;
+  permission?: "read" | "write";
 }) {
   sqlRows(
-    `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ('${row.token}', (SELECT id FROM users LIMIT 1), '${row.targetType}', '${row.targetId}', 'write', ${row.allowDownload ? 1 : 0}, '${row.label}', ${now - 120_000}, ${row.expiresAt ?? "NULL"}, ${row.revokedAt ?? "NULL"}, NULL)`,
+    `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ('${row.token}', (SELECT id FROM users LIMIT 1), '${row.targetType}', '${row.targetId}', '${row.permission ?? "write"}', ${row.allowDownload ? 1 : 0}, '${row.label}', ${now - 120_000}, ${row.expiresAt ?? "NULL"}, ${row.revokedAt ?? "NULL"}, NULL)`,
   );
 }
 
@@ -329,16 +330,22 @@ beforeAll(async () => {
     body: { allowDownload: true, expiresAt: expires.active, label: "read-file" },
   });
   expect(readFile.status).toBe(200);
-  const noDownload = await request(worker, `/api/files/${fileId}/shares`, {
-    method: "POST",
-    cookie,
-    body: { allowDownload: false, expiresAt: expires.active, label: "no-download" },
-  });
-  expect(noDownload.status).toBe(200);
-  // Replace the generated tokens with known values? Keep generated tokens for API-created rows.
   tokens.readFile = (readFile.json as { token: string }).token;
-  tokens.noDownloadFile = (noDownload.json as { token: string }).token;
-  // Keep the two API-created read links alongside five legacy write grants.
+  // Seed the second read grant independently. After #17, a repeated Share
+  // action reuses the active token, so the upgrade rehearsal must not rely
+  // on POST creating a second link on the same file.
+  tokens.noDownloadFile = "upgrade_no_download_token";
+  insertShare({
+    token: tokens.noDownloadFile,
+    targetType: "file",
+    targetId: fileId,
+    allowDownload: false,
+    expiresAt: expires.active,
+    revokedAt: null,
+    label: "no-download",
+    permission: "read",
+  });
+  // Keep the two independently seeded read links alongside five legacy write grants.
 
   insertShare({
     token: tokens.legacyWriteFile,

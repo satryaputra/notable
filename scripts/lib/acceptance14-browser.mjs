@@ -498,8 +498,11 @@ export async function browserJourney(base, fx, mode, opts) {
       for (const revoked of [false, true]) {
         if (revoked) await revokeShare(token);
         const match = (url) => url.pathname === `/api${path}`;
-        const pending = Promise.withResolvers();
-        await page.route(match, (route) => pending.resolve(route), { times: 1 });
+        let resolvePending;
+        const pending = new Promise((resolve) => {
+          resolvePending = resolve;
+        });
+        await page.route(match, (route) => resolvePending(route), { times: 1 });
         try {
           await page.evaluate(() => {
             // React Query listens for visibilitychange and reads visibilityState.
@@ -512,7 +515,7 @@ export async function browserJourney(base, fx, mode, opts) {
             }
             delete document.visibilityState;
           });
-          const route = await withTimeout(pending.promise, 10_000, "No refocus request");
+          const route = await withTimeout(pending, 10_000, "No refocus request");
           try {
             const hidden = await visible.waitFor({ state: "hidden", timeout: 5000 }).then(
               () => true,
@@ -706,6 +709,7 @@ export async function browserJourney(base, fx, mode, opts) {
       const shareButton = ownerPage.getByRole("button", { name: "Share", exact: true });
       await shareButton.click();
       await ownerPage.getByText("Share “Owner Edit Note 14”").waitFor();
+      await ownerPage.getByRole("dialog").getByText("Only you can open this item.").waitFor();
       const dialogText = await ownerPage.getByRole("dialog").innerText();
       check(
         `${prefix} browser share dialog has no edit-permission choice`,

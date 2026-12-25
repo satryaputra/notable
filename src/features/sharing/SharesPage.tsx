@@ -84,6 +84,7 @@ export function SharedTab() {
     const needle = q.trim().toLowerCase();
     const map = new Map<string, Group>();
     for (const s of sharesQ.data ?? []) {
+      if (shareStatus(s, now) === "expired") continue;
       const target = resolve(s);
       if (needle && !`${target.name} ${s.label ?? ""}`.toLowerCase().includes(needle)) continue;
       const key = `${s.targetType}:${s.targetId}`;
@@ -98,9 +99,9 @@ export function SharedTab() {
         Math.max(...b.shares.map((s) => s.createdAt)) -
         Math.max(...a.shares.map((s) => s.createdAt)),
     );
-  }, [sharesQ.data, q, resolve]);
+  }, [sharesQ.data, q, resolve, now]);
 
-  const total = sharesQ.data?.length ?? 0;
+  const total = (sharesQ.data ?? []).filter((s) => shareStatus(s, now) !== "expired").length;
   const editingTarget = editing ? resolve(editing) : null;
 
   return (

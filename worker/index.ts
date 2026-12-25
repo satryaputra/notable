@@ -83,6 +83,29 @@ app.notFound(
     }),
 );
 
+function isShareTokenPage(pathname: string): boolean {
+  return pathname === "/share" || pathname.startsWith("/share/");
+}
+
+async function withShareDiscoveryHeaders(asset: Response): Promise<Response> {
+  const headers = new Headers(asset.headers);
+  headers.set("x-robots-tag", "noindex, nofollow");
+  headers.set("cache-control", "no-store");
+  const contentType = headers.get("content-type") ?? "";
+  if (!contentType.includes("text/html")) {
+    return new Response(asset.body, { status: asset.status, headers });
+  }
+  let html = await asset.text();
+  if (!/name=["']robots["']/i.test(html)) {
+    html = html.replace(
+      /<head([^>]*)>/i,
+      `<head$1><meta name="robots" content="noindex, nofollow" />`,
+    );
+  }
+  html = html.replace(/<meta[^>]+property=["']og:[^"']+["'][^>]*>/gi, "");
+  return new Response(html, { status: asset.status, headers });
+}
+
 function deploymentFailure(url: URL, status: number, message: string): Response {
   if (url.pathname.startsWith("/api/")) {
     const response = errorResponse(status, message);
@@ -128,7 +151,9 @@ export default {
       return await app.fetch(req, env, ctx);
     }
     // Everything else — serve the SPA via the ASSETS binding.
-    return env.ASSETS.fetch(req);
+    const asset = await env.ASSETS.fetch(req);
+    if (isShareTokenPage(url.pathname)) return withShareDiscoveryHeaders(asset);
+    return asset;
   },
 
   // Daily cron (`0 4 * * *`): permanently delete Trash entries older than

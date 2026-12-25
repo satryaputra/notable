@@ -73,6 +73,19 @@ export async function listForTarget(
     .all();
 }
 
+// Newest currently-active direct grant for a target, if any. Used by
+// idempotent create so repeated Share actions reuse one token.
+export async function findActiveDirect(
+  env: Env,
+  owner: string,
+  targetType: ShareTargetType,
+  targetId: string,
+): Promise<ShareRow | null> {
+  const rows = await listForTarget(env, owner, targetType, targetId);
+  const nowMs = Date.now();
+  return rows.find((row) => isShareActive(row, nowMs)) ?? null;
+}
+
 // Owner's full share inventory for /shares page. Joins the target name
 // from files/folders so the SPA can render "<filename>" without a second
 // fetch per row.
@@ -136,6 +149,30 @@ export async function revoke(env: Env, owner: string, token: string): Promise<bo
     .where(and(eq(t.shares.token, token), eq(t.shares.owner, owner), isNull(t.shares.revoked_at)))
     .run();
   return (result.meta?.changes ?? 0) > 0;
+}
+
+// Revoke every unrevoked direct grant on one target. Used when the owner
+// makes the item Private. Sibling tokens are all withdrawn together.
+export async function revokeAllForTarget(
+  env: Env,
+  owner: string,
+  targetType: ShareTargetType,
+  targetId: string,
+): Promise<number> {
+  const db = getDb(env);
+  const result = await db
+    .update(t.shares)
+    .set({ revoked_at: now() })
+    .where(
+      and(
+        eq(t.shares.owner, owner),
+        eq(t.shares.target_type, targetType),
+        eq(t.shares.target_id, targetId),
+        isNull(t.shares.revoked_at),
+      ),
+    )
+    .run();
+  return result.meta?.changes ?? 0;
 }
 
 // Bumps `last_accessed_at`. Errors are swallowed by the caller — this

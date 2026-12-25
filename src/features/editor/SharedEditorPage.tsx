@@ -24,6 +24,7 @@ import { type RenderEditorHeader, staticBridge } from "./editorHeaderBridge";
 import { FileViewer } from "./FileViewer";
 import { SharedStaticSitePreviewRedirect } from "./StaticSitePreviewRedirect";
 import { resolveSharedReturnUrl } from "./shared/shareNavigation";
+import { useShareRobots } from "./shared/useShareRobots";
 import { fetchVisitorAllowDownload } from "./shared/visitorDownload";
 
 const DrawioEditor = lazy(() => import("@/features/editor/DrawioEditor"));
@@ -56,6 +57,7 @@ function SharedFileSession({
   fileId,
   preloaded,
 }: SharedEditorProps & { token: string; fileId?: string }) {
+  useShareRobots();
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const mountedAtRef = useRef(Date.now());

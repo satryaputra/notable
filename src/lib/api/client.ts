@@ -326,6 +326,18 @@ export interface Share {
   lastAccessedAt: number | null;
 }
 
+export interface InheritedShareGrant {
+  folderId: string;
+  folderName: string;
+}
+
+export interface ShareAccessState {
+  tokens: Share[];
+  access: "private" | "share";
+  inherited: InheritedShareGrant[];
+  canMakePrivate: boolean;
+}
+
 export interface FolderSharePayload {
   share: {
     token: string;
@@ -478,6 +490,7 @@ export const folders = {
 
   listShares: (id: string) =>
     request<{ tokens: Share[] }>(`/api/folders/${id}/shares`).then((r) => r.tokens),
+  shareAccess: (id: string) => request<ShareAccessState>(`/api/folders/${id}/shares`),
   createShare: (
     id: string,
     body: {
@@ -488,6 +501,8 @@ export const folders = {
   ) => postJson<Share>(`/api/folders/${id}/shares`, body),
   revokeShare: (id: string, token: string) =>
     request<{ ok: true }>(`/api/folders/${id}/shares/${token}`, { method: "DELETE" }),
+  makePrivate: (id: string) =>
+    request<{ ok: true; access: "private" }>(`/api/folders/${id}/shares`, { method: "DELETE" }),
 };
 
 // ─── Tags ─────────────────────────────────────────────────────────────
@@ -674,6 +689,7 @@ export const files = {
   /** Owner-side file shares. */
   listShares: (id: string) =>
     request<{ tokens: Share[] }>(`/api/files/${id}/shares`).then((r) => r.tokens),
+  shareAccess: (id: string) => request<ShareAccessState>(`/api/files/${id}/shares`),
   createShare: (
     id: string,
     body: {
@@ -684,6 +700,8 @@ export const files = {
   ) => postJson<Share>(`/api/files/${id}/shares`, body),
   revokeShare: (id: string, token: string) =>
     request<{ ok: true }>(`/api/files/${id}/shares/${token}`, { method: "DELETE" }),
+  makePrivate: (id: string) =>
+    request<{ ok: true; access: "private" }>(`/api/files/${id}/shares`, { method: "DELETE" }),
 };
 
 // Static-site mutators for `kind === "static-site"` files. The worker

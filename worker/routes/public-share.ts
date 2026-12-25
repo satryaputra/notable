@@ -39,6 +39,7 @@ const r = new Hono<AppEnv>();
 r.use("*", async (c, next) => {
   await next();
   c.header("cache-control", "no-store");
+  c.header("x-robots-tag", "noindex, nofollow");
 });
 
 // ─── Per-route token resolution ────────────────────────────────────

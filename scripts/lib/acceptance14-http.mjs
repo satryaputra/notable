@@ -620,9 +620,39 @@ export async function verifyRevocationAndCache(base, fx, mode, { check }) {
   const anon = (pathname, opts = {}) => request(base, pathname, opts);
   const owner = (pathname, opts = {}) => request(base, pathname, { ...opts, cookie: fx.cookie });
 
-  // Mint disposable links for this mode so revocation is tested from a live state.
+  // Mint disposable links on dedicated targets so revocation cannot collapse
+  // onto the primary fixture tokens under idempotent Share creation.
+  const disposableNote = (
+    await owner("/api/files", {
+      method: "POST",
+      json: { name: `Revocable Note 14 ${mode}`, kind: "notes", folderId: null },
+    })
+  ).json;
+  await owner(`/api/files/${disposableNote.id}`, {
+    method: "PUT",
+    headers: { "if-match": '"1"' },
+    json: {
+      kind: "notes",
+      format: "markdown-v1",
+      source: "# Revocable note 14\n\nDisposable revocation content.",
+    },
+  });
+  await owner(`/api/files/${disposableNote.id}/thumb`, {
+    method: "PUT",
+    headers: { "content-type": "image/svg+xml" },
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#f08a4b"/></svg>',
+  });
+  const disposableUpload = await owner(
+    `/api/files/${disposableNote.id}/attachments?name=revocable-diagram.png`,
+    {
+      method: "POST",
+      headers: { "content-type": "image/png", "content-length": String(PNG_BYTES.length) },
+      body: PNG_BYTES,
+    },
+  );
+  const disposableAttachment = disposableUpload.json;
   const revocableFile = (
-    await owner(`/api/files/${fx.note.id}/shares`, {
+    await owner(`/api/files/${disposableNote.id}/shares`, {
       method: "POST",
       json: {
         allowDownload: true,
@@ -631,8 +661,25 @@ export async function verifyRevocationAndCache(base, fx, mode, { check }) {
       },
     })
   ).json;
+  const disposableSite = (
+    await owner("/api/files", {
+      method: "POST",
+      json: { name: `Revocable Site 14 ${mode}`, kind: "static-site", folderId: null },
+    })
+  ).json;
+  const disposableSiteForm = new FormData();
+  disposableSiteForm.append(
+    "file",
+    new Blob(["<h1>Revocable static site 14</h1>"], { type: "text/html" }),
+    "index.html",
+  );
+  await owner(`/api/files/${disposableSite.id}/assets`, {
+    method: "POST",
+    body: disposableSiteForm,
+  });
+  const disposableManifest = (await owner(`/api/files/${disposableSite.id}/manifest`)).json;
   const revocableStatic = (
-    await owner(`/api/files/${fx.site.id}/shares`, {
+    await owner(`/api/files/${disposableSite.id}/shares`, {
       method: "POST",
       json: {
         allowDownload: true,
@@ -646,7 +693,7 @@ export async function verifyRevocationAndCache(base, fx, mode, { check }) {
   const warmRead = await anon(`/api/share/${revocableFile.token}`);
   const warmThumb = await anon(`/api/share/${revocableFile.token}/thumb`);
   const warmAtt = await anon(
-    `/api/share/${revocableFile.token}/files/${fx.note.id}/attachments/${fx.attachment.id}`,
+    `/api/share/${revocableFile.token}/files/${disposableNote.id}/attachments/${disposableAttachment.id}`,
   );
   const revoke = await owner(`/api/shares/${revocableFile.token}`, {
     method: "DELETE",
@@ -654,7 +701,7 @@ export async function verifyRevocationAndCache(base, fx, mode, { check }) {
   const afterRead = await anon(`/api/share/${revocableFile.token}`);
   const afterThumb = await anon(`/api/share/${revocableFile.token}/thumb`);
   const afterAtt = await anon(
-    `/api/share/${revocableFile.token}/files/${fx.note.id}/attachments/${fx.attachment.id}`,
+    `/api/share/${revocableFile.token}/files/${disposableNote.id}/attachments/${disposableAttachment.id}`,
   );
   check(
     `${prefix} revoking a file link stops every read path`,
@@ -674,7 +721,9 @@ export async function verifyRevocationAndCache(base, fx, mode, { check }) {
     json: {},
   });
   const signedAssetUrl =
-    warmSession.status === 200 ? `${warmSession.json.prefix}${fx.siteManifest.entry}` : "/missing";
+    warmSession.status === 200
+      ? `${warmSession.json.prefix}${disposableManifest.entry}`
+      : "/missing";
   const warmAsset = await anon(signedAssetUrl);
   const revokeStatic = await owner(`/api/shares/${revocableStatic.token}`, {
     method: "DELETE",

@@ -22,6 +22,7 @@ import {
   folders,
   type LoadedFile,
   type Share,
+  type ShareAccessState,
   type ShareTarget,
   type ShareTargetType,
   shares,
@@ -37,6 +38,15 @@ export function useShareList(targetType: ShareTargetType, targetId: string, enab
     queryKey: shareListKey(targetType, targetId),
     queryFn: () =>
       targetType === "folder" ? folders.listShares(targetId) : files.listShares(targetId),
+    enabled: enabled && !!targetId,
+  });
+}
+
+export function useShareAccess(targetType: ShareTargetType, targetId: string, enabled = true) {
+  return useQuery<ShareAccessState, ApiError>({
+    queryKey: [...shareListKey(targetType, targetId), "access"],
+    queryFn: () =>
+      targetType === "folder" ? folders.shareAccess(targetId) : files.shareAccess(targetId),
     enabled: enabled && !!targetId,
   });
 }

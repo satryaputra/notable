@@ -48,6 +48,7 @@ import {
   shareViewParam,
 } from "./shared/shareNavigation";
 import { downloadShareZip } from "./shared/shareZip";
+import { useShareRobots } from "./shared/useShareRobots";
 
 interface SharedFolderProps {
   /** Optional preloaded payload; used by SharedTokenLanding. */
@@ -55,6 +56,7 @@ interface SharedFolderProps {
 }
 
 export default function SharedFolderPage({ preloaded }: SharedFolderProps = {}) {
+  useShareRobots();
   const { token = "" } = useParams<{ token: string }>();
   const mountedAtRef = useRef(Date.now());
   const folderQuery = useSharedFolder(preloaded ? "" : token);

@@ -293,7 +293,21 @@ export async function createFixture(base, ownerEmail, ownerPassword, sql) {
     body: THUMB_SVG,
   });
 
-  // New visitor links, created through the owner API.
+  const insertShare = (row) => {
+    const revokedAt = row.revoked ? now - 30_000 : null;
+    const permission = row.permission ?? "write";
+    sql(
+      `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ('${row.token}', '${user.id}', '${row.targetType}', '${row.targetId}', '${permission}', ${row.allowDownload ? 1 : 0}, '${row.label}', ${now - 120_000}, ${row.expiresAt}, ${revokedAt ?? "NULL"}, NULL);`,
+    );
+  };
+  const seedIndependent = (row) => {
+    insertShare({ permission: "read", allowDownload: true, expiresAt: future, ...row });
+    return { token: row.token, label: row.label, expiresAt: row.expiresAt ?? future };
+  };
+
+  // New visitor links, created through the owner API. Additional grants on
+  // the same target are seeded independently so idempotent Share creation
+  // cannot collapse distinct fixture tokens into one URL.
   const newFileShare = (
     await owner(`/api/files/${note.id}/shares`, {
       method: "POST",
@@ -336,68 +350,58 @@ export async function createFixture(base, ownerEmail, ownerPassword, sql) {
   ).json;
   // The self-hosted pass revokes its folder link during revocation checks,
   // so hosted mode gets its own active folder link from the same fixture.
-  const hostedFolderShare = (
-    await owner(`/api/folders/${rootFolder.id}/shares`, {
-      method: "POST",
-      json: {
-        allowDownload: true,
-        expiresAt: future,
-        label: "acceptance-hosted-folder",
-      },
-    })
-  ).json;
+  const hostedFolderShare = seedIndependent({
+    token: `hosted_folder_${tokenSuffix}`,
+    targetType: "folder",
+    targetId: rootFolder.id,
+    label: "acceptance-hosted-folder",
+  });
   // Refocus tests revoke each link. Keep the legacy and navigation links
   // available for the next pass against the same database.
   const refocusShares = {};
   for (const mode of ["self-hosted", "hosted"]) {
-    const mint = async (target, label) => {
-      const result = await owner(`/api/${target}/shares`, {
-        method: "POST",
-        json: { expiresAt: future, label: `refocus-${mode}-${label}` },
-      });
-      if (result.status !== 200 || !result.json?.token) {
-        throw new Error(`refocus share creation failed: ${result.status}`);
-      }
-      return result.json;
-    };
     refocusShares[mode] = {
-      file: await mint(`files/${note.id}`, "file"),
-      folder: await mint(`folders/${rootFolder.id}`, "folder"),
-      child: await mint(`folders/${rootFolder.id}`, "child"),
+      file: seedIndependent({
+        token: `refocus_${mode}_file_${tokenSuffix}`,
+        targetType: "file",
+        targetId: note.id,
+        label: `refocus-${mode}-file`,
+      }),
+      folder: seedIndependent({
+        token: `refocus_${mode}_folder_${tokenSuffix}`,
+        targetType: "folder",
+        targetId: rootFolder.id,
+        label: `refocus-${mode}-folder`,
+      }),
+      child: seedIndependent({
+        token: `refocus_${mode}_child_${tokenSuffix}`,
+        targetType: "folder",
+        targetId: nestedFolder.id,
+        label: `refocus-${mode}-child`,
+      }),
     };
   }
   // Dedicated folder links for the warmed-revoke + browser Back regression
   // in each mode.
-  const revokeFolderShare = (
-    await owner(`/api/folders/${rootFolder.id}/shares`, {
-      method: "POST",
-      json: {
-        allowDownload: true,
-        expiresAt: future,
-        label: "acceptance-browser-revoke-selfhosted",
-      },
-    })
-  ).json;
-  const revokeHostedFolderShare = (
-    await owner(`/api/folders/${rootFolder.id}/shares`, {
-      method: "POST",
-      json: {
-        allowDownload: true,
-        expiresAt: future,
-        label: "acceptance-browser-revoke-hosted",
-      },
-    })
-  ).json;
-  const noDownloadShare = (
-    await owner(`/api/files/${note.id}/shares`, {
-      method: "POST",
-      json: {
-        allowDownload: false,
-        expiresAt: future,
-        label: "acceptance-no-download",
-      },
-    })
-  ).json;
+  const revokeFolderShare = seedIndependent({
+    token: `revoke_folder_self_${tokenSuffix}`,
+    targetType: "folder",
+    targetId: rootFolder.id,
+    label: "acceptance-browser-revoke-selfhosted",
+  });
+  const revokeHostedFolderShare = seedIndependent({
+    token: `revoke_folder_hosted_${tokenSuffix}`,
+    targetType: "folder",
+    targetId: rootFolder.id,
+    label: "acceptance-browser-revoke-hosted",
+  });
+  const noDownloadShare = seedIndependent({
+    token: `nodl_file_${tokenSuffix}`,
+    targetType: "file",
+    targetId: note.id,
+    allowDownload: false,
+    label: "acceptance-no-download",
+  });
   const staticFileShare = (
     await owner(`/api/files/${site.id}/shares`, {
       method: "POST",
@@ -408,26 +412,20 @@ export async function createFixture(base, ownerEmail, ownerPassword, sql) {
       },
     })
   ).json;
-  const expiredReadShare = (
-    await owner(`/api/files/${note.id}/shares`, {
-      method: "POST",
-      json: {
-        allowDownload: true,
-        expiresAt: now - 60_000,
-        label: "acceptance-expired-read",
-      },
-    })
-  ).json;
-  const expiredFolderShare = (
-    await owner(`/api/folders/${rootFolder.id}/shares`, {
-      method: "POST",
-      json: {
-        allowDownload: true,
-        expiresAt: now - 60_000,
-        label: "acceptance-expired-folder",
-      },
-    })
-  ).json;
+  const expiredReadShare = seedIndependent({
+    token: `expired_read_${tokenSuffix}`,
+    targetType: "file",
+    targetId: note.id,
+    expiresAt: now - 60_000,
+    label: "acceptance-expired-read",
+  });
+  const expiredFolderShare = seedIndependent({
+    token: `expired_folder_${tokenSuffix}`,
+    targetType: "folder",
+    targetId: rootFolder.id,
+    expiresAt: now - 60_000,
+    label: "acceptance-expired-folder",
+  });
 
   // Legacy rows stored directly with permission = 'write'. They model links
   // issued by the old write-share implementation and must remain read-only.
@@ -455,12 +453,6 @@ export async function createFixture(base, ownerEmail, ownerPassword, sql) {
     token: `legacy_write_revoked_${tokenSuffix}`,
     expiresAt: future,
     label: "acceptance-legacy-write-revoked",
-  };
-  const insertShare = (row) => {
-    const revokedAt = row.revoked ? now - 30_000 : null;
-    sql(
-      `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ('${row.token}', '${user.id}', '${row.targetType}', '${row.targetId}', 'write', ${row.allowDownload ? 1 : 0}, '${row.label}', ${now - 120_000}, ${row.expiresAt}, ${revokedAt ?? "NULL"}, NULL);`,
-    );
   };
   insertShare({
     ...legacyFile,
