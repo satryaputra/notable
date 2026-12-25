@@ -146,7 +146,7 @@ export async function validateHostedSession(
   const identity = await identitiesRepo.findByClerkUserId(env, clerkUserId);
   if (!identity) {
     // Closed registration: never create a workspace for a new Clerk user.
-    return { ok: false, reason: env.REGISTRATION_ENABLED === "true" ? "unlinked" : "unlinked" };
+    return { ok: false, reason: "unlinked" };
   }
   if (identity.github_id !== githubId) return { ok: false, reason: "unauthenticated" };
 
@@ -165,6 +165,9 @@ export async function validateHostedSession(
 
   const row = await usersRepo.findById(env, identity.user_id);
   if (!row || row.disabled) return { ok: false, reason: "unauthenticated" };
+  if (row.is_admin && githubId !== ownerGithubId) {
+    return { ok: false, reason: "forbidden" };
+  }
 
   if ((identity.github_login ?? null) !== (githubLogin ?? null)) {
     await identitiesRepo.updateLogin(env, identity.user_id, githubLogin, now());

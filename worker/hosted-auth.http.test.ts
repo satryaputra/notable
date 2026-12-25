@@ -590,6 +590,17 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
     expect(identity).toEqual({ user_id: ids.owner, github_id: OWNER_GITHUB_ID });
   });
 
+  it("denies an admin whose linked GitHub ID differs from the configured Owner", async () => {
+    if (!worker) throw new Error("worker missing");
+    sql(`UPDATE users SET is_admin = 1 WHERE id = '${ids.alice}'`);
+    try {
+      const me = await request(worker, "/api/me", { host, token: sessionToken("user_alice") });
+      expect(me.status).toBe(403);
+    } finally {
+      sql(`UPDATE users SET is_admin = 0 WHERE id = '${ids.alice}'`);
+    }
+  });
+
   it("rejects invalid, expired, wrong-issuer and wrong-origin sessions", async () => {
     if (!worker) throw new Error("worker missing");
     const expired = sessionToken("user_alice", { exp: Math.floor(Date.now() / 1000) - 30 });
