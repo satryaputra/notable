@@ -12,6 +12,21 @@ export interface User {
   isAdmin: boolean;
 }
 
+export interface WorkspaceUsageLimits {
+  maxStorageBytes: number;
+  maxFiles: number;
+  maxFolders: number;
+  maxDocumentBytes: number;
+  maxAttachmentBytes: number;
+}
+
+export interface WorkspaceUsage {
+  storageBytes: number;
+  fileCount: number;
+  folderCount: number;
+  limits: WorkspaceUsageLimits | null;
+}
+
 export interface MeResponse extends User {
   expiresAt: number;
   username?: string | null;
@@ -20,6 +35,7 @@ export interface MeResponse extends User {
   avatarUrl?: string | null;
   githubLogin?: string | null;
   capabilities?: { htmlSites: boolean; genericUploads: boolean };
+  usage?: WorkspaceUsage;
 }
 
 export interface UsernameAvailability {

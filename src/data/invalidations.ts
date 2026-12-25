@@ -23,6 +23,7 @@ export const invalidations = {
   fileMutated(qc: QueryClient, opts: { tagsChanged?: boolean; sharesChanged?: boolean } = {}) {
     qc.invalidateQueries({ queryKey: keys.files.all });
     qc.invalidateQueries({ queryKey: keys.folders.all });
+    qc.invalidateQueries({ queryKey: keys.me });
     if (opts.tagsChanged) qc.invalidateQueries({ queryKey: keys.tags.all });
     if (opts.sharesChanged) qc.invalidateQueries({ queryKey: keys.sharesAll });
   },
@@ -38,6 +39,7 @@ export const invalidations = {
     opts: { filesChanged?: boolean; tagsChanged?: boolean; sharesChanged?: boolean } = {},
   ) {
     qc.invalidateQueries({ queryKey: keys.folders.all });
+    qc.invalidateQueries({ queryKey: keys.me });
     if (opts.filesChanged) qc.invalidateQueries({ queryKey: keys.files.all });
     if (opts.tagsChanged) qc.invalidateQueries({ queryKey: keys.tags.all });
     if (opts.sharesChanged) qc.invalidateQueries({ queryKey: keys.sharesAll });
@@ -88,6 +90,7 @@ export const invalidations = {
     qc.invalidateQueries({ queryKey: keys.files.all });
     qc.invalidateQueries({ queryKey: keys.folders.all });
     qc.invalidateQueries({ queryKey: keys.trash.all });
+    qc.invalidateQueries({ queryKey: keys.me });
     qc.invalidateQueries({ queryKey: keys.sharesAll });
     qc.invalidateQueries({ queryKey: keys.tags.all });
   },

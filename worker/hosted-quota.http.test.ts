@@ -223,6 +223,25 @@ interface HttpResult {
   json: unknown;
 }
 
+interface UsagePayload {
+  storageBytes: number;
+  fileCount: number;
+  folderCount: number;
+  limits: {
+    maxStorageBytes: number;
+    maxFiles: number;
+    maxFolders: number;
+    maxDocumentBytes: number;
+    maxAttachmentBytes: number;
+  } | null;
+}
+
+function usageOf(result: HttpResult): UsagePayload {
+  const usage = (result.json as { usage?: UsagePayload }).usage;
+  if (!usage) throw new Error(`missing usage: ${result.body}`);
+  return usage;
+}
+
 function request(
   target: Unstable_DevWorker,
   pathname: string,
@@ -304,7 +323,7 @@ function seedIdentity(userId: string, clerkUserId: string, githubId: string, log
 function wipeMembers(): void {
   const owners = `'${ids.alice}', '${ids.bob}', '${ids.owner}'`;
   sql(
-    `DELETE FROM file_storage_bytes WHERE file_id IN (SELECT id FROM files WHERE owner IN (${owners})); DELETE FROM files WHERE owner IN (${owners}); DELETE FROM folders WHERE owner IN (${owners}); DELETE FROM hosted_quota_holds WHERE user_id IN (${owners}); DELETE FROM hosted_quota_usage WHERE user_id IN (${owners});`,
+    `DELETE FROM file_storage_bytes WHERE file_id IN (SELECT id FROM files WHERE owner IN (${owners})); DELETE FROM files WHERE owner IN (${owners}); DELETE FROM folders WHERE owner IN (${owners}); DELETE FROM hosted_quota_holds WHERE user_id IN (${owners}); DELETE FROM hosted_quota_usage WHERE user_id IN (${owners}); DELETE FROM hosted_rate_limits WHERE key LIKE 'write:%';`,
   );
 }
 
@@ -915,6 +934,284 @@ describe("hosted member quota enforcement", () => {
     });
     expect(copy.status).toBe(200);
   });
+
+  it("reports usage that matches later reads, including Trash until purge", async () => {
+    const empty = await hosted("/api/me", "user_alice");
+    expect(empty.status).toBe(200);
+    expect(usageOf(empty)).toMatchObject({
+      storageBytes: 0,
+      fileCount: 0,
+      folderCount: 0,
+      limits: {
+        maxStorageBytes: MB,
+        maxFiles: 2,
+        maxFolders: 1,
+        maxDocumentBytes: MB,
+        maxAttachmentBytes: MB,
+      },
+    });
+
+    const created = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Counted", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string; sizeBytes: number }).id;
+    const sizeBytes = (created.json as { sizeBytes: number }).sizeBytes;
+    const folder = await hosted("/api/folders", "user_alice", {
+      method: "POST",
+      body: { name: "Counted folder" },
+    });
+    expect(folder.status).toBe(200);
+
+    const afterCreate = usageOf(await hosted("/api/me", "user_alice"));
+    expect(afterCreate.fileCount).toBe(1);
+    expect(afterCreate.folderCount).toBe(1);
+    expect(afterCreate.storageBytes).toBe(sizeBytes);
+
+    const trashed = await hosted(`/api/files/${fileId}`, "user_alice", { method: "DELETE" });
+    expect(trashed.status).toBe(200);
+    const afterTrash = usageOf(await hosted("/api/me", "user_alice"));
+    expect(afterTrash.fileCount).toBe(1);
+    expect(afterTrash.storageBytes).toBe(sizeBytes);
+
+    const restored = await hosted("/api/items/restore", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(restored.status).toBe(200);
+    const readable = await hosted(`/api/files/${fileId}`, "user_alice");
+    expect(readable.status).toBe(200);
+    const afterRestore = usageOf(await hosted("/api/me", "user_alice"));
+    expect(afterRestore.fileCount).toBe(1);
+    expect(afterRestore.storageBytes).toBe(sizeBytes);
+
+    const trashedAgain = await hosted(`/api/files/${fileId}`, "user_alice", { method: "DELETE" });
+    expect(trashedAgain.status).toBe(200);
+    const purged = await hosted("/api/items/purge", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: fileId }] },
+    });
+    expect(purged.status).toBe(200);
+    const afterPurge = usageOf(await hosted("/api/me", "user_alice"));
+    expect(afterPurge.fileCount).toBe(0);
+    expect(afterPurge.storageBytes).toBe(0);
+    expect(afterPurge.folderCount).toBe(1);
+  });
+
+  it("allows reading and a non-growing save at storage capacity, and refuses growth", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Fill", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const before = usageOf(await hosted("/api/me", "user_bob"));
+    const filled = await hosted(`/api/files/${fileId}/attachments?name=fill.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(MB - before.storageBytes - 1500),
+    });
+    expect(filled.status).toBe(200);
+
+    const readable = await hosted(`/api/files/${fileId}`, "user_bob");
+    expect(readable.status).toBe(200);
+    const shrunk = await hosted(`/api/files/${fileId}`, "user_bob", {
+      method: "PUT",
+      body: notesBlob("small"),
+    });
+    expect(shrunk.status).toBe(200);
+    const grown = await hosted(`/api/files/${fileId}`, "user_bob", {
+      method: "PUT",
+      body: notesBlob("x".repeat(8000)),
+    });
+    expect(grown.status).toBe(413);
+    const kept = await hosted(`/api/files/${fileId}`, "user_bob");
+    expect(kept.body).toBe(notesBlob("small"));
+  });
+
+  it("accepts a document at the size limit and refuses one byte over", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Sized", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const wrapper = notesBlob("");
+    const atLimit = notesBlob("a".repeat(MB - Buffer.byteLength(wrapper)));
+    expect(Buffer.byteLength(atLimit)).toBe(MB);
+    const saved = await hosted(`/api/files/${fileId}`, "user_bob", {
+      method: "PUT",
+      body: atLimit,
+    });
+    expect(saved.status).toBe(200);
+    const over = await hosted(`/api/files/${fileId}`, "user_bob", {
+      method: "PUT",
+      body: notesBlob("a".repeat(MB - Buffer.byteLength(wrapper) + 1)),
+    });
+    expect(over.status).toBe(413);
+    const kept = await hosted(`/api/files/${fileId}`, "user_bob");
+    expect(kept.body).toBe(atLimit);
+  });
+
+  it("reconciles stale attachment counters from R2 before reporting usage", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Stale", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string; sizeBytes: number }).id;
+    const sizeBytes = (created.json as { sizeBytes: number }).sizeBytes;
+    const attachmentBytes = Math.floor(MB * 0.4);
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(attachmentBytes),
+    });
+    expect(attachment.status).toBe(200);
+
+    sql(`UPDATE file_storage_bytes SET attachment_bytes = 0 WHERE file_id = '${fileId}'`);
+    const usage = usageOf(await hosted("/api/me", "user_bob"));
+    expect(usage.storageBytes).toBe(sizeBytes + attachmentBytes);
+
+    const extra = await hosted(`/api/files/${fileId}/attachments?name=extra.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(Math.floor(MB * 0.7)),
+    });
+    expect(extra.status).toBe(413);
+  });
+
+  it("does not leave an attachment or stranded usage after a failed metadata commit", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Fail attach", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string; sizeBytes: number }).id;
+    const sizeBytes = (created.json as { sizeBytes: number }).sizeBytes;
+    sql(`CREATE TRIGGER reject_attachment_bytes BEFORE UPDATE ON file_storage_bytes
+         WHEN NEW.file_id = '${fileId}' AND OLD.attachment_bytes IS NOT NULL
+           AND NEW.attachment_bytes > OLD.attachment_bytes
+         BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;`);
+    try {
+      const upload = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(Math.floor(MB * 0.3)),
+      });
+      expect(upload.status).toBeGreaterThanOrEqual(500);
+      const listed = await hosted(`/api/files/${fileId}/attachments`, "user_bob");
+      expect(listed.json).toEqual({ attachments: [] });
+      const usage = usageOf(await hosted("/api/me", "user_bob"));
+      expect(usage.storageBytes).toBe(sizeBytes);
+      expect(usage.fileCount).toBe(1);
+    } finally {
+      sql("DROP TRIGGER IF EXISTS reject_attachment_bytes");
+    }
+  });
+
+  it("keeps capacity reserved for a live write and reclaims it after the hold expires", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Hold", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const before = usageOf(await hosted("/api/me", "user_bob"));
+    const remaining = MB - before.storageBytes;
+    expect(remaining).toBeGreaterThan(4096);
+
+    const ts = Date.now();
+    sql(`INSERT OR IGNORE INTO hosted_quota_usage (user_id, revision) VALUES ('${ids.bob}', 0)`);
+    sql(
+      `INSERT INTO hosted_quota_holds (id, user_id, bytes, files, folders, created_at, expires_at) VALUES ('hold-interrupt', '${ids.bob}', ${remaining}, 0, 0, ${ts}, ${ts + 120_000})`,
+    );
+
+    const blocked = await hosted(`/api/files/${fileId}/attachments?name=blocked.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(Math.min(remaining, Math.floor(MB * 0.2))),
+    });
+    expect(blocked.status).toBe(413);
+    const listedBlocked = await hosted(`/api/files/${fileId}/attachments`, "user_bob");
+    expect(listedBlocked.json).toEqual({ attachments: [] });
+
+    sql(`UPDATE hosted_quota_holds SET expires_at = ${ts - 1} WHERE id = 'hold-interrupt'`);
+    const recovered = await hosted(
+      `/api/files/${fileId}/attachments?name=recovered.png`,
+      "user_bob",
+      {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(Math.min(remaining, Math.floor(MB * 0.2))),
+      },
+    );
+    expect(recovered.status).toBe(200);
+    const after = usageOf(await hosted("/api/me", "user_bob"));
+    expect(after.storageBytes).toBe(
+      before.storageBytes + Math.min(remaining, Math.floor(MB * 0.2)),
+    );
+  });
+
+  it("accepts storage just below and at the limit, then refuses one more byte", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Exact", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const before = usageOf(await hosted("/api/me", "user_bob"));
+    const remaining = MB - before.storageBytes;
+    expect(remaining).toBeGreaterThan(2);
+
+    const atLimit = await hosted(`/api/files/${fileId}/attachments?name=full.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(remaining),
+    });
+    expect(atLimit.status).toBe(200);
+    const filled = usageOf(await hosted("/api/me", "user_bob"));
+    expect(filled.storageBytes).toBe(MB);
+
+    const over = await hosted(`/api/files/${fileId}/attachments?name=over.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(PNG_1X1.byteLength),
+    });
+    expect(over.status).toBe(413);
+    const listed = await hosted(`/api/files/${fileId}/attachments`, "user_bob");
+    expect((listed.json as { attachments: unknown[] }).attachments).toHaveLength(1);
+    const kept = usageOf(await hosted("/api/me", "user_bob"));
+    expect(kept.storageBytes).toBe(MB);
+  });
+
+  it("throttles expensive member writes", async () => {
+    const created = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Throttle", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    let last = 0;
+    for (let i = 0; i < 81; i += 1) {
+      const saved = await hosted(`/api/files/${fileId}`, "user_alice", {
+        method: "PUT",
+        body: notesBlob(`save-${i}`),
+      });
+      last = saved.status;
+      if (saved.status === 429) break;
+    }
+    expect(last).toBe(429);
+    const readable = await hosted(`/api/files/${fileId}`, "user_alice");
+    expect(readable.status).toBe(200);
+  });
+
+  it("omits member quota limits for the hosted Owner", async () => {
+    const me = await hosted("/api/me", "user_owner");
+    expect(me.status).toBe(200);
+    expect(usageOf(me).limits).toBeNull();
+  });
 });
 
 describe("self-hosted quota exemption", () => {
@@ -958,5 +1255,9 @@ describe("self-hosted quota exemption", () => {
       body: "t".repeat(Math.floor(MB * 0.2)),
     });
     expect(thumb.status).toBe(200);
+
+    const me = await request(selfHostedWorker, "/api/me", { cookie });
+    expect(me.status).toBe(200);
+    expect((me.json as { usage?: unknown }).usage).toBeUndefined();
   });
 });

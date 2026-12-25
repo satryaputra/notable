@@ -11,6 +11,7 @@ import { requireSession } from "../middleware/auth";
 import { parseJson } from "../middleware/body";
 import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
+import { QuotaError, workspaceUsage } from "../services/quota";
 
 const r = new Hono<AppEnv>();
 
@@ -38,6 +39,13 @@ r.get("/", requireSession, async (c) => {
           githubLogin: null,
         };
   const capabilities = await workspaceFileCapabilities(c.env, row.id);
+  let usage: Awaited<ReturnType<typeof workspaceUsage>>;
+  try {
+    usage = await workspaceUsage(c.env, row.id);
+  } catch (error) {
+    if (error instanceof QuotaError) return errorResponse(error.status, error.message);
+    throw error;
+  }
   return jsonResponse({
     id: row.id,
     email: row.email,
@@ -47,6 +55,7 @@ r.get("/", requireSession, async (c) => {
     expiresAt: session.expiresAt,
     capabilities,
     ...hosted,
+    ...(usage ? { usage } : {}),
   });
 });
 
