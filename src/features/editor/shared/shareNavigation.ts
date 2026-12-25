@@ -48,11 +48,13 @@ export function sharedFolderTrail(
   return start >= 0 ? path.slice(start) : [root];
 }
 
-function shareQuery(opts: {
+type ShareNavigationOptions = {
   rootId?: string | null;
   folderId?: string | null;
   layout?: CollectionLayout | null;
-}): string {
+};
+
+function shareQuery(opts: ShareNavigationOptions): string {
   const params = new URLSearchParams();
   if (opts.folderId && (!opts.rootId || opts.folderId !== opts.rootId)) {
     params.set("folder", opts.folderId);
@@ -62,25 +64,14 @@ function shareQuery(opts: {
   return query ? `?${query}` : "";
 }
 
-export function sharedFolderUrl(
-  token: string,
-  opts: {
-    rootId?: string | null;
-    folderId?: string | null;
-    layout?: CollectionLayout | null;
-  } = {},
-): string {
+export function sharedFolderUrl(token: string, opts: ShareNavigationOptions = {}): string {
   return `/share/${encodeURIComponent(token)}${shareQuery(opts)}`;
 }
 
 export function sharedFileUrl(
   token: string,
   fileId: string,
-  opts: {
-    rootId?: string | null;
-    folderId?: string | null;
-    layout?: CollectionLayout | null;
-  } = {},
+  opts: ShareNavigationOptions = {},
 ): string {
   return `/share/${encodeURIComponent(token)}/files/${encodeURIComponent(fileId)}${shareQuery(opts)}`;
 }

@@ -165,22 +165,7 @@ function parseRegistrationEnabled(raw: string | undefined): boolean {
 export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolution {
   const rawMode = env.DEPLOYMENT_MODE;
 
-  if (rawMode === undefined) {
-    return {
-      ok: true,
-      config: {
-        mode: "self-hosted",
-        hostedDomain: null,
-        hostedOrigin: null,
-        hostedTarget: null,
-        registrationEnabled: false,
-        ownerGithubId: null,
-        limits: { ...DEFAULT_HOSTED_LIMITS },
-      },
-    };
-  }
-
-  if (rawMode === "self-hosted") {
+  if (rawMode === undefined || rawMode === "self-hosted") {
     return {
       ok: true,
       config: {

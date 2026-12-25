@@ -70,8 +70,8 @@ export async function browserJourney(base, fx, mode, opts) {
         `chip=${chip?.trim()} readonly=${readOnly}`,
       );
       check(
-        `${prefix} browser ${label} note hides Write and keeps reader controls`,
-        writeCount === 0 && sourceCount === 1 && displayCount === 1 && !bodyText.includes("Write"),
+        `${prefix} browser ${label} note hides Write and Source and keeps reader controls`,
+        writeCount === 0 && sourceCount === 0 && displayCount === 1 && !bodyText.includes("Write"),
         `write=${writeCount} source=${sourceCount} display=${displayCount}`,
       );
       // The embedded note image resolves through the share-token attachment
@@ -96,6 +96,35 @@ export async function browserJourney(base, fx, mode, opts) {
 
     await openSharedNote(fx.newFileShare.token, "new-link");
     await openSharedNote(fx.legacyFile.token, "legacy-write-link");
+
+    // A previously stored Source preference must never leak into a visitor:
+    // the note still opens in rendered reading mode, both mode controls stay
+    // hidden, and the stored owner preference is left untouched.
+    await page.goto(`${base}/share/${fx.newFileShare.token}`);
+    await page.locator(".inkwell-crepe[data-ready='true']").waitFor();
+    await page.evaluate(() => localStorage.setItem("inkwell:markdown:mode", "source"));
+    await page.reload();
+    await page.locator(".inkwell-crepe[data-ready='true']").waitFor();
+    await page.getByText("Original reader content kept intact.").waitFor();
+    const storedSourceMode = await page.evaluate(() =>
+      localStorage.getItem("inkwell:markdown:mode"),
+    );
+    const renderedMode = await page.locator(".markdown-scroll").getAttribute("data-mode");
+    const sourceEditors = await page.locator(".cm-editor").count();
+    const storedSourceWrite = await page.getByTestId("markdown-mode-write").count();
+    const storedSourceSource = await page.getByTestId("markdown-mode-source").count();
+    const storedSourceDisplay = await page.getByTestId("markdown-display").count();
+    check(
+      `${prefix} browser visitor with stored Source preference renders reading mode and preserves it`,
+      renderedMode === "write" &&
+        sourceEditors === 0 &&
+        storedSourceMode === "source" &&
+        storedSourceWrite === 0 &&
+        storedSourceSource === 0 &&
+        storedSourceDisplay === 1,
+      `mode=${renderedMode} stored=${storedSourceMode} sourceEditors=${sourceEditors} write=${storedSourceWrite} source=${storedSourceSource} display=${storedSourceDisplay}`,
+    );
+    await screenshot(page, "stored-source-preference-note");
 
     // Download permission gates the keyboard shortcut and export controls.
     let downloads = [];
@@ -547,46 +576,48 @@ export async function browserJourney(base, fx, mode, opts) {
     check(`${prefix} browser owner can sign in`, loginOk);
     if (loginOk) {
       // Owner draw.io editing remains enabled (visitor locking is readOnly-only).
-      await ownerPage.goto(`${base}/f/${fx.drawio.id}`);
-      await ownerPage
-        .getByTestId("editor-file-name")
-        .filter({ hasText: "Shared Diagram 14" })
-        .waitFor();
-      const ownerDrawio = await ownerPage
-        .waitForFunction(
-          () => {
-            const frame = document.querySelector('iframe[title="draw.io editor"]');
-            const graph = frame?.contentWindow?.editorUi?.editor?.graph;
-            if (!graph?.model) return null;
-            const cells = Object.values(graph.model.cells);
-            if (cells.length < 3) return null;
-            if (
-              !cells.some(
-                (cell) =>
-                  typeof cell?.value === "string" && cell.value.includes("Visitor Read Only"),
-              )
-            ) {
-              return null;
-            }
-            if (graph.isEnabled?.() !== true) return null;
-            const toolbar = frame?.contentDocument?.querySelector(".geToolbarContainer");
-            return {
-              enabled: graph.isEnabled?.(),
-              toolbarVisible: !!toolbar && toolbar.offsetWidth > 0,
-              headerToggles: document.querySelectorAll('[data-testid^="drawio-toggle"]').length,
-            };
-          },
-          null,
-          { timeout: 45_000 },
-        )
-        .then((handle) => handle.jsonValue())
-        .catch(() => null);
-      check(
-        `${prefix} browser owner drawio remains editable`,
-        ownerDrawio?.enabled === true && ownerDrawio?.toolbarVisible === true,
-        JSON.stringify(ownerDrawio),
-      );
-      await screenshot(ownerPage, "owner-drawio");
+      if (existsSync(DRAWIO_INDEX)) {
+        await ownerPage.goto(`${base}/f/${fx.drawio.id}`);
+        await ownerPage
+          .getByTestId("editor-file-name")
+          .filter({ hasText: "Shared Diagram 14" })
+          .waitFor();
+        const ownerDrawio = await ownerPage
+          .waitForFunction(
+            () => {
+              const frame = document.querySelector('iframe[title="draw.io editor"]');
+              const graph = frame?.contentWindow?.editorUi?.editor?.graph;
+              if (!graph?.model) return null;
+              const cells = Object.values(graph.model.cells);
+              if (cells.length < 3) return null;
+              if (
+                !cells.some(
+                  (cell) =>
+                    typeof cell?.value === "string" && cell.value.includes("Visitor Read Only"),
+                )
+              ) {
+                return null;
+              }
+              if (graph.isEnabled?.() !== true) return null;
+              const toolbar = frame?.contentDocument?.querySelector(".geToolbarContainer");
+              return {
+                enabled: graph.isEnabled?.(),
+                toolbarVisible: !!toolbar && toolbar.offsetWidth > 0,
+                headerToggles: document.querySelectorAll('[data-testid^="drawio-toggle"]').length,
+              };
+            },
+            null,
+            { timeout: 45_000 },
+          )
+          .then((handle) => handle.jsonValue())
+          .catch(() => null);
+        check(
+          `${prefix} browser owner drawio remains editable`,
+          ownerDrawio?.enabled === true && ownerDrawio?.toolbarVisible === true,
+          JSON.stringify(ownerDrawio),
+        );
+        await screenshot(ownerPage, "owner-drawio");
+      }
       await ownerPage.goto(`${base}/f/${fx.ownerEditNote.id}`);
       await ownerPage.locator(".inkwell-crepe[data-ready='true']").waitFor();
       check(

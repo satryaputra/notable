@@ -333,6 +333,71 @@ async function main() {
           await screenshot(`${deviceName}-04-${view}-backs`);
         }
 
+        // ── Delayed folder response: Back waits for validated destination ─
+        for (const view of ["grid", "list"]) {
+          const folderPath = `/api/share/${fx.folderToken}`;
+          let releaseFolder;
+          const folderGate = new Promise((resolve) => {
+            releaseFolder = resolve;
+          });
+          let markFolderRequested;
+          const folderRequested = new Promise((resolve) => {
+            markFolderRequested = resolve;
+          });
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            releaseFolder();
+          };
+          const matchesFolder = (url) => url.pathname === folderPath;
+          const delayFolder = async (route) => {
+            if (route.request().method() !== "GET") {
+              await route.continue().catch(() => undefined);
+              return;
+            }
+            markFolderRequested();
+            await folderGate;
+            await route.continue().catch(() => undefined);
+          };
+          await page.route(matchesFolder, delayFolder);
+          try {
+            await page.goto(
+              `${base}/share/${fx.folderToken}/files/${fx.deepNote.id}?folder=${fx.sectionA.id}&view=${view}`,
+            );
+            await waitForFileHeading("Deep Note");
+            await Promise.race([
+              folderRequested,
+              new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("folder request was not issued")), 10_000),
+              ),
+            ]);
+            await page.waitForTimeout(300);
+            const delayedBack = await page
+              .getByRole("button", { name: "Back to shared folder" })
+              .count();
+            const delayedRootLinks = await page
+              .locator(`a[href="/share/${fx.folderToken}"]`)
+              .count();
+            check(
+              label(`${view} delayed folder response hides header Back and root link`),
+              delayedBack === 0 && delayedRootLinks === 0,
+              `back=${delayedBack} rootLinks=${delayedRootLinks}`,
+            );
+            release();
+            const backButton = page.getByRole("button", { name: "Back to shared folder" });
+            await backButton.waitFor();
+            await backButton.click();
+            await waitForFolderHeading(fx.sectionA.name);
+            assertFolderUrl(label(`${view} delayed folder response Back`), fx.sectionA.id, view);
+            await assertView(label(`${view} delayed folder response Back`), view);
+            await screenshot(`${deviceName}-04-${view}-delayed-folder-back`);
+          } finally {
+            release();
+            await page.unroute(matchesFolder, delayFolder).catch(() => undefined);
+          }
+        }
+
         // ── Breadcrumb returns to the shared root, keeping the view ─
         await page
           .locator('nav[aria-label="Folder path"]')

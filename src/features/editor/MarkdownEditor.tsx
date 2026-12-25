@@ -103,7 +103,10 @@ export default function MarkdownEditor({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   const { resolved } = useTheme();
-  const { width, font, mode } = useNotesPreferences();
+  const { width, font, mode: storedMode } = useNotesPreferences();
+  // Visitors always read rendered Markdown, regardless of the owner's stored
+  // Write/Source preference, which stays untouched.
+  const mode = readOnly ? "write" : storedMode;
   const selectedFont = fontStack(font);
   const [crepeHandle, setCrepeHandle] = useState<CrepeHandle | null>(null);
   const thumb = useThumbPipeline({ saveThumb, onThumbSaved, readOnly });

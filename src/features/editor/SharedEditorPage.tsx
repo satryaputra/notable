@@ -75,7 +75,7 @@ function SharedFileSession({
       ? (folderQuery.data ?? null)
       : null;
   const returnUrl =
-    fileId && loaded
+    fileId && loaded && freshFolder
       ? resolveSharedReturnUrl(token, freshFolder, fileId, search.get("folder"), search.get("view"))
       : null;
 

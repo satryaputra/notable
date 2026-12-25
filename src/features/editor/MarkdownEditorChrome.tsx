@@ -41,23 +41,25 @@ export function MarkdownEditorChrome({ readOnly = false }: { readOnly?: boolean 
   return (
     <>
       {readOnly ? null : (
-        <EditorTool
-          icon={PencilEdit02Icon}
-          label="Write"
-          title="Rich text editing"
-          aria-pressed={mode === "write"}
-          onClick={() => setMode("write")}
-          data-testid="markdown-mode-write"
-        />
+        <>
+          <EditorTool
+            icon={PencilEdit02Icon}
+            label="Write"
+            title="Rich text editing"
+            aria-pressed={mode === "write"}
+            onClick={() => setMode("write")}
+            data-testid="markdown-mode-write"
+          />
+          <EditorTool
+            icon={CodeIcon}
+            label="Source"
+            title="Raw Markdown"
+            aria-pressed={mode === "source"}
+            onClick={() => setMode("source")}
+            data-testid="markdown-mode-source"
+          />
+        </>
       )}
-      <EditorTool
-        icon={CodeIcon}
-        label="Source"
-        title="Raw Markdown"
-        aria-pressed={mode === "source"}
-        onClick={() => setMode("source")}
-        data-testid="markdown-mode-source"
-      />
       <DisplayPopover />
     </>
   );
