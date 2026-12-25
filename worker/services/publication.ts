@@ -2,7 +2,8 @@
 //
 // Public listing and an active direct token are never simultaneous.
 // Transitions commit in one D1 batch so a failed or cancelled change
-// leaves the previous access in place.
+// leaves the previous access in place. Slug retirement and reclaim run
+// in that same batch, and each write re-checks the live row at commit.
 
 import * as filesRepo from "../db/repos/files";
 import * as sharesRepo from "../db/repos/shares";
@@ -103,19 +104,92 @@ async function takenSlugs(
   return taken;
 }
 
-async function reclaimRetiredSlug(
+function reclaimOwnRetiredSlugIfFreeStmt(
   env: Env,
   owner: string,
-  targetType: ShareTargetType,
   targetId: string,
   slug: string,
-): Promise<void> {
-  await env.DB.prepare(
+  confirm: boolean,
+  ts: number,
+) {
+  return env.DB.prepare(
     `DELETE FROM hosted_retired_slugs
-     WHERE owner = ? AND slug = ? AND target_type = ? AND target_id = ?`,
-  )
-    .bind(owner, slug, targetType, targetId)
-    .run();
+     WHERE owner = ? AND slug = ? AND target_type = 'file' AND target_id = ?
+       AND NOT EXISTS (
+         SELECT 1 FROM hosted_publications
+         WHERE owner = ? AND target_type = 'file' AND target_id = ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM hosted_publications WHERE owner = ? AND slug = ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM hosted_retired_slugs
+         WHERE owner = ? AND slug = ?
+           AND NOT (target_type = 'file' AND target_id = ?)
+       )
+       AND (
+         ? = 1 OR NOT EXISTS (
+           SELECT 1 FROM shares
+           WHERE owner = ? AND target_type = 'file' AND target_id = ?
+             AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > ?)
+         )
+       )`,
+  ).bind(
+    owner,
+    slug,
+    targetId,
+    owner,
+    targetId,
+    owner,
+    slug,
+    owner,
+    slug,
+    targetId,
+    confirm ? 1 : 0,
+    owner,
+    targetId,
+    ts,
+  );
+}
+
+function reclaimOwnRetiredSlugForRenameStmt(
+  env: Env,
+  owner: string,
+  targetId: string,
+  currentSlug: string,
+  nextSlug: string,
+) {
+  return env.DB.prepare(
+    `DELETE FROM hosted_retired_slugs
+     WHERE owner = ? AND slug = ? AND target_type = 'file' AND target_id = ?
+       AND EXISTS (
+         SELECT 1 FROM hosted_publications
+         WHERE owner = ? AND target_type = 'file' AND target_id = ? AND slug = ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM hosted_publications
+         WHERE owner = ? AND slug = ? AND NOT (target_type = 'file' AND target_id = ?)
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM hosted_retired_slugs
+         WHERE owner = ? AND slug = ?
+           AND NOT (target_type = 'file' AND target_id = ?)
+       )`,
+  ).bind(
+    owner,
+    nextSlug,
+    targetId,
+    owner,
+    targetId,
+    currentSlug,
+    owner,
+    nextSlug,
+    targetId,
+    owner,
+    nextSlug,
+    targetId,
+  );
 }
 
 async function allocateSlug(
@@ -159,6 +233,7 @@ function insertPublicationStmt(
     targetId: string;
     slug: string;
     allowDownload: boolean;
+    confirm: boolean;
     ts: number;
   },
 ) {
@@ -166,7 +241,28 @@ function insertPublicationStmt(
     `INSERT INTO hosted_publications (
        id, owner, target_type, target_id, slug, allow_download, source,
        public_pin, public_position, created_at, updated_at
-     ) VALUES (?, ?, 'file', ?, ?, ?, 'direct', NULL, NULL, ?, ?)`,
+     )
+     SELECT ?, ?, 'file', ?, ?, ?, 'direct', NULL, NULL, ?, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM hosted_publications
+       WHERE owner = ? AND target_type = 'file' AND target_id = ?
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM hosted_publications WHERE owner = ? AND slug = ?
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM hosted_retired_slugs
+       WHERE owner = ? AND slug = ?
+         AND NOT (target_type = 'file' AND target_id = ?)
+     )
+     AND (
+       ? = 1 OR NOT EXISTS (
+         SELECT 1 FROM shares
+         WHERE owner = ? AND target_type = 'file' AND target_id = ?
+           AND revoked_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)
+       )
+     )`,
   ).bind(
     opts.id,
     opts.owner,
@@ -175,7 +271,29 @@ function insertPublicationStmt(
     opts.allowDownload ? 1 : 0,
     opts.ts,
     opts.ts,
+    opts.owner,
+    opts.targetId,
+    opts.owner,
+    opts.slug,
+    opts.owner,
+    opts.slug,
+    opts.targetId,
+    opts.confirm ? 1 : 0,
+    opts.owner,
+    opts.targetId,
+    opts.ts,
   );
+}
+
+function revokeSharesIfPublishedStmt(env: Env, owner: string, targetId: string, ts: number) {
+  return env.DB.prepare(
+    `UPDATE shares SET revoked_at = ?
+     WHERE owner = ? AND target_type = 'file' AND target_id = ? AND revoked_at IS NULL
+       AND EXISTS (
+         SELECT 1 FROM hosted_publications
+         WHERE owner = ? AND target_type = 'file' AND target_id = ?
+       )`,
+  ).bind(ts, owner, targetId, owner, targetId);
 }
 
 function revokeSharesStmt(env: Env, owner: string, targetId: string, ts: number) {
@@ -191,15 +309,48 @@ function deletePublicationStmt(env: Env, owner: string, targetId: string) {
   ).bind(owner, targetId);
 }
 
-function retireSlugStmt(env: Env, owner: string, slug: string, targetId: string, ts: number) {
+function retireLiveSlugStmt(env: Env, owner: string, targetId: string, ts: number) {
   return env.DB.prepare(
     `INSERT INTO hosted_retired_slugs (owner, slug, target_type, target_id, retired_at)
-     VALUES (?, ?, 'file', ?, ?)
+     SELECT owner, slug, target_type, target_id, ?
+     FROM hosted_publications
+     WHERE owner = ? AND target_type = 'file' AND target_id = ?
      ON CONFLICT(owner, slug) DO UPDATE SET
-       target_type = excluded.target_type,
-       target_id = excluded.target_id,
-       retired_at = excluded.retired_at`,
-  ).bind(owner, slug, targetId, ts);
+       retired_at = excluded.retired_at
+     WHERE hosted_retired_slugs.target_type = excluded.target_type
+       AND hosted_retired_slugs.target_id = excluded.target_id`,
+  ).bind(ts, owner, targetId);
+}
+
+function retireExpectedSlugStmt(
+  env: Env,
+  owner: string,
+  targetId: string,
+  slug: string,
+  ts: number,
+) {
+  return env.DB.prepare(
+    `INSERT INTO hosted_retired_slugs (owner, slug, target_type, target_id, retired_at)
+     SELECT owner, slug, target_type, target_id, ?
+     FROM hosted_publications
+     WHERE owner = ? AND target_type = 'file' AND target_id = ? AND slug = ?
+     ON CONFLICT(owner, slug) DO UPDATE SET
+       retired_at = excluded.retired_at
+     WHERE hosted_retired_slugs.target_type = excluded.target_type
+       AND hosted_retired_slugs.target_id = excluded.target_id`,
+  ).bind(ts, owner, targetId, slug);
+}
+
+async function publishedPublic(
+  env: Env,
+  owner: string,
+  fileId: string,
+): Promise<PublicationPublic> {
+  const created = await findPublication(env, owner, "file", fileId);
+  if (!created) throw new PublicationError(409, "Could not publish this Note.");
+  const pub = await publicationPublic(env, owner, created);
+  if (!pub) throw new PublicationError(403, "username required");
+  return pub;
 }
 
 export async function publishNote(
@@ -233,21 +384,23 @@ export async function publishNote(
 
   const requested = typeof body.slug === "string" ? body.slug : null;
   const allowDownload = body.allowDownload !== false;
+  const confirm = body.confirm === true;
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const slug = await allocateSlug(env, owner, "file", fileId, requested, file.name);
-    await reclaimRetiredSlug(env, owner, "file", fileId, slug);
     const ts = now();
     const statements = [
+      reclaimOwnRetiredSlugIfFreeStmt(env, owner, fileId, slug, confirm, ts),
       insertPublicationStmt(env, {
         id: newId(),
         owner,
         targetId: fileId,
         slug,
         allowDownload,
+        confirm,
         ts,
       }),
+      revokeSharesIfPublishedStmt(env, owner, fileId, ts),
     ];
-    if (active) statements.push(revokeSharesStmt(env, owner, fileId, ts));
     try {
       await env.DB.batch(statements);
     } catch {
@@ -260,10 +413,12 @@ export async function publishNote(
       continue;
     }
     const created = await findPublication(env, owner, "file", fileId);
-    if (!created) throw new PublicationError(409, "Could not publish this Note.");
-    const pub = await publicationPublic(env, owner, created);
-    if (!pub) throw new PublicationError(403, "username required");
-    return pub;
+    if (created) return await publishedPublic(env, owner, fileId);
+    const racedShare = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
+    if (racedShare && !confirm) {
+      throw new PublicationError(409, "Confirm withdrawal of previous direct links.");
+    }
+    if (requested) throw new PublicationError(409, "That slug is already in use.");
   }
   throw new PublicationError(409, "Could not publish this Note.");
 }
@@ -279,38 +434,113 @@ export async function updatePublication(
   const existing = await findPublication(env, owner, "file", fileId);
   if (!existing) throw new PublicationError(404, "publication not found");
 
-  if (typeof body.allowDownload === "boolean") {
-    await env.DB.prepare(
-      `UPDATE hosted_publications SET allow_download = ?, updated_at = ?
-       WHERE owner = ? AND target_type = 'file' AND target_id = ?`,
-    )
-      .bind(body.allowDownload ? 1 : 0, now(), owner, fileId)
-      .run();
-  }
-
+  let nextSlug = existing.slug;
   if (typeof body.slug === "string") {
     if (body.confirm !== true) {
       throw new PublicationError(409, "Confirm that the previous public URL will stop working.");
     }
     const parsed = validateHostedSlug(body.slug);
     if (!parsed.ok) throw new PublicationError(400, parsed.message);
-    if (parsed.slug !== existing.slug) {
-      const taken = await takenSlugs(env, owner, "file", fileId);
-      taken.delete(existing.slug);
-      if (taken.has(parsed.slug)) throw new PublicationError(409, "That slug is already in use.");
-      await reclaimRetiredSlug(env, owner, "file", fileId, parsed.slug);
-      const ts = now();
-      try {
-        await env.DB.batch([
-          retireSlugStmt(env, owner, existing.slug, fileId, ts),
-          env.DB.prepare(
-            `UPDATE hosted_publications SET slug = ?, updated_at = ?
-             WHERE owner = ? AND target_type = 'file' AND target_id = ?`,
-          ).bind(parsed.slug, ts, owner, fileId),
-        ]);
-      } catch {
-        throw new PublicationError(409, "That slug is already in use.");
+    nextSlug = parsed.slug;
+  }
+
+  if (nextSlug !== existing.slug) {
+    const taken = await takenSlugs(env, owner, "file", fileId);
+    taken.delete(existing.slug);
+    if (taken.has(nextSlug)) throw new PublicationError(409, "That slug is already in use.");
+  }
+
+  const ts = now();
+  const nextAllow =
+    typeof body.allowDownload === "boolean"
+      ? body.allowDownload
+      : allowDownloadFlag(existing.allow_download);
+
+  if (nextSlug === existing.slug) {
+    if (typeof body.allowDownload === "boolean") {
+      const updated = await env.DB.prepare(
+        `UPDATE hosted_publications SET allow_download = ?, updated_at = ?
+         WHERE owner = ? AND target_type = 'file' AND target_id = ? AND slug = ?`,
+      )
+        .bind(nextAllow ? 1 : 0, ts, owner, fileId, existing.slug)
+        .run();
+      if ((updated.meta?.changes ?? 0) === 0) {
+        throw new PublicationError(409, "Could not update this publication.");
       }
+    }
+  } else {
+    try {
+      const results = await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO hosted_publications (
+             id, owner, target_type, target_id, slug, allow_download, source,
+             public_pin, public_position, created_at, updated_at
+           )
+           SELECT NULL, ?, 'file', ?, ?, 1, 'direct', NULL, NULL, ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM hosted_publications
+             WHERE owner = ? AND target_type = 'file' AND target_id = ? AND slug = ?
+           )
+           OR EXISTS (
+             SELECT 1 FROM hosted_publications
+             WHERE owner = ? AND slug = ? AND NOT (target_type = 'file' AND target_id = ?)
+           )
+           OR EXISTS (
+             SELECT 1 FROM hosted_retired_slugs
+             WHERE owner = ? AND slug = ?
+               AND NOT (target_type = 'file' AND target_id = ?)
+           )`,
+        ).bind(
+          owner,
+          fileId,
+          existing.slug,
+          ts,
+          ts,
+          owner,
+          fileId,
+          existing.slug,
+          owner,
+          nextSlug,
+          fileId,
+          owner,
+          nextSlug,
+          fileId,
+        ),
+        reclaimOwnRetiredSlugForRenameStmt(env, owner, fileId, existing.slug, nextSlug),
+        retireExpectedSlugStmt(env, owner, fileId, existing.slug, ts),
+        env.DB.prepare(
+          `UPDATE hosted_publications
+           SET slug = ?, allow_download = ?, updated_at = ?
+           WHERE owner = ? AND target_type = 'file' AND target_id = ? AND slug = ?
+             AND NOT EXISTS (
+               SELECT 1 FROM hosted_publications
+               WHERE owner = ? AND slug = ? AND NOT (target_type = 'file' AND target_id = ?)
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM hosted_retired_slugs
+               WHERE owner = ? AND slug = ?
+                 AND NOT (target_type = 'file' AND target_id = ?)
+             )`,
+        ).bind(
+          nextSlug,
+          nextAllow ? 1 : 0,
+          ts,
+          owner,
+          fileId,
+          existing.slug,
+          owner,
+          nextSlug,
+          fileId,
+          owner,
+          nextSlug,
+          fileId,
+        ),
+      ]);
+      const changed = results[3]?.meta?.changes ?? 0;
+      if (changed === 0) throw new PublicationError(409, "That slug is already in use.");
+    } catch (error) {
+      if (error instanceof PublicationError) throw error;
+      throw new PublicationError(409, "That slug is already in use.");
     }
   }
 
@@ -322,11 +552,10 @@ export async function updatePublication(
 }
 
 export async function withdrawPublication(env: Env, owner: string, fileId: string): Promise<void> {
-  const existing = await findPublication(env, owner, "file", fileId);
-  if (!existing) return;
+  if (!hostedMode(env)) return;
   const ts = now();
   await env.DB.batch([
-    retireSlugStmt(env, owner, existing.slug, fileId, ts),
+    retireLiveSlugStmt(env, owner, fileId, ts),
     deletePublicationStmt(env, owner, fileId),
   ]);
 }
@@ -339,42 +568,76 @@ export async function switchPublicToShare(
 ): Promise<ShareRow> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
   await requireLiveNote(env, owner, fileId);
-  const existing = await findPublication(env, owner, "file", fileId);
-  if (!existing) {
-    return await createShareRow(env, owner, "file", fileId, body);
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const existing = await findPublication(env, owner, "file", fileId);
+    if (!existing) {
+      try {
+        return await createShareRow(env, owner, "file", fileId, body);
+      } catch {
+        continue;
+      }
+    }
+
+    const ts = now();
+    const token = newToken();
+    const allowDownload = body.allowDownload !== false;
+    const expiresAt =
+      body.expiresAt !== undefined && body.expiresAt !== null && Number.isFinite(body.expiresAt)
+        ? Number(body.expiresAt)
+        : null;
+    const label = typeof body.label === "string" ? body.label.trim().slice(0, 200) : "";
+    await env.DB.batch([
+      retireLiveSlugStmt(env, owner, fileId, ts),
+      deletePublicationStmt(env, owner, fileId),
+      revokeSharesStmt(env, owner, fileId, ts),
+      env.DB.prepare(
+        `INSERT INTO shares (
+           token, owner, target_type, target_id, permission, allow_download,
+           label, created_at, expires_at, revoked_at, last_accessed_at
+         )
+         SELECT ?, ?, 'file', ?, 'read', ?, ?, ?, ?, NULL, NULL
+         WHERE NOT EXISTS (
+           SELECT 1 FROM hosted_publications
+           WHERE owner = ? AND target_type = 'file' AND target_id = ?
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM shares
+           WHERE owner = ? AND target_type = 'file' AND target_id = ?
+             AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > ?)
+         )`,
+      ).bind(
+        token,
+        owner,
+        fileId,
+        allowDownload ? 1 : 0,
+        label || null,
+        ts,
+        expiresAt,
+        owner,
+        fileId,
+        owner,
+        fileId,
+        ts,
+      ),
+    ]);
+    const created = await sharesRepo.findByTokenForOwner(env, owner, token);
+    if (created) return created;
+    const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
+    if (winner && !(await findPublication(env, owner, "file", fileId))) return winner;
   }
-  const ts = now();
-  const token = newToken();
-  const allowDownload = body.allowDownload !== false;
-  const expiresAt =
-    body.expiresAt !== undefined && body.expiresAt !== null && Number.isFinite(body.expiresAt)
-      ? Number(body.expiresAt)
-      : null;
-  const label = typeof body.label === "string" ? body.label.trim().slice(0, 200) : "";
-  await env.DB.batch([
-    retireSlugStmt(env, owner, existing.slug, fileId, ts),
-    deletePublicationStmt(env, owner, fileId),
-    revokeSharesStmt(env, owner, fileId, ts),
-    env.DB.prepare(
-      `INSERT INTO shares (
-         token, owner, target_type, target_id, permission, allow_download,
-         label, created_at, expires_at, revoked_at, last_accessed_at
-       ) VALUES (?, ?, 'file', ?, 'read', ?, ?, ?, ?, NULL, NULL)`,
-    ).bind(token, owner, fileId, allowDownload ? 1 : 0, label || null, ts, expiresAt),
-  ]);
-  const created = await sharesRepo.findByTokenForOwner(env, owner, token);
-  if (!created) throw new PublicationError(409, "Could not switch this Note to Share.");
-  return created;
+  throw new PublicationError(409, "Could not switch this Note to Share.");
 }
 
 export async function makeNotePrivate(env: Env, owner: string, fileId: string): Promise<void> {
-  const existing = hostedMode(env) ? await findPublication(env, owner, "file", fileId) : null;
   const ts = now();
-  const statements = [revokeSharesStmt(env, owner, fileId, ts)];
-  if (existing) {
-    statements.push(retireSlugStmt(env, owner, existing.slug, fileId, ts));
+  const statements: D1PreparedStatement[] = [];
+  if (hostedMode(env)) {
+    statements.push(retireLiveSlugStmt(env, owner, fileId, ts));
     statements.push(deletePublicationStmt(env, owner, fileId));
   }
+  statements.push(revokeSharesStmt(env, owner, fileId, ts));
   await env.DB.batch(statements);
 }
 

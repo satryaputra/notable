@@ -789,6 +789,225 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     ].sort();
     expect(slugs).toEqual(["race-title", "race-title-2"]);
   });
+
+  it("rejects a mixed invalid or unconfirmed slug PATCH without changing downloads", async () => {
+    const noteId = await createNote("Atomic patch note");
+    const published = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
+      method: "PUT",
+      body: { allowDownload: true },
+    });
+    expect(published.status).toBe(200);
+    expect((await guest("/api/public/alice-notes/notes/atomic-patch-note/download")).status).toBe(
+      200,
+    );
+
+    const invalid = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
+      method: "PATCH",
+      body: { slug: "Not A Slug", allowDownload: false, confirm: true },
+    });
+    expect(invalid.status).toBe(400);
+    const afterInvalid = await hosted(`/api/files/${noteId}/shares`, "user_alice");
+    expect(afterInvalid.json).toMatchObject({
+      access: "public",
+      publication: { slug: "atomic-patch-note", allowDownload: true },
+    });
+    expect((await guest("/alice-notes/atomic-patch-note")).status).toBe(200);
+    expect((await guest("/api/public/alice-notes/notes/atomic-patch-note/download")).status).toBe(
+      200,
+    );
+
+    const unconfirmed = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
+      method: "PATCH",
+      body: { slug: "atomic-patch-renamed", allowDownload: false },
+    });
+    expect(unconfirmed.status).toBe(409);
+    const afterUnconfirmed = await hosted(`/api/files/${noteId}/shares`, "user_alice");
+    expect(afterUnconfirmed.json).toMatchObject({
+      access: "public",
+      publication: { slug: "atomic-patch-note", allowDownload: true },
+    });
+    expect((await guest("/alice-notes/atomic-patch-note")).status).toBe(200);
+    expect((await guest("/api/public/alice-notes/notes/atomic-patch-note/download")).status).toBe(
+      200,
+    );
+  });
+
+  it("rejects a conflicting slug PATCH without changing the current publication", async () => {
+    const first = await createNote("Conflict owner slug");
+    const second = await createNote("Conflict other slug");
+    await hosted(`/api/files/${first}/publication`, "user_alice", {
+      method: "PUT",
+      body: { allowDownload: true },
+    });
+    await hosted(`/api/files/${second}/publication`, "user_alice", { method: "PUT", body: {} });
+
+    const conflict = await hosted(`/api/files/${first}/publication`, "user_alice", {
+      method: "PATCH",
+      body: { slug: "conflict-other-slug", allowDownload: false, confirm: true },
+    });
+    expect(conflict.status).toBe(409);
+    expect((await hosted(`/api/files/${first}/shares`, "user_alice")).json).toMatchObject({
+      access: "public",
+      publication: { slug: "conflict-owner-slug", allowDownload: true },
+    });
+    expect((await guest("/alice-notes/conflict-owner-slug")).status).toBe(200);
+    expect((await guest("/alice-notes/conflict-other-slug")).status).toBe(200);
+    expect((await guest("/api/public/alice-notes/notes/conflict-owner-slug/download")).status).toBe(
+      200,
+    );
+  });
+
+  it("keeps a retired slug reserved when publication cannot be committed", async () => {
+    const original = await createNote("Batch fail slug");
+    await hosted(`/api/files/${original}/publication`, "user_alice", { method: "PUT", body: {} });
+    await hosted(`/api/files/${original}/shares`, "user_alice", { method: "DELETE" });
+    expect((await guest("/alice-notes/batch-fail-slug")).status).toBe(404);
+
+    sql(`CREATE TRIGGER reject_publication_insert BEFORE INSERT ON hosted_publications
+         BEGIN SELECT RAISE(ABORT, 'publication unavailable'); END;`);
+    try {
+      const failed = await hosted(`/api/files/${original}/publication`, "user_alice", {
+        method: "PUT",
+        body: {},
+      });
+      expect(failed.status).toBeGreaterThanOrEqual(400);
+      expect((await hosted(`/api/files/${original}/shares`, "user_alice")).json).toMatchObject({
+        access: "private",
+      });
+    } finally {
+      sql("DROP TRIGGER IF EXISTS reject_publication_insert");
+    }
+
+    const other = await createNote("Batch fail slug");
+    const taken = await hosted(`/api/files/${other}/publication`, "user_alice", {
+      method: "PUT",
+      body: {},
+    });
+    expect(taken.status).toBe(200);
+    expect(taken.json).toMatchObject({ publication: { slug: "batch-fail-slug-2" } });
+    expect((await guest("/alice-notes/batch-fail-slug")).status).toBe(404);
+
+    const reclaimed = await hosted(`/api/files/${original}/publication`, "user_alice", {
+      method: "PUT",
+      body: {},
+    });
+    expect(reclaimed.status).toBe(200);
+    expect(reclaimed.json).toMatchObject({ publication: { slug: "batch-fail-slug" } });
+    expect((await guest("/alice-notes/batch-fail-slug")).status).toBe(200);
+  });
+
+  it("never leaves an active Share token and a public listing on the same Note", async () => {
+    const noteId = await createNote("Concurrent access note");
+    const [published, shared] = await Promise.all([
+      hosted(`/api/files/${noteId}/publication`, "user_alice", {
+        method: "PUT",
+        body: { confirm: true },
+      }),
+      hosted(`/api/files/${noteId}/shares`, "user_alice", {
+        method: "POST",
+        body: { allowDownload: true },
+      }),
+    ]);
+    expect(
+      [published.status, shared.status].every((status) => status === 200 || status === 409),
+    ).toBe(true);
+
+    const access = await hosted(`/api/files/${noteId}/shares`, "user_alice");
+    const state = access.json as {
+      access: string;
+      tokens: { token: string }[];
+      publication: { slug: string } | null;
+    };
+    expect(["public", "share"]).toContain(state.access);
+    if (state.access === "public") {
+      expect(state.tokens).toEqual([]);
+      expect((await guest("/alice-notes/concurrent-access-note")).status).toBe(200);
+    } else {
+      expect(state.publication).toBeNull();
+      expect(state.tokens.length).toBeGreaterThan(0);
+      expect((await guest("/alice-notes/concurrent-access-note")).status).toBe(404);
+      expect((await guest(`/api/share/${state.tokens[0]?.token}`)).status).toBe(200);
+    }
+  });
+
+  it("retires the live slug when a confirmed edit races with making the Note Private", async () => {
+    for (let i = 0; i < 6; i += 1) {
+      const noteId = await createNote(`Retire race slug ${i}`);
+      await hosted(`/api/files/${noteId}/publication`, "user_alice", { method: "PUT", body: {} });
+      const nextSlug = `retire-race-next-${i}`;
+      const [edited, privatized] = await Promise.all([
+        hosted(`/api/files/${noteId}/publication`, "user_alice", {
+          method: "PATCH",
+          body: { slug: nextSlug, confirm: true },
+        }),
+        hosted(`/api/files/${noteId}/shares`, "user_alice", { method: "DELETE" }),
+      ]);
+      expect(edited.status === 200 || edited.status === 404 || edited.status === 409).toBe(true);
+      expect(privatized.status).toBe(200);
+
+      const access = await hosted(`/api/files/${noteId}/shares`, "user_alice");
+      const state = access.json as {
+        access: string;
+        publication: { slug: string } | null;
+      };
+      expect((await guest(`/alice-notes/retire-race-slug-${i}`)).status).toBe(404);
+      if (state.access === "public") {
+        expect(state.publication?.slug).toBe(nextSlug);
+        expect((await guest(`/alice-notes/${nextSlug}`)).status).toBe(200);
+      } else {
+        expect(state.access).toBe("private");
+        if (edited.status === 200) {
+          expect((await guest(`/alice-notes/${nextSlug}`)).status).toBe(404);
+          const other = await createNote(`Retire race next ${i}`);
+          const claimed = await hosted(`/api/files/${other}/publication`, "user_alice", {
+            method: "PUT",
+            body: {},
+          });
+          expect(claimed.json).toMatchObject({ publication: { slug: `${nextSlug}-2` } });
+        }
+      }
+    }
+  });
+
+  it("reuses one Share token after Public to Share and keeps both retired slugs reserved", async () => {
+    const noteId = await createNote("Repeat share slug");
+    await hosted(`/api/files/${noteId}/publication`, "user_alice", { method: "PUT", body: {} });
+    const edited = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
+      method: "PATCH",
+      body: { slug: "repeat-share-next", confirm: true },
+    });
+    expect(edited.status).toBe(200);
+
+    const first = await hosted(`/api/files/${noteId}/shares`, "user_alice", {
+      method: "POST",
+      body: { allowDownload: true },
+    });
+    expect(first.status).toBe(200);
+    const token = (first.json as { token: string }).token;
+    expect((await guest("/alice-notes/repeat-share-slug")).status).toBe(404);
+    expect((await guest("/alice-notes/repeat-share-next")).status).toBe(404);
+    expect((await guest(`/api/share/${token}`)).status).toBe(200);
+
+    const repeated = await hosted(`/api/files/${noteId}/shares`, "user_alice", {
+      method: "POST",
+      body: { allowDownload: true },
+    });
+    expect(repeated.status).toBe(200);
+    expect((repeated.json as { token: string }).token).toBe(token);
+
+    const otherOld = await createNote("Repeat share slug");
+    const otherNext = await createNote("Repeat share next");
+    const claimedOld = await hosted(`/api/files/${otherOld}/publication`, "user_alice", {
+      method: "PUT",
+      body: {},
+    });
+    const claimedNext = await hosted(`/api/files/${otherNext}/publication`, "user_alice", {
+      method: "PUT",
+      body: {},
+    });
+    expect(claimedOld.json).toMatchObject({ publication: { slug: "repeat-share-slug-2" } });
+    expect(claimedNext.json).toMatchObject({ publication: { slug: "repeat-share-next-2" } });
+  });
 });
 
 describe("self-hosted publication routes stay unavailable", () => {

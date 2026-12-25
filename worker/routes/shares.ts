@@ -108,11 +108,15 @@ sharesRoot.post("/:token/rotate", async (c) => {
   // shares CAN — rotating gives the user a fresh URL with the same
   // settings without forcing them to recreate the share from scratch.
   if (row.revoked_at) return errorResponse(410, "share is revoked");
-  const fresh = await rotateShare(c.env, owner, row);
-  return jsonResponse({
-    old: { token: row.token },
-    new: rowToSharePublic(fresh),
-  });
+  try {
+    const fresh = await rotateShare(c.env, owner, row);
+    return jsonResponse({
+      old: { token: row.token },
+      new: rowToSharePublic(fresh),
+    });
+  } catch {
+    return errorResponse(409, "share could not be rotated");
+  }
 });
 
 sharesRoot.delete("/:token", async (c) => {
@@ -184,6 +188,18 @@ fileSharesNested.post("/", async (c) => {
     return jsonResponse(rowToSharePublic(created));
   } catch (error) {
     if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    const publication = await findPublication(c.env, owner, "file", fileId);
+    if (publication) {
+      try {
+        const created = await switchPublicToShare(c.env, owner, fileId, body);
+        return jsonResponse(rowToSharePublic(created));
+      } catch (retryError) {
+        if (retryError instanceof PublicationError) {
+          return errorResponse(retryError.status, retryError.message);
+        }
+        throw retryError;
+      }
+    }
     throw error;
   }
 });
