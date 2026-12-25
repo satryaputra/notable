@@ -82,6 +82,7 @@ export const hostedLoginSessions = sqliteTable(
       .notNull()
       .references(() => hostedIdentities.user_id, { onDelete: "cascade" }),
     session_id: text("session_id").notNull(),
+    expires_at: integer("expires_at").notNull(),
   },
   (t) => [primaryKey({ columns: [t.user_id, t.session_id] })],
 );

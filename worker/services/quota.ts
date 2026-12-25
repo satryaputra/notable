@@ -150,8 +150,18 @@ export async function assertMemberUploadSize(
   nextBytes: number,
   mime: string | null | undefined,
 ): Promise<void> {
+  if (!(await memberQuotaApplies(env, userId))) return;
+  const limits = await requireLimits(env);
+  const docCap = memberDocumentCapBytes(limits, SAFETY_UPLOAD_BYTES);
   if (isImageMime(mime)) {
-    await assertMemberAttachmentSize(env, userId, nextBytes, SAFETY_UPLOAD_BYTES);
+    const attachmentCap = memberAttachmentCapBytes(limits, SAFETY_UPLOAD_BYTES);
+    // Client-supplied MIME on generic uploads is unverified, so never let an
+    // `image/*` label grant a larger cap than the per-document limit.
+    const cap = Math.min(docCap, attachmentCap);
+    if (nextBytes > cap) {
+      const limitMb = Math.min(limits.maxDocumentMb, limits.maxAttachmentMb);
+      throw new QuotaError(413, `upload too large (max ${limitMb} MB)`);
+    }
     return;
   }
   await assertMemberDocumentSize(env, userId, nextBytes, 0, SAFETY_UPLOAD_BYTES);
@@ -188,13 +198,14 @@ export async function noteAttachmentBytes(env: Env, noteId: string): Promise<num
   return total;
 }
 
-async function readThumbBytesFromR2(env: Env, fileId: string, hasThumb: boolean): Promise<number> {
-  if (!hasThumb) return 0;
+async function readThumbBytesFromR2(env: Env, fileId: string, _hasThumb: boolean): Promise<number> {
+  // Always HEAD R2 even when `has_thumb` is false so a failed first-thumbnail
+  // metadata commit cannot permanently cache 0 while the object remains in R2.
   const head = await env.R2.head(r2ThumbKey(fileId));
   return head?.size ?? 0;
 }
 
-async function storageTableReady(env: Env): Promise<boolean> {
+export async function storageTableReady(env: Env): Promise<boolean> {
   try {
     await env.DB.prepare("SELECT file_id FROM file_storage_bytes LIMIT 1").first();
     return true;
@@ -497,13 +508,23 @@ export async function withQuota<T>(
   const holdId = await reserve(env, userId, needed);
   // Keep live uploads and copies reserved. An interrupted request loses its
   // timer, so the hold can still expire without manual intervention.
+  // Renew only unexpired holds and bump revision atomically so concurrent
+  // reservations cannot snapshot this hold as expired and still commit.
   const renewal = setInterval(() => {
-    void env.DB.prepare("UPDATE hosted_quota_holds SET expires_at = ? WHERE id = ? AND user_id = ?")
-      .bind(now() + HOLD_TTL_MS, holdId, userId)
-      .run()
-      .catch(() => {
-        // Retry at the next interval before the lease expires.
-      });
+    const ts = now();
+    void env.DB.batch([
+      env.DB.prepare(
+        "UPDATE hosted_quota_holds SET expires_at = ? WHERE id = ? AND user_id = ? AND expires_at > ?",
+      ).bind(ts + HOLD_TTL_MS, holdId, userId, ts),
+      env.DB.prepare(
+        `UPDATE hosted_quota_usage SET revision = revision + 1
+         WHERE user_id = ? AND EXISTS (
+           SELECT 1 FROM hosted_quota_holds WHERE id = ? AND user_id = ? AND expires_at > ?
+         )`,
+      ).bind(userId, holdId, userId, ts),
+    ]).catch(() => {
+      // Retry at the next interval before the lease expires.
+    });
   }, HOLD_TTL_MS / 3);
   try {
     return await fn();

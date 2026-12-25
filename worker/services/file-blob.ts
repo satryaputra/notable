@@ -211,8 +211,8 @@ export async function writeR2Blob(
   env: Env,
   id: string,
   body: ArrayBuffer | Uint8Array,
-): Promise<void> {
-  await env.R2.put(r2FileKey(id), body, {
+): Promise<R2Object | null> {
+  return await env.R2.put(r2FileKey(id), body, {
     httpMetadata: { contentType: "application/json" },
   });
 }
@@ -221,31 +221,43 @@ function r2BlobRecoverKey(id: string, token: string): string {
   return `write-recover/${id}/${token}/blob`;
 }
 
-async function copyR2Object(env: Env, from: string, to: string): Promise<boolean> {
+async function copyR2Object(
+  env: Env,
+  from: string,
+  to: string,
+  onlyIfEtag?: string,
+): Promise<"copied" | "missing" | "precondition_failed"> {
   const obj = await env.R2.get(from);
-  if (!obj) return false;
-  await env.R2.put(to, obj.body, {
+  if (!obj) return "missing";
+  const put = await env.R2.put(to, obj.body, {
     httpMetadata: obj.httpMetadata,
     customMetadata: obj.customMetadata,
+    ...(onlyIfEtag ? { onlyIf: { etagMatches: onlyIfEtag } } : {}),
   });
-  return true;
+  return put === null ? "precondition_failed" : "copied";
 }
 
 interface BlobWriteSnapshot {
-  restore: () => Promise<void>;
+  restore: (writtenEtag?: string) => Promise<void>;
   discard: () => Promise<void>;
 }
 
 async function snapshotFileBlob(env: Env, id: string): Promise<BlobWriteSnapshot> {
   const live = r2FileKey(id);
   const recoverKey = r2BlobRecoverKey(id, newId());
-  const hadPrevious = await copyR2Object(env, live, recoverKey);
+  const hadPrevious = (await copyR2Object(env, live, recoverKey)) === "copied";
   return {
-    async restore() {
+    async restore(writtenEtag?: string) {
       if (hadPrevious) {
-        const restored = await copyR2Object(env, recoverKey, live);
-        if (!restored) throw new Error("file blob snapshot missing");
+        const result = await copyR2Object(env, recoverKey, live, writtenEtag);
+        if (result === "missing") throw new Error("file blob snapshot missing");
+        // `precondition_failed` means a newer write already replaced `live`;
+        // leave the newer write intact.
         return;
+      }
+      if (writtenEtag) {
+        const current = await env.R2.head(live);
+        if (!current || current.etag !== writtenEtag) return;
       }
       await env.R2.delete(live);
     },
@@ -262,13 +274,18 @@ async function commitFileBlobWrite(
   patch: { version: number; size_bytes: number; updated_at: number },
 ): Promise<void> {
   const snapshot = await snapshotFileBlob(env, row.id);
+  let written: R2Object | null = null;
+  let blobWritten = false;
   try {
-    await writeR2Blob(env, row.id, body);
+    written = await writeR2Blob(env, row.id, body);
+    blobWritten = true;
     await filesRepo.updateMeta(env, row.owner, row.id, patch);
     await snapshot.discard();
   } catch (error) {
     try {
-      await snapshot.restore();
+      if (blobWritten) {
+        await snapshot.restore(written?.etag);
+      }
       await snapshot.discard();
     } catch {
       // Leave the recovery copy if restore itself fails.
@@ -518,17 +535,17 @@ export async function mirrorRenameIntoExcalidrawBlob(
   env: Env,
   row: FileRow,
   nextName: string,
-): Promise<void> {
-  if (row.kind !== "excalidraw") return;
+): Promise<number> {
+  if (row.kind !== "excalidraw") return row.size_bytes;
   const obj = await env.R2.get(r2FileKey(row.id));
-  if (!obj) return;
+  if (!obj) return row.size_bytes;
   let parsed: FileBlob | null = null;
   try {
     parsed = JSON.parse(await obj.text()) as FileBlob;
   } catch {
     parsed = null;
   }
-  if (!parsed) return;
+  if (!parsed) return row.size_bytes;
   const excalidraw = parsed as ExcalidrawFileBlob;
   const nextBlob: FileBlob = {
     ...excalidraw,
@@ -549,4 +566,5 @@ export async function mirrorRenameIntoExcalidrawBlob(
       }
     },
   );
+  return encoded.byteLength;
 }

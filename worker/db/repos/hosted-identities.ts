@@ -7,10 +7,14 @@ import { getDb, t } from "../client";
 
 export type HostedIdentityRow = typeof t.hostedIdentities.$inferSelect;
 
+const LOGIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 export async function recordSessionLogin(env: Env, userId: string, sid: string, ts: number) {
   // D1 serializes each batch as one transaction. Concurrent requests for the
   // same session cannot both advance the timestamp, even on different isolates.
+  // Expired rows are purged in the same transaction so the table stays bounded.
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM hosted_login_sessions WHERE expires_at <= ?").bind(ts),
     env.DB.prepare(
       `UPDATE users SET last_login_at = ? WHERE id = ?
        AND (last_login_at IS NULL OR last_login_at < ?)
@@ -19,8 +23,8 @@ export async function recordSessionLogin(env: Env, userId: string, sid: string, 
        )`,
     ).bind(ts, userId, ts, userId, sid),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO hosted_login_sessions (user_id, session_id) VALUES (?, ?)",
-    ).bind(userId, sid),
+      "INSERT OR IGNORE INTO hosted_login_sessions (user_id, session_id, expires_at) VALUES (?, ?, ?)",
+    ).bind(userId, sid, ts + LOGIN_SESSION_TTL_MS),
   ]);
 }
 

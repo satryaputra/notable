@@ -33,23 +33,24 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
   const name = userDisplayName(user);
 
   async function signOut() {
-    let failed = false;
+    let clerkSignOutFailed = false;
+    let serverLogoutFailed = false;
     try {
       await hostedSignOut.signOut();
     } catch {
-      failed = true;
+      clerkSignOutFailed = true;
     }
     try {
       await logout.mutateAsync();
     } catch {
-      failed = true;
+      serverLogoutFailed = true;
     }
-    if (failed) {
+    if (clerkSignOutFailed || serverLogoutFailed) {
       toast.error("Sign-out failed. Your session may still be active. Please try again.");
     } else {
       toast.success("Signed out.");
     }
-    navigate(failed ? "/login?signOutFailed=1" : "/login", { replace: true });
+    navigate(clerkSignOutFailed ? "/login?signOutFailed=1" : "/login", { replace: true });
   }
 
   return (

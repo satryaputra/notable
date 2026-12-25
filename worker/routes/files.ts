@@ -234,13 +234,6 @@ r.post("/import", async (c) => {
   const buf = await c.req.arrayBuffer();
   if (buf.byteLength === 0) return errorResponse(400, "empty body");
   if (buf.byteLength > MAX_FILE_BYTES) return errorResponse(413, "file too large");
-  try {
-    await assertMemberDocumentSize(c.env, owner, buf.byteLength);
-  } catch (error) {
-    const quota = quotaErrorResponse(error);
-    if (quota) return quota;
-    throw error;
-  }
 
   let parsed: unknown;
   try {
@@ -253,8 +246,14 @@ r.post("/import", async (c) => {
   const blob = normalizeImportedExcalidraw(parsed, name);
   if (typeof blob === "string") return errorResponse(400, blob);
 
-  const meta = await createFile(c.env, owner, folderId, name, "excalidraw", { seed: blob });
-  return jsonResponse(meta);
+  try {
+    const meta = await createFile(c.env, owner, folderId, name, "excalidraw", { seed: blob });
+    return jsonResponse(meta);
+  } catch (error) {
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // ─── Upload (generic file → kind "file") ─────────────────────────────
@@ -458,8 +457,9 @@ r.patch("/:id", async (c) => {
   // keep D1 as the canonical name and leave the XML untouched. Do NOT
   // add a drawio mirror here without first deciding whether the
   // `<diagram>` attr or any host-app metadata should track renames.
+  let nextSizeBytes = row.size_bytes;
   if (body.name !== undefined && nextName !== row.name) {
-    await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
+    nextSizeBytes = await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
   }
 
   const ts = now();
@@ -474,7 +474,10 @@ r.patch("/:id", async (c) => {
     : await tagsRepo.listForEntity(c.env, "file", id);
 
   return jsonResponse(
-    rowToMeta({ ...row, name: nextName, folder_id: nextFolder, updated_at: ts }, tags),
+    rowToMeta(
+      { ...row, name: nextName, folder_id: nextFolder, size_bytes: nextSizeBytes, updated_at: ts },
+      tags,
+    ),
   );
 });
 

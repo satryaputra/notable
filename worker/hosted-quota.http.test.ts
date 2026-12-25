@@ -806,11 +806,11 @@ describe("hosted member quota enforcement", () => {
     });
     expect(first.status).toBe(200);
     const fileId = (first.json as { id: string }).id;
-    const shrunk = await hosted(`/api/files/${fileId}`, "user_alice", {
+    const initial = await hosted(`/api/files/${fileId}`, "user_alice", {
       method: "PUT",
-      body: notesBlob("small"),
+      body: notesBlob("x".repeat(4000)),
     });
-    expect(shrunk.status).toBe(200);
+    expect(initial.status).toBe(200);
 
     const [left, right] = await Promise.all([
       hosted("/api/files", "user_alice", {
@@ -825,6 +825,13 @@ describe("hosted member quota enforcement", () => {
     const statuses = [left.status, right.status].sort();
     expect(statuses).toEqual([200, 413]);
     expect(await ownedFileCount("user_alice")).toBe(2);
+
+    // Now at the 2-file limit: a shrinking edit must still succeed.
+    const shrunk = await hosted(`/api/files/${fileId}`, "user_alice", {
+      method: "PUT",
+      body: notesBlob("small"),
+    });
+    expect(shrunk.status).toBe(200);
   });
 
   it("exempts the hosted Owner from member quotas", async () => {

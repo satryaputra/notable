@@ -11,12 +11,12 @@
 
 import { eq } from "drizzle-orm";
 import { getDb, t } from "../db/client";
-import { chunk } from "../db/filters";
+import { chunk, inIds } from "../db/filters";
 import * as filesRepo from "../db/repos/files";
 import { r2FileKey, r2ThumbKey } from "../lib/responses";
 import type { Env, FileKind } from "../types";
 import { deleteAllNoteAttachments } from "./note-attachments";
-import { deleteFileStorageBytes } from "./quota";
+import { storageTableReady } from "./quota";
 import { deleteAllStaticSiteAssets } from "./static-site";
 
 // R2's multi-key delete accepts up to 1000 keys per call.
@@ -63,6 +63,9 @@ export async function deleteUserCascade(env: Env, userId: string): Promise<void>
   const db = getDb(env);
   const fileRefs = await filesRepo.listAllIdsIncludingTrashed(env, userId);
 
+  const fileIds = fileRefs.map((file) => file.id);
+  const cleanupStorage = fileIds.length > 0 && (await storageTableReady(env));
+
   // Wipe owner-scoped rows from organization tables. Order matters
   // only for FK-honoring engines; with `PRAGMA foreign_keys = ON` D1
   // would cascade most of these. We run them explicitly so behavior
@@ -71,12 +74,13 @@ export async function deleteUserCascade(env: Env, userId: string): Promise<void>
     db.delete(t.shares).where(eq(t.shares.owner, userId)),
     db.delete(t.taggings).where(eq(t.taggings.owner, userId)),
     db.delete(t.tags).where(eq(t.tags.owner, userId)),
+    ...(cleanupStorage
+      ? chunk(fileIds, 50).map((ids) =>
+          db.delete(t.fileStorageBytes).where(inIds(t.fileStorageBytes.file_id, ids)),
+        )
+      : []),
     db.delete(t.files).where(eq(t.files.owner, userId)),
   ]);
-  await deleteFileStorageBytes(
-    env,
-    fileRefs.map((file) => file.id),
-  );
 
   await deleteFileObjects(env, fileRefs);
 

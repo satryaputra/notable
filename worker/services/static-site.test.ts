@@ -20,6 +20,7 @@ vi.mock("../db/repos/files", () => filesRepoMock);
 
 interface StoredObject {
   bytes: Uint8Array;
+  etag: string;
   httpMetadata?: R2HTTPMetadata;
   customMetadata?: Record<string, string>;
 }
@@ -42,20 +43,43 @@ async function bytesOf(value: unknown): Promise<Uint8Array> {
 class FakeR2 {
   store = new Map<string, StoredObject>();
   arrayBufferReads = 0;
+  nextEtag = 1;
   failPut: ((key: string) => boolean) | null = null;
 
   async put(
     key: string,
     value: unknown,
-    opts: { httpMetadata?: R2HTTPMetadata; customMetadata?: Record<string, string> } = {},
+    opts: {
+      httpMetadata?: R2HTTPMetadata;
+      customMetadata?: Record<string, string>;
+      onlyIf?: { etagMatches?: string };
+    } = {},
   ): Promise<unknown> {
     if (this.failPut?.(key)) throw new Error(`put failed for ${key}`);
+    if (opts.onlyIf?.etagMatches !== undefined) {
+      const current = this.store.get(key);
+      if (!current || current.etag !== opts.onlyIf.etagMatches) return null;
+    }
+    const etag = `etag-${this.nextEtag++}`;
     this.store.set(key, {
       bytes: await bytesOf(value),
+      etag,
       httpMetadata: opts.httpMetadata,
       customMetadata: opts.customMetadata,
     });
-    return { key };
+    return { key, etag };
+  }
+
+  async head(key: string): Promise<unknown> {
+    const stored = this.store.get(key);
+    if (!stored) return null;
+    return {
+      key,
+      etag: stored.etag,
+      size: stored.bytes.byteLength,
+      httpMetadata: stored.httpMetadata,
+      customMetadata: stored.customMetadata,
+    };
   }
 
   async get(key: string): Promise<unknown> {
@@ -65,6 +89,7 @@ class FakeR2 {
     const body = new Response(slice).body;
     return {
       key,
+      etag: stored.etag,
       size: slice.byteLength,
       httpMetadata: stored.httpMetadata,
       customMetadata: stored.customMetadata,
@@ -182,9 +207,41 @@ describe("static-site failed write recovery", () => {
     expect(r2.store.has(r2StaticSiteAssetKey(row.id, "style.css"))).toBe(false);
     expect(JSON.parse((await textAt(r2, `scenes/${row.id}.json`)) ?? "")).toMatchObject({
       entry: "index.html",
+      assets: [...previousManifest.assets].sort((a, b) => a.path.localeCompare(b.path)),
     });
     expect(recoverKeys(r2)).toEqual([]);
     expect(filesRepoMock.updateMeta).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite a concurrent newer manifest or asset when an older write rolls back", async () => {
+    const row = siteRow();
+    await writeSeedSite(env, row.id, "Site");
+    const initialManifest = JSON.parse(
+      (await textAt(r2, `scenes/${row.id}.json`)) ?? "{}",
+    ) as StaticSiteFileBlob;
+
+    const stalePending = [pending("index.html", "stale-write")];
+    const staleNext = applyReplaceAll(stalePending, initialManifest.entry);
+    const newerPending = [pending("index.html", "newer-committed-write")];
+    const newerNext = applyReplaceAll(newerPending, initialManifest.entry);
+
+    filesRepoMock.updateMeta.mockImplementationOnce(async () => {
+      // Simulate a newer request committing while this older request's metadata write fails.
+      await replaceStaticSiteAssets(env, row, initialManifest, newerPending, newerNext);
+      throw new Error("stale metadata write failed");
+    });
+
+    await expect(
+      replaceStaticSiteAssets(env, row, initialManifest, stalePending, staleNext),
+    ).rejects.toThrow("stale metadata write failed");
+
+    expect(await textAt(r2, r2StaticSiteAssetKey(row.id, "index.html"))).toBe(
+      "newer-committed-write",
+    );
+    expect(JSON.parse((await textAt(r2, `scenes/${row.id}.json`)) ?? "{}").assets).toEqual(
+      newerNext.assets,
+    );
+    expect(recoverKeys(r2)).toEqual([]);
   });
 
   it("restores overwritten assets and the previous manifest when metadata commit fails", async () => {

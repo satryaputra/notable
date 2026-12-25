@@ -193,11 +193,24 @@ export async function copyNoteAttachments(
   env: Env,
   sourceNoteId: string,
   destNoteId: string,
+  attachmentIds?: readonly string[],
 ): Promise<number> {
   const fromPrefix = r2NoteAttachmentPrefix(sourceNoteId);
   const toPrefix = r2NoteAttachmentPrefix(destNoteId);
-  let cursor: string | undefined;
   let copiedBytes = 0;
+  if (attachmentIds !== undefined) {
+    for (const id of attachmentIds) {
+      const obj = await env.R2.get(r2NoteAttachmentKey(sourceNoteId, id));
+      if (!obj) continue;
+      await env.R2.put(r2NoteAttachmentKey(destNoteId, id), obj.body, {
+        httpMetadata: obj.httpMetadata,
+        customMetadata: obj.customMetadata,
+      });
+      copiedBytes += obj.size;
+    }
+    return copiedBytes;
+  }
+  let cursor: string | undefined;
   do {
     const list = await env.R2.list({ prefix: fromPrefix, cursor, limit: 1000 });
     for (const o of list.objects) {

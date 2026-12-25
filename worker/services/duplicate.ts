@@ -70,6 +70,7 @@ interface FilePlan {
   row: FileRow;
   thumbBytes: number;
   attachmentBytes: number;
+  attachmentIds?: string[];
 }
 
 export class DuplicateError extends Error {
@@ -252,6 +253,7 @@ export async function duplicateItems(
       copyBytes += await ensureFileThumbBytes(env, plan.src.id, plan.src.has_thumb);
       if (plan.src.kind === "notes") {
         const attachments = await listNoteAttachments(env, plan.src.id);
+        plan.attachmentIds = attachments.map((attachment) => attachment.id);
         for (const attachment of attachments) {
           await assertMemberAttachmentSize(env, owner, attachment.sizeBytes);
           copyBytes += attachment.sizeBytes;
@@ -503,7 +505,7 @@ async function copyFileObjects(env: Env, p: FilePlan): Promise<void> {
       httpMetadata: { contentType: "application/json" },
     });
     row.size_bytes = bytes.byteLength;
-    p.attachmentBytes = await copyNoteAttachments(env, src.id, row.id);
+    p.attachmentBytes = await copyNoteAttachments(env, src.id, row.id, p.attachmentIds);
   } else {
     await env.R2.put(r2FileKey(row.id), blob.body, { httpMetadata: blob.httpMetadata });
     p.attachmentBytes = 0;

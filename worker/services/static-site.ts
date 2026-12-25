@@ -190,14 +190,14 @@ export async function writeManifest(
   env: Env,
   id: string,
   manifest: StaticSiteFileBlob,
-): Promise<void> {
+): Promise<R2Object | null> {
   // Always sort assets alphabetically before writing so diffs and
   // listings are deterministic.
   const sorted: StaticSiteFileBlob = {
     ...manifest,
     assets: [...manifest.assets].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
   };
-  await env.R2.put(r2FileKey(id), JSON.stringify(sorted), {
+  return await env.R2.put(r2FileKey(id), JSON.stringify(sorted), {
     httpMetadata: { contentType: "application/json" },
   });
 }
@@ -417,6 +417,7 @@ export async function writePendingAssets(
   env: Env,
   id: string,
   pending: PendingAsset[],
+  writtenEtags?: Map<string, string | undefined>,
 ): Promise<void> {
   // Run uploads in modest parallel batches to avoid spraying every
   // request at R2 at once for large uploads.
@@ -424,11 +425,12 @@ export async function writePendingAssets(
   for (let i = 0; i < pending.length; i += BATCH) {
     const slice = pending.slice(i, i + BATCH);
     await settleAssetBatch(
-      slice.map((p) =>
-        env.R2.put(r2StaticSiteAssetKey(id, p.path), p.bytes, {
+      slice.map(async (p) => {
+        const put = await env.R2.put(r2StaticSiteAssetKey(id, p.path), p.bytes, {
           httpMetadata: { contentType: p.contentType },
-        }),
-      ),
+        });
+        writtenEtags?.set(p.path, put?.etag);
+      }),
     );
   }
 }
@@ -452,14 +454,20 @@ function r2WriteRecoverKey(id: string, token: string, suffix: string): string {
   return `write-recover/${id}/${token}/${suffix}`;
 }
 
-async function copyR2Object(env: Env, from: string, to: string): Promise<boolean> {
+async function copyR2Object(
+  env: Env,
+  from: string,
+  to: string,
+  onlyIfEtag?: string,
+): Promise<"copied" | "missing" | "precondition_failed"> {
   const obj = await env.R2.get(from);
-  if (!obj) return false;
-  await env.R2.put(to, obj.body, {
+  if (!obj) return "missing";
+  const put = await env.R2.put(to, obj.body, {
     httpMetadata: obj.httpMetadata,
     customMetadata: obj.customMetadata,
+    ...(onlyIfEtag ? { onlyIf: { etagMatches: onlyIfEtag } } : {}),
   });
-  return true;
+  return put === null ? "precondition_failed" : "copied";
 }
 
 async function deleteR2Keys(env: Env, keys: string[]): Promise<void> {
@@ -472,7 +480,7 @@ async function deleteR2Keys(env: Env, keys: string[]): Promise<void> {
 }
 
 interface AssetWriteSnapshot {
-  restore: () => Promise<void>;
+  restore: (writtenEtags: ReadonlyMap<string, string | undefined>) => Promise<void>;
   discard: () => Promise<void>;
 }
 
@@ -491,7 +499,8 @@ async function snapshotAssetWrites(
       await settleAssetBatch(
         slice.map(async (path) => {
           const recoverKey = r2WriteRecoverKey(id, token, path);
-          const copied = await copyR2Object(env, r2StaticSiteAssetKey(id, path), recoverKey);
+          const copied =
+            (await copyR2Object(env, r2StaticSiteAssetKey(id, path), recoverKey)) === "copied";
           if (copied) {
             recoverKeys.push(recoverKey);
             existed.push({ path, recoverKey });
@@ -507,17 +516,40 @@ async function snapshotAssetWrites(
   }
 
   return {
-    async restore() {
-      for (let i = 0; i < existed.length; i += R2_COPY_BATCH) {
-        const slice = existed.slice(i, i + R2_COPY_BATCH);
+    async restore(writtenEtags: ReadonlyMap<string, string | undefined>) {
+      const toRestore = existed.filter(({ path }) => writtenEtags.has(path));
+      for (let i = 0; i < toRestore.length; i += R2_COPY_BATCH) {
+        const slice = toRestore.slice(i, i + R2_COPY_BATCH);
         await settleAssetBatch(
           slice.map(async ({ path, recoverKey }) => {
-            const restored = await copyR2Object(env, recoverKey, r2StaticSiteAssetKey(id, path));
-            if (!restored) throw new Error("asset snapshot missing");
+            const writtenEtag = writtenEtags.get(path);
+            const result = await copyR2Object(
+              env,
+              recoverKey,
+              r2StaticSiteAssetKey(id, path),
+              writtenEtag,
+            );
+            if (result === "missing") throw new Error("asset snapshot missing");
+            // `precondition_failed` means a newer write already replaced this asset.
           }),
         );
       }
-      await deletePendingPaths(env, id, created);
+      const createdWritten = created.filter((path) => writtenEtags.has(path));
+      const toDelete: string[] = [];
+      for (let i = 0; i < createdWritten.length; i += R2_COPY_BATCH) {
+        const slice = createdWritten.slice(i, i + R2_COPY_BATCH);
+        await settleAssetBatch(
+          slice.map(async (path) => {
+            const writtenEtag = writtenEtags.get(path);
+            if (writtenEtag) {
+              const current = await env.R2.head(r2StaticSiteAssetKey(id, path));
+              if (!current || current.etag !== writtenEtag) return;
+            }
+            toDelete.push(path);
+          }),
+        );
+      }
+      await deletePendingPaths(env, id, toDelete);
     },
     async discard() {
       await deleteR2Keys(env, recoverKeys);
@@ -529,16 +561,17 @@ async function runRecoverableAssetWrite<T>(
   env: Env,
   id: string,
   paths: string[],
-  write: () => Promise<T>,
+  write: (writtenEtags: Map<string, string | undefined>) => Promise<T>,
 ): Promise<T> {
   const snapshot = await snapshotAssetWrites(env, id, paths);
+  const writtenEtags = new Map<string, string | undefined>();
   try {
-    const result = await write();
+    const result = await write(writtenEtags);
     await snapshot.discard();
     return result;
   } catch (error) {
     try {
-      await snapshot.restore();
+      await snapshot.restore(writtenEtags);
       await snapshot.discard();
     } catch {
       // Leave recovery copies in place if restore itself fails.
@@ -556,10 +589,12 @@ export async function commitManifest(
   next: StaticSiteFileBlob,
 ): Promise<{ version: number; sizeBytes: number; updatedAt: number }> {
   const recoverKey = r2WriteRecoverKey(row.id, newId(), "manifest.json");
-  const hadPrevious = await copyR2Object(env, r2FileKey(row.id), recoverKey);
+  const hadPrevious = (await copyR2Object(env, r2FileKey(row.id), recoverKey)) === "copied";
   let manifestWritten = false;
+  let writtenEtag: string | undefined;
   try {
-    await writeManifest(env, row.id, next);
+    const written = await writeManifest(env, row.id, next);
+    writtenEtag = written?.etag;
     manifestWritten = true;
     const totalBytes = next.assets.reduce((a, b) => a + b.size, 0);
     const updatedAt = now();
@@ -576,9 +611,17 @@ export async function commitManifest(
     if (manifestWritten) {
       try {
         if (hadPrevious) {
-          restored = await copyR2Object(env, recoverKey, r2FileKey(row.id));
+          const result = await copyR2Object(env, recoverKey, r2FileKey(row.id), writtenEtag);
+          restored = result !== "missing";
         } else {
-          await env.R2.delete(r2FileKey(row.id));
+          if (writtenEtag) {
+            const current = await env.R2.head(r2FileKey(row.id));
+            if (current && current.etag === writtenEtag) {
+              await env.R2.delete(r2FileKey(row.id));
+            }
+          } else {
+            await env.R2.delete(r2FileKey(row.id));
+          }
           restored = true;
         }
       } catch {
@@ -602,8 +645,8 @@ export async function upsertStaticSiteAssets(
     env,
     row.id,
     pending.map((asset) => asset.path),
-    async () => {
-      await writePendingAssets(env, row.id, pending);
+    async (writtenEtags) => {
+      await writePendingAssets(env, row.id, pending, writtenEtags);
       return await commitManifest(env, row, next);
     },
   );
@@ -623,9 +666,10 @@ export async function replaceStaticSiteAssets(
     row.id,
     pending.map((asset) => asset.path),
   );
+  const writtenEtags = new Map<string, string | undefined>();
   let committed = false;
   try {
-    await writePendingAssets(env, row.id, pending);
+    await writePendingAssets(env, row.id, pending, writtenEtags);
     const result = await commitManifest(env, row, next);
     committed = true;
     const keep = new Set(next.assets.map((asset) => asset.path));
@@ -636,7 +680,7 @@ export async function replaceStaticSiteAssets(
   } catch (error) {
     if (!committed) {
       try {
-        await snapshot.restore();
+        await snapshot.restore(writtenEtags);
         await snapshot.discard();
       } catch {
         // Leave recovery copies in place if restore itself fails.
