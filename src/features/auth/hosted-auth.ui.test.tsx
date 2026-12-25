@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/app/App";
 import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
@@ -722,6 +723,8 @@ describe("hosted account switching and logout", () => {
   });
 
   it("clears local logout state when hosted signOut rejects", async () => {
+    const warning = vi.spyOn(toast, "error");
+    const success = vi.spyOn(toast, "success");
     clerkSignOut.mockRejectedValueOnce(new Error("clerk unavailable"));
     const client = await render(
       <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
@@ -754,6 +757,10 @@ describe("hosted account switching and logout", () => {
       (signOut as HTMLElement | undefined)?.click();
     });
     await waitForText("Login destination");
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("session may still be active"));
+    expect(success).not.toHaveBeenCalled();
+    warning.mockRestore();
+    success.mockRestore();
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("/api/auth/logout"))).toBe(
       true,
     );

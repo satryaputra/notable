@@ -33,17 +33,22 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
   const name = userDisplayName(user);
 
   async function signOut() {
+    let failed = false;
     try {
       await hostedSignOut.signOut();
     } catch {
-      // Hosted sign-out can fail independently of the local session.
+      failed = true;
     }
     try {
       await logout.mutateAsync();
     } catch {
-      // Local cache is cleared in onSettled even if the worker call fails.
+      failed = true;
     }
-    toast.success("Signed out.");
+    if (failed) {
+      toast.error("Sign-out failed. Your session may still be active. Please try again.");
+    } else {
+      toast.success("Signed out.");
+    }
     navigate("/login", { replace: true });
   }
 
