@@ -42,50 +42,22 @@ export function readClerkSessionToken(req: Request): string | null {
   }
 }
 
-// Remember which Clerk session IDs already recorded last_login_at in this
-// isolate so later requests on the same signed session skip D1 writes.
-const recordedHostedLogins = new Map<string, number>();
+// D1 is authoritative. This bounded cache only avoids repeat round trips.
+const recordedHostedLogins = new Set<string>();
 
-function hostedLoginSessionKey(userId: string, sessionId: string): string {
-  return `${userId}:${sessionId}`;
-}
-
-function pruneRecordedHostedLogins(nowMs: number): void {
-  for (const [key, expiresAt] of recordedHostedLogins) {
-    if (expiresAt <= nowMs) recordedHostedLogins.delete(key);
-  }
-}
-
-function shouldRecordHostedLogin(userId: string, sessionId: string): boolean {
-  const nowMs = Date.now();
-  pruneRecordedHostedLogins(nowMs);
-  const key = hostedLoginSessionKey(userId, sessionId);
-  const recordedUntil = recordedHostedLogins.get(key);
-  return !(recordedUntil && recordedUntil > nowMs);
-}
-
-const HOSTED_LOGIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-
-function rememberHostedLogin(userId: string, sessionId: string, expiresAt: number): void {
-  const nowMs = Date.now();
-  recordedHostedLogins.set(
-    hostedLoginSessionKey(userId, sessionId),
-    Math.max(expiresAt, nowMs + HOSTED_LOGIN_SESSION_TTL_MS),
-  );
-}
-
-async function recordHostedLoginBestEffort(
-  env: Env,
-  userId: string,
-  sessionId: string,
-  expiresAt: number,
-): Promise<void> {
-  if (!shouldRecordHostedLogin(userId, sessionId)) return;
+async function recordHostedLoginBestEffort(env: Env, userId: string, sid: string) {
+  if (!sid) return;
+  const key = `${userId}:${sid}`;
+  if (recordedHostedLogins.has(key)) return;
   try {
-    await usersRepo.bumpLastLogin(env, userId);
-    rememberHostedLogin(userId, sessionId, expiresAt);
+    await identitiesRepo.recordSessionLogin(env, userId, sid, now());
+    if (recordedHostedLogins.size >= 1024) {
+      const oldest = recordedHostedLogins.values().next();
+      if (!oldest.done) recordedHostedLogins.delete(oldest.value);
+    }
+    recordedHostedLogins.add(key);
   } catch {
-    // Login tracking is best-effort and must not reject a valid session.
+    // A tracking failure must not reject a valid session. Retry next request.
   }
 }
 
@@ -226,7 +198,7 @@ export async function validateHostedSession(
   if ((identity.github_login ?? null) !== (githubLogin ?? null)) {
     await identitiesRepo.updateLogin(env, identity.user_id, githubLogin, now());
   }
-  await recordHostedLoginBestEffort(env, row.id, clerkSessionId || clerkUserId, expiresAt);
+  await recordHostedLoginBestEffort(env, row.id, clerkSessionId);
 
   return {
     ok: true,

@@ -75,6 +75,17 @@ export const hostedIdentities = sqliteTable(
   ],
 );
 
+export const hostedLoginSessions = sqliteTable(
+  "hosted_login_sessions",
+  {
+    user_id: text("user_id")
+      .notNull()
+      .references(() => hostedIdentities.user_id, { onDelete: "cascade" }),
+    session_id: text("session_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.session_id] })],
+);
+
 // ─── hosted_reserved_names ────────────────────────────────────────────
 // Public usernames reserved before general hosted claims. The Owner
 // name `satryaputra` is bound to the original workspace user ID.

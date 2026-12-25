@@ -431,6 +431,10 @@ beforeAll(async () => {
   seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
   seedIdentity(ids.disabled, "user_disabled", "2003", "disabled-notes");
 
+  await launchHostedWorker();
+}, 180_000);
+
+async function launchHostedWorker() {
   const port = await getFreePort();
   host = `localhost:${port}`;
   origin = `http://${host}`;
@@ -449,7 +453,7 @@ beforeAll(async () => {
     },
     port,
   );
-}, 180_000);
+}
 
 afterAll(async () => {
   await worker?.stop();
@@ -642,6 +646,20 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
     )[0]?.last_login_at;
     expect(afterNext).toEqual(expect.any(Number));
     expect(afterNext).not.toBe(4242);
+
+    // A new isolate has no in-memory record of either session.
+    await worker.stop();
+    await launchHostedWorker();
+    const resumed = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_bob", { sid: firstSid }),
+    });
+    expect(resumed.status).toBe(200);
+    expect(
+      sqlRows<{ last_login_at: number }>(
+        `SELECT last_login_at FROM users WHERE id = '${ids.bob}'`,
+      )[0]?.last_login_at,
+    ).toBe(afterNext);
   });
 
   it("blocks extra hosted admin promotions and keeps the linked Owner signed in", async () => {

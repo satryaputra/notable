@@ -7,6 +7,23 @@ import { getDb, t } from "../client";
 
 export type HostedIdentityRow = typeof t.hostedIdentities.$inferSelect;
 
+export async function recordSessionLogin(env: Env, userId: string, sid: string, ts: number) {
+  // D1 serializes each batch as one transaction. Concurrent requests for the
+  // same session cannot both advance the timestamp, even on different isolates.
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE users SET last_login_at = ? WHERE id = ?
+       AND (last_login_at IS NULL OR last_login_at < ?)
+       AND NOT EXISTS (
+         SELECT 1 FROM hosted_login_sessions WHERE user_id = ? AND session_id = ?
+       )`,
+    ).bind(ts, userId, ts, userId, sid),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO hosted_login_sessions (user_id, session_id) VALUES (?, ?)",
+    ).bind(userId, sid),
+  ]);
+}
+
 export async function findByClerkUserId(
   env: Env,
   clerkUserId: string,
