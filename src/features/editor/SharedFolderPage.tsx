@@ -17,7 +17,7 @@
 
 import { Download01Icon, EyeIcon, Folder01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/EmptyState";
@@ -87,7 +87,11 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   const me = useMe();
   const [search, setSearch] = useSearchParams();
   const { share, root } = payload;
-  const allowDownload = share.allowDownload;
+  const [allowDownload, setAllowDownload] = useState(share.allowDownload);
+
+  useEffect(() => {
+    setAllowDownload(share.allowDownload);
+  }, [share.allowDownload]);
 
   const allFolders = useMemo(() => {
     const m = new Map<string, FolderMeta>(payload.folders.map((f) => [f.id, f]));
@@ -169,6 +173,19 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
   );
 
   const downloadAll = useCallback(async () => {
+    let allowed = allowDownload;
+    try {
+      const fresh = await shares.loadFolder(token);
+      allowed = fresh.share.allowDownload;
+      setAllowDownload(allowed);
+    } catch {
+      allowed = false;
+      setAllowDownload(false);
+    }
+    if (!allowed) {
+      toast.error("Downloads are disabled for this share");
+      return;
+    }
     const id = toast.loading("Preparing zip…");
     try {
       await downloadShareZip({
@@ -184,7 +201,7 @@ function SharedFolderExplorer({ token, payload }: { token: string; payload: Fold
     } catch (e) {
       toast.error(errorMessage(e, "could not build zip"), { id });
     }
-  }, [token, allFolders, payload.files, current.id, current.name]);
+  }, [allowDownload, token, allFolders, payload.files, current.id, current.name]);
 
   const sharerName = share.sharedBy
     ? `${share.sharedBy.firstName} ${share.sharedBy.lastName}`.trim()

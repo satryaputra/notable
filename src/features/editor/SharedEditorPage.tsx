@@ -10,8 +10,9 @@
 // token there's no parent and it's hidden. Every visitor link is
 // read-only and every editor renders in view mode.
 
-import { lazy, Suspense, useCallback, useRef } from "react";
+import { lazy, Suspense, useCallback, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
 import { authorizedVisitorPayload, useSharedFile, useSharedFolder } from "@/data/shares";
 import type { LoadedFile } from "@/lib/api/client";
 import { shares } from "@/lib/api/client";
@@ -23,6 +24,7 @@ import { type RenderEditorHeader, staticBridge } from "./editorHeaderBridge";
 import { FileViewer } from "./FileViewer";
 import { SharedStaticSitePreviewRedirect } from "./StaticSitePreviewRedirect";
 import { resolveSharedReturnUrl } from "./shared/shareNavigation";
+import { fetchVisitorAllowDownload } from "./shared/visitorDownload";
 
 const DrawioEditor = lazy(() => import("@/features/editor/DrawioEditor"));
 const ExcalidrawEditor = lazy(() => import("@/features/editor/ExcalidrawEditor"));
@@ -77,6 +79,22 @@ function SharedFileSession({
       : null;
 
   const { mode: themeMode, setMode: setThemeMode } = useTheme();
+  const downloadSourceKey = `${token}:${fileId ?? ""}:${String(loaded?.allowDownload)}`;
+  const [downloadOverride, setDownloadOverride] = useState<{
+    key: string;
+    allowed: boolean;
+  } | null>(null);
+
+  const recheckAllowDownload = useCallback(async () => {
+    try {
+      const allowed = await fetchVisitorAllowDownload(token, fileId);
+      setDownloadOverride({ key: downloadSourceKey, allowed });
+      return allowed;
+    } catch {
+      setDownloadOverride({ key: downloadSourceKey, allowed: false });
+      return false;
+    }
+  }, [token, fileId, downloadSourceKey]);
 
   const reload = useCallback(async () => {
     const next = fileId ? await shares.loadFolderFile(token, fileId) : await shares.load(token);
@@ -90,6 +108,8 @@ function SharedFileSession({
   }
   if (!loaded) return <EditorLoadingState label="Loading shared file." />;
 
+  const allowDownload =
+    downloadOverride?.key === downloadSourceKey ? downloadOverride.allowed : loaded.allowDownload;
   const downloadHref = fileId
     ? shares.folderFileDownloadUrl(token, fileId)
     : shares.downloadUrl(token);
@@ -98,9 +118,16 @@ function SharedFileSession({
     sharedBy: loaded.sharedBy
       ? `${loaded.sharedBy.firstName} ${loaded.sharedBy.lastName}`.trim() || null
       : null,
-    allowDownload: loaded.allowDownload,
+    allowDownload,
+    recheckAllowDownload,
     onDownload: () => {
-      window.location.href = downloadHref;
+      void recheckAllowDownload().then((allowed) => {
+        if (!allowed) {
+          toast.error("Downloads are disabled for this share");
+          return;
+        }
+        window.location.href = downloadHref;
+      });
     },
   };
   const headerFile = {
@@ -144,7 +171,8 @@ function SharedFileSession({
             mime={loaded.meta.mime ?? null}
             sizeBytes={loaded.meta.sizeBytes ?? null}
             rawUrl={rawUrl}
-            downloadUrl={loaded.allowDownload ? downloadHref : null}
+            downloadUrl={allowDownload ? downloadHref : null}
+            onDownload={visitor.onDownload}
           />
         </main>
       </div>

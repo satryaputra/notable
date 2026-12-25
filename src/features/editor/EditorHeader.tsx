@@ -53,7 +53,7 @@ import {
   WifiDisconnected01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { FileKindGlyph } from "@/components/icons/file-kind-icons";
 import { Kbd } from "@/components/shell/Kbd";
@@ -93,6 +93,8 @@ export interface EditorHeaderVisitor {
   expiresAt?: number | null;
   allowDownload: boolean;
   onDownload?: () => void;
+  /** Recheck the current grant before a visitor download or export. */
+  recheckAllowDownload?: () => Promise<boolean>;
 }
 
 export interface EditorHeaderProps {
@@ -148,6 +150,17 @@ export function EditorHeader(props: EditorHeaderProps) {
   // shortcut, the header button, the external nonce and the rendered dialog.
   const allowExport = isVisitor ? (visitor?.allowDownload ?? false) : true;
   const availableExporters = allowExport ? exporters : [];
+  const gatedExporters = useMemo(() => {
+    if (!isVisitor || !visitor?.recheckAllowDownload) return availableExporters;
+    return availableExporters.map((exporter) => ({
+      ...exporter,
+      run: async () => {
+        const allowed = await visitor.recheckAllowDownload?.();
+        if (!allowed) throw new Error("Downloads are disabled for this share");
+        await exporter.run();
+      },
+    }));
+  }, [availableExporters, isVisitor, visitor]);
 
   const goBack = useCallback(() => {
     if (!onBack) return;
@@ -162,7 +175,24 @@ export function EditorHeader(props: EditorHeaderProps) {
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
   const canExportRef = useRef(false);
-  canExportRef.current = allowExport && exporters.length > 0;
+  canExportRef.current = isVisitor ? exporters.length > 0 : allowExport && exporters.length > 0;
+  const visitorRef = useRef(visitor);
+  visitorRef.current = visitor;
+  const requestExport = useCallback(async () => {
+    if (isVisitor) {
+      const current = visitorRef.current;
+      const allowed = current?.recheckAllowDownload
+        ? await current.recheckAllowDownload()
+        : (current?.allowDownload ?? false);
+      if (!allowed || (bridgeRef.current.exporters?.length ?? 0) === 0) {
+        setExportOpen(false);
+        return;
+      }
+      setExportOpen(true);
+      return;
+    }
+    if (canExportRef.current) setExportOpen(true);
+  }, [isVisitor]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -197,7 +227,7 @@ export function EditorHeader(props: EditorHeaderProps) {
       e.preventDefault();
       e.stopPropagation();
       if (e.shiftKey) {
-        if (canExportRef.current) setExportOpen(true);
+        if (canExportRef.current) void requestExport();
         return;
       }
       const save = bridgeRef.current.saveNow;
@@ -205,7 +235,7 @@ export function EditorHeader(props: EditorHeaderProps) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [requestExport]);
 
   // Esc Esc while focus is inside the header.
   const lastEscRef = useRef(0);
@@ -234,8 +264,8 @@ export function EditorHeader(props: EditorHeaderProps) {
   useEffect(() => {
     if (exportNonce === seenExportRef.current) return;
     seenExportRef.current = exportNonce;
-    if (canExportRef.current) setExportOpen(true);
-  }, [exportNonce]);
+    if (canExportRef.current) void requestExport();
+  }, [exportNonce, requestExport]);
 
   // Responsive breadcrumb: measure the header and the kind's toolbar slot,
   // then pick a collapse level from the width that is really left over.
@@ -347,7 +377,7 @@ export function EditorHeader(props: EditorHeaderProps) {
           <VisitorActions
             visitor={visitor}
             extras={bridge.menuExtras}
-            onExport={availableExporters.length ? () => setExportOpen(true) : undefined}
+            onExport={availableExporters.length ? () => void requestExport() : undefined}
           />
         ) : (
           <OwnerActions
@@ -379,7 +409,7 @@ export function EditorHeader(props: EditorHeaderProps) {
         open={exportOpen && availableExporters.length > 0}
         onOpenChange={setExportOpen}
         fileName={file.name}
-        exporters={availableExporters}
+        exporters={gatedExporters}
       />
     </div>
   );

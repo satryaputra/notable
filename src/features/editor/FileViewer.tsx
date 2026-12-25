@@ -24,6 +24,8 @@ export interface FileViewerProps {
   rawUrl: string;
   /** Attachment URL; `null` hides the Download button. */
   downloadUrl: string | null;
+  /** Optional click handler used by visitor sessions to recheck permission. */
+  onDownload?: () => void;
 }
 
 type ViewKind = "image" | "pdf" | "video" | "audio" | "text" | "html" | "svg" | "other";
@@ -247,7 +249,7 @@ function TextView({ name, rawUrl, sizeBytes }: FileViewerProps) {
 
 // ─── Fallback card ───────────────────────────────────────────────────
 
-function FileCard({ name, mime, sizeBytes, downloadUrl }: FileViewerProps) {
+function FileCard({ name, mime, sizeBytes, downloadUrl, onDownload }: FileViewerProps) {
   const ext = name.includes(".") ? (name.split(".").pop() ?? "").slice(0, 5).toUpperCase() : "";
   return (
     <div className="flex h-full items-center justify-center p-6" data-testid="file-viewer-card">
@@ -270,10 +272,17 @@ function FileCard({ name, mime, sizeBytes, downloadUrl }: FileViewerProps) {
         </div>
         <p className="text-sm text-muted-foreground">No preview is available for this file type.</p>
         {downloadUrl ? (
-          <Button nativeButton={false} render={<a href={downloadUrl} download />}>
-            <HugeiconsIcon icon={Download01Icon} strokeWidth={1.8} />
-            Download
-          </Button>
+          onDownload ? (
+            <Button onClick={onDownload}>
+              <HugeiconsIcon icon={Download01Icon} strokeWidth={1.8} />
+              Download
+            </Button>
+          ) : (
+            <Button nativeButton={false} render={<a href={downloadUrl} download />}>
+              <HugeiconsIcon icon={Download01Icon} strokeWidth={1.8} />
+              Download
+            </Button>
+          )
         ) : null}
       </div>
     </div>

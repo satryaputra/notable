@@ -380,7 +380,7 @@ export default function ExcalidrawEditor({
               canvasActions: {
                 loadScene: false,
                 saveToActiveFile: false,
-                export: { saveFileToDisk: true },
+                export: { saveFileToDisk: !readOnly },
                 // Excalidraw auto-disables its built-in `toggleTheme`
                 // action when the host passes a controlled `theme`
                 // prop (we do, so light/dark stays in sync with the
