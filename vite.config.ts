@@ -39,6 +39,19 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
+      fs: {
+        deny: [
+          ".env",
+          ".env.*",
+          "*.{crt,pem,key,p12,pfx,cer,der}",
+          ".npmrc",
+          ".yarnrc.yml",
+          "**/.git/**",
+          ".dev.vars",
+          ".dev.vars.*",
+          "**/.clerk/**",
+        ],
+      },
       port: devPort,
       strictPort: true,
       proxy: {

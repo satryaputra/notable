@@ -7,7 +7,7 @@
 // disposable D1 + R2 storage under .wrangler/hosted. This never reads or
 // writes normal local data (.wrangler/state) and never contacts production
 // bindings: wrangler dev runs with --local, and --env-file selects
-// .dev.vars.hosted.example instead of a developer's root .dev.vars.
+// .dev.vars.hosted or its example instead of a developer's root .dev.vars.
 //
 // The Worker's hosted domain is http://localhost:5113 (the Vite origin, which
 // the hosted Vite proxy forwards with the browser's Host header) and
@@ -28,7 +28,10 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const WRANGLER_BIN = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 const VITE_BIN = path.join(ROOT, "node_modules", "vite", "bin", "vite.js");
 const CONFIG = path.join(ROOT, "wrangler.hosted.toml");
-const ENV_FILE = path.join(ROOT, ".dev.vars.hosted.example");
+const HOSTED_VARS = path.join(ROOT, ".dev.vars.hosted");
+const ENV_FILE = existsSync(HOSTED_VARS)
+  ? HOSTED_VARS
+  : path.join(ROOT, ".dev.vars.hosted.example");
 const PERSIST_DIR = path.join(ROOT, ".wrangler", "hosted");
 const ASSETS_DIR = path.join(ROOT, "dist-hosted");
 const WORKER_PORT = process.env.NOTABLE_HOSTED_WORKER_PORT || "8813";

@@ -298,11 +298,11 @@ pnpm dev:hosted
 Starts the hosted Worker on `http://localhost:8813` and Vite on
 `http://localhost:5113` in one command. It applies migrations to disposable
 D1/R2 storage under `.wrangler/hosted` (separate from normal local dev's
-`.wrangler/state` and from production) and loads `.dev.vars.hosted.example`
-with `--env-file` instead of your root `.dev.vars`. Local hosted mode uses
+`.wrangler/state` and from production) and loads the Git-ignored `.dev.vars.hosted`
+with `--env-file`. If absent, it uses `.dev.vars.hosted.example`. Local hosted mode uses
 `HOSTED_DOMAIN=http://localhost:5113` (the Vite origin, forwarded with the
 browser's Host header) and keeps registration closed. Add Clerk development
-keys to that hosted env file before exercising a real GitHub callback. Hosted Vite deliberately
+keys only to `.dev.vars.hosted` before exercising a real GitHub callback. Hosted Vite deliberately
 ignores `WORKER_ORIGIN`, so your normal self-hosted override cannot point it at
 the default local Worker or data. Normal `pnpm dev` / `pnpm dev:worker` (ports
 `3838` / `8888`) remain unchanged.
