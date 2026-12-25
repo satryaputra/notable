@@ -32,14 +32,18 @@ export function HostedLoginPage() {
       return;
     }
     if (me.data === null && !me.isPending) {
-      setErr("This GitHub account is not connected to a Notable workspace yet.");
+      setErr(
+        (current) => current ?? "This GitHub account is not connected to a Notable workspace yet.",
+      );
     }
     if (me.isError) {
       const status = me.error instanceof ApiError ? me.error.status : 0;
       setErr(
-        status === 403
-          ? "Registration is closed. This GitHub account is not connected to a workspace."
-          : "Could not open this workspace. Sign in again or use a different GitHub account.",
+        (current) =>
+          current ??
+          (status === 403
+            ? "Registration is closed. This GitHub account is not connected to a workspace."
+            : "Could not open this workspace. Sign in again or use a different GitHub account."),
       );
     }
   }, [isLoaded, isSignedIn, me.data, me.error, me.isError, me.isPending, navigate, next]);
@@ -63,7 +67,11 @@ export function HostedLoginPage() {
   async function switchAccount() {
     setBusy(true);
     try {
-      await clerk.signOut();
+      await clerk.signOut({
+        redirectUrl: `/login?next=${encodeURIComponent(next)}`,
+      });
+    } catch (error) {
+      setErr(errorMessage(error, "could not switch accounts"));
     } finally {
       setBusy(false);
     }

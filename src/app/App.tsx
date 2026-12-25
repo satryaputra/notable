@@ -13,9 +13,9 @@ import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { NotableSplash } from "@/components/NotableLogo";
-import { useMe } from "@/data/auth";
+import { useAuthSessionReady, useMe } from "@/data/auth";
 import { usePublicConfig } from "@/data/config";
-import { safeInternalPath } from "@/lib/hosted-navigation";
+import { isPublicVisitorPath, safeInternalPath } from "@/lib/hosted-navigation";
 import { AppRoutes } from "./routes";
 
 const PUBLIC_PATHS = ["/login"] as const;
@@ -27,31 +27,36 @@ function isPublicPath(pathname: string): boolean {
 }
 
 export default function App() {
+  const sessionReady = useAuthSessionReady();
   const me = useMe();
   const config = usePublicConfig();
   const navigate = useNavigate();
   const location = useLocation();
+  const visitor = isPublicVisitorPath(location.pathname);
 
   // Anonymous = the probe answered 401 (`data === null`) or failed
-  // outright (network / 5xx).
-  const anonymous = me.data === null || (me.isError && !me.data);
+  // outright (network / 5xx). Wait until config and hosted Clerk can
+  // attach a session token so a premature 401 is not treated as signed out.
+  const anonymous = sessionReady && (me.data === null || (me.isError && !me.data));
 
   // When we know we're anonymous and we're on a protected page, redirect.
   useEffect(() => {
-    if (!anonymous) return;
+    if (!sessionReady || !anonymous) return;
     if (isPublicPath(location.pathname)) return;
     const next = safeInternalPath(location.pathname + location.search, config.data?.mode);
     navigate(`/login?next=${encodeURIComponent(next)}`, {
       replace: true,
     });
-  }, [anonymous, config.data?.mode, location.pathname, location.search, navigate]);
+  }, [anonymous, config.data?.mode, location.pathname, location.search, navigate, sessionReady]);
 
-  // First boot only: render the splash while the very first session
-  // probe is in flight. Later refetches (a query reset by logout, a
-  // retry after a network error) must never unmount the routes.
+  // First boot only: render the splash while config, hosted Clerk, and the
+  // first session probe are in flight. Public visitor routes stay mounted so
+  // share links remain usable even when workspace auth is not ready.
   const bootedRef = useRef(false);
-  if (!me.isPending) bootedRef.current = true;
-  if (me.isPending && !bootedRef.current) return <NotableSplash />;
+  if (sessionReady && !me.isPending) bootedRef.current = true;
+  if (!visitor && (!sessionReady || (me.isPending && !bootedRef.current))) {
+    return <NotableSplash />;
+  }
 
   return <AppRoutes />;
 }

@@ -18,6 +18,10 @@ export function currentWorkspaceHomePath(): string {
   return workspaceHomePath(rememberedMode);
 }
 
+export function isPublicVisitorPath(pathname: string): boolean {
+  return pathname.startsWith("/share/");
+}
+
 export function defaultSignedInPath(mode: DeploymentMode | undefined): string {
   return workspaceHomePath(mode);
 }

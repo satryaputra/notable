@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { defaultSignedInPath, safeInternalPath, workspaceHomePath } from "./hosted-navigation";
+import {
+  defaultSignedInPath,
+  isPublicVisitorPath,
+  safeInternalPath,
+  workspaceHomePath,
+} from "./hosted-navigation";
 
 describe("hosted return navigation", () => {
   it("sends hosted sign-in to /dashboard and keeps self-hosted Home at /", () => {
@@ -20,5 +25,12 @@ describe("hosted return navigation", () => {
     expect(safeInternalPath("/invite/token", "hosted")).toBe("/dashboard");
     expect(safeInternalPath("\\windows", "hosted")).toBe("/dashboard");
     expect(safeInternalPath(null, "self-hosted")).toBe("/");
+  });
+
+  it("treats share links as public visitor routes", () => {
+    expect(isPublicVisitorPath("/share/public-token")).toBe(true);
+    expect(isPublicVisitorPath("/share/public-token/files/file-1")).toBe(true);
+    expect(isPublicVisitorPath("/dashboard")).toBe(false);
+    expect(isPublicVisitorPath("/login")).toBe(false);
   });
 });

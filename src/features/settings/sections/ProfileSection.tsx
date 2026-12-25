@@ -29,6 +29,7 @@ export function ProfileSection({ user }: { user: User }) {
   const change = useChangePassword();
   const config = usePublicConfig();
   const hosted = config.data?.mode === "hosted";
+  const selfHosted = config.data?.mode === "self-hosted";
   const [values, setValues] = useState<Record<Field, string>>({
     current: "",
     next: "",
@@ -106,7 +107,7 @@ export function ProfileSection({ user }: { user: User }) {
         <p className="border-t border-border pt-4 text-[13px] text-muted-foreground">
           This workspace signs in with GitHub. Password changes are not available.
         </p>
-      ) : (
+      ) : selfHosted ? (
         <form
           onSubmit={submit}
           noValidate
@@ -126,7 +127,7 @@ export function ProfileSection({ user }: { user: User }) {
             {errors.form ? <span className="text-xs text-destructive">{errors.form}</span> : null}
           </div>
         </form>
-      )}
+      ) : null}
     </SettingsCard>
   );
 }

@@ -35,9 +35,13 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
   async function signOut() {
     try {
       await hostedSignOut.signOut();
+    } catch {
+      // Hosted sign-out can fail independently of the local session.
+    }
+    try {
       await logout.mutateAsync();
     } catch {
-      // Best-effort — the local cache is cleared either way.
+      // Local cache is cleared in onSettled even if the worker call fails.
     }
     toast.success("Signed out.");
     navigate("/login", { replace: true });

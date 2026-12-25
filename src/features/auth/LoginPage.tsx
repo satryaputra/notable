@@ -45,7 +45,16 @@ export function LoginPage() {
     }
     return <HostedLoginPage />;
   }
-  return <SelfHostedLoginPage />;
+  if (config.data?.mode === "self-hosted") {
+    return <SelfHostedLoginPage />;
+  }
+  return (
+    <AuthShell title="Sign in" description="The workspace configuration could not be loaded.">
+      <p role="alert" className="text-sm text-destructive">
+        Refresh the page and try again.
+      </p>
+    </AuthShell>
+  );
 }
 
 function SelfHostedLoginPage() {

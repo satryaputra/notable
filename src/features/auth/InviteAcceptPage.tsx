@@ -21,8 +21,9 @@ export function InviteAcceptPage() {
   const qc = useQueryClient();
   const config = usePublicConfig();
   const hosted = config.data?.mode === "hosted";
+  const selfHosted = config.data?.mode === "self-hosted";
 
-  const peek = useInvitePeek(hosted ? undefined : token);
+  const peek = useInvitePeek(selfHosted ? token : undefined);
 
   const accept = useMutation<
     User,
@@ -62,6 +63,19 @@ export function InviteAcceptPage() {
         <div className="flex items-center justify-center py-6 text-muted-foreground">
           <HugeiconsIcon icon={Loading03Icon} strokeWidth={2} className="size-4 animate-spin" />
         </div>
+      </AuthShell>
+    );
+  }
+
+  if (config.isError || (!hosted && !selfHosted)) {
+    return (
+      <AuthShell
+        title="Checking invite"
+        description="The workspace configuration could not be loaded."
+      >
+        <p role="alert" className="text-sm text-destructive">
+          Refresh the page and try again.
+        </p>
       </AuthShell>
     );
   }

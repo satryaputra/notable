@@ -23,6 +23,8 @@
 // page calls it before any session exists.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useHostedClerkReady } from "@/app/ClerkHostedProvider";
+import { usePublicConfig } from "@/data/config";
 import { ApiError, auth, invites, type MeResponse, type User } from "@/lib/api/client";
 import { keys } from "@/lib/api/query-keys";
 
@@ -35,10 +37,20 @@ async function fetchMe(): Promise<MeResponse | null> {
   }
 }
 
+export function useAuthSessionReady() {
+  const config = usePublicConfig();
+  const clerkReady = useHostedClerkReady();
+  if (config.isPending) return false;
+  if (config.data?.mode === "hosted" && config.data.clerkPublishableKey) return clerkReady;
+  return true;
+}
+
 export function useMe() {
+  const sessionReady = useAuthSessionReady();
   return useQuery<MeResponse | null, ApiError>({
     queryKey: keys.me,
     queryFn: fetchMe,
+    enabled: sessionReady,
     retry: false,
     staleTime: 60_000,
   });
