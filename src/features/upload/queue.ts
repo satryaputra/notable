@@ -21,6 +21,7 @@ import {
   folders as foldersApi,
 } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
+import { hostedMemberFileRestrictionsActive } from "@/lib/fileCapabilities";
 import { createStore } from "@/lib/store";
 import { classifyEntries } from "./classify";
 import { sha256Hex } from "./excalidraw";
@@ -504,7 +505,9 @@ async function enqueue(entries: DroppedEntry[], folderId: string | null): Promis
   batch.targetName.catch(() => {});
   batches.set(batchId, batch);
 
-  const plans = await classifyEntries(entries);
+  const plans = await classifyEntries(entries, {
+    restrictMemberUploads: hostedMemberFileRestrictionsActive(),
+  });
 
   // Drop exact duplicates of anything already in flight (same target,
   // same name, same bytes) — e.g. the same file dropped twice.

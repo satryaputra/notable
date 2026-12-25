@@ -18,6 +18,14 @@ import * as filesRepo from "../db/repos/files";
 import * as foldersRepo from "../db/repos/folders";
 import * as sharesRepo from "../db/repos/shares";
 import * as tagsRepo from "../db/repos/tags";
+import {
+  assertMemberMayCreateKind,
+  assertMemberMayUseHtmlSites,
+  filePolicyErrorResponse,
+  inferImportKind,
+  validateImportedDrawio,
+  validateImportedMarkdown,
+} from "../hosted-file-policy";
 import { ownerRenderPayload, signRender } from "../lib/crypto";
 import {
   errorResponse,
@@ -197,15 +205,23 @@ r.post("/", async (c) => {
     }
   }
 
-  const meta = await createFile(
-    c.env,
-    owner,
-    folderId,
-    body.name || "Untitled",
-    normalizeFileKind(body.kind),
-    { tags: Array.isArray(body.tags) ? body.tags : undefined },
-  );
-  return jsonResponse(meta);
+  try {
+    const meta = await createFile(
+      c.env,
+      owner,
+      folderId,
+      body.name || "Untitled",
+      normalizeFileKind(body.kind),
+      { tags: Array.isArray(body.tags) ? body.tags : undefined },
+    );
+    return jsonResponse(meta);
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // ─── Import ──────────────────────────────────────────────────────────
@@ -235,21 +251,44 @@ r.post("/import", async (c) => {
   if (buf.byteLength === 0) return errorResponse(400, "empty body");
   if (buf.byteLength > MAX_FILE_BYTES) return errorResponse(413, "file too large");
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder().decode(buf));
-  } catch {
-    return errorResponse(400, "invalid JSON");
-  }
-
   const name = (params.get("name") || "Untitled drawing").slice(0, 200);
-  const blob = normalizeImportedExcalidraw(parsed, name);
-  if (typeof blob === "string") return errorResponse(400, blob);
+  const kind = inferImportKind(name, params.get("kind"));
+  const bytes = new Uint8Array(buf);
 
   try {
+    await assertMemberMayCreateKind(c.env, owner, kind);
+    if (kind === "notes") {
+      const markdownError = validateImportedMarkdown(bytes);
+      if (markdownError) return errorResponse(400, markdownError);
+      const source = new TextDecoder().decode(bytes);
+      const meta = await createFile(c.env, owner, folderId, name, "notes", {
+        seed: { kind: "notes", format: "markdown-v1", source },
+      });
+      return jsonResponse(meta);
+    }
+    if (kind === "drawio") {
+      const xml = new TextDecoder().decode(bytes);
+      const drawioError = validateImportedDrawio(xml);
+      if (drawioError) return errorResponse(400, drawioError);
+      const meta = await createFile(c.env, owner, folderId, name, "drawio", {
+        seed: { kind: "drawio", xml },
+      });
+      return jsonResponse(meta);
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return errorResponse(400, "invalid JSON");
+    }
+    const blob = normalizeImportedExcalidraw(parsed, name);
+    if (typeof blob === "string") return errorResponse(400, blob);
     const meta = await createFile(c.env, owner, folderId, name, "excalidraw", { seed: blob });
     return jsonResponse(meta);
   } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
     const quota = quotaErrorResponse(error);
     if (quota) return quota;
     throw error;
@@ -285,18 +324,29 @@ r.post("/upload", async (c) => {
 
   const mime = safeMime(params.get("mime") || c.req.header("content-type"));
   try {
+    await assertMemberMayCreateKind(c.env, owner, "file");
     await assertMemberUploadSize(c.env, owner, size, mime);
   } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
     const quota = quotaErrorResponse(error);
     if (quota) return quota;
     throw error;
   }
-  const meta = await createUploadedFile(c.env, owner, folderId, name, {
-    body: size === 0 ? null : c.req.raw.body,
-    size,
-    mime,
-  });
-  return jsonResponse(meta);
+  try {
+    const meta = await createUploadedFile(c.env, owner, folderId, name, {
+      body: size === 0 ? null : c.req.raw.body,
+      size,
+      mime,
+    });
+    return jsonResponse(meta);
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 // ─── Read ────────────────────────────────────────────────────────────
@@ -373,12 +423,21 @@ r.post("/:id/attachments/:attachmentId/save", async (c) => {
   const attachment = await getNoteAttachment(c.env, note.id, c.req.param("attachmentId"));
   if (!attachment) return errorResponse(404, "attachment not found");
   const { obj, meta } = attachment;
-  const copy = await createUploadedFile(c.env, owner, note.folder_id, meta.name, {
-    body: obj.body,
-    size: obj.size,
-    mime: meta.mime,
-  });
-  return jsonResponse(copy);
+  try {
+    await assertMemberMayCreateKind(c.env, owner, "file");
+    const copy = await createUploadedFile(c.env, owner, note.folder_id, meta.name, {
+      body: obj.body,
+      size: obj.size,
+      mime: meta.mime,
+    });
+    return jsonResponse(copy);
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 r.get("/:id/attachments", async (c) => {
@@ -602,6 +661,20 @@ async function loadStaticSite(
   return { row, manifest };
 }
 
+async function rejectMemberSiteWrite(
+  env: AppEnv["Bindings"],
+  owner: string,
+): Promise<Response | null> {
+  try {
+    await assertMemberMayUseHtmlSites(env, owner);
+    return null;
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    throw error;
+  }
+}
+
 function checkIfMatch(req: Request, row: FileRow): Response | null {
   const ifMatch = req.headers.get("if-match");
   if (ifMatch === null) return null;
@@ -666,6 +739,8 @@ r.get("/:id/manifest", async (c) => {
 // leaves R2 unchanged.
 r.post("/:id/assets", async (c) => {
   const owner = c.get("session").userId;
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const id = c.req.param("id");
   const loaded = await loadStaticSite(c.env, owner, id);
   if (loaded instanceof Response) return loaded;
@@ -750,6 +825,8 @@ r.post("/:id/assets", async (c) => {
 // otherwise the shallowest .html file in the new bundle is picked.
 r.post("/:id/assets/zip", async (c) => {
   const owner = c.get("session").userId;
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const id = c.req.param("id");
   const loaded = await loadStaticSite(c.env, owner, id);
   if (loaded instanceof Response) return loaded;
@@ -849,6 +926,8 @@ r.delete("/:id/assets/:path{.+}", async (c) => {
   const pathErr = validateAssetPath(path);
   if (pathErr) return errorResponse(400, pathErr);
 
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const loaded = await loadStaticSite(c.env, owner, id);
   if (loaded instanceof Response) return loaded;
   const { row, manifest } = loaded;
@@ -892,6 +971,8 @@ r.post("/:id/render-session", async (c) => {
 // PUT /api/files/:id/entry — set the entry asset.
 r.put("/:id/entry", async (c) => {
   const owner = c.get("session").userId;
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const id = c.req.param("id");
   const body = await parseJson<{ path?: unknown }>(c);
   if (body instanceof Response) return body;

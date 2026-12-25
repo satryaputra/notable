@@ -234,11 +234,18 @@ function request(
     if (options.cookie) headers.cookie = options.cookie;
     if (options.token) headers.authorization = `Bearer ${options.token}`;
 
-    let payload: string | undefined;
+    let payload: Buffer | undefined;
     if (options.body !== undefined) {
-      payload = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
-      if (!headers["content-type"]) headers["content-type"] = "application/json";
-      headers["content-length"] = String(Buffer.byteLength(payload));
+      if (Buffer.isBuffer(options.body) || options.body instanceof Uint8Array) {
+        payload = Buffer.from(options.body);
+      } else if (typeof options.body === "string") {
+        payload = Buffer.from(options.body);
+        if (!headers["content-type"]) headers["content-type"] = "text/plain";
+      } else {
+        payload = Buffer.from(JSON.stringify(options.body));
+        if (!headers["content-type"]) headers["content-type"] = "application/json";
+      }
+      headers["content-length"] = String(payload?.byteLength ?? 0);
     }
 
     const req = http.request(
@@ -268,6 +275,16 @@ function request(
     if (payload !== undefined) req.write(payload);
     req.end();
   });
+}
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function pngBytes(size: number): Buffer {
+  if (size <= PNG_1X1.byteLength) return PNG_1X1.subarray(0, size);
+  return Buffer.concat([PNG_1X1, Buffer.alloc(size - PNG_1X1.byteLength)]);
 }
 
 function seedUser(id: string, email: string, admin: boolean): void {
@@ -541,13 +558,13 @@ describe("hosted member quota enforcement", () => {
       headers: { "content-type": "text/plain" },
       body: "y".repeat(MB + 8),
     });
-    expect(upload.status).toBe(413);
+    expect(upload.status).toBe(403);
     expect(await ownedFileCount("user_bob")).toBe(1);
 
     const attachment = await hosted(`/api/files/${fileId}/attachments?name=big.png`, "user_bob", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "z".repeat(MB + 8),
+      body: pngBytes(MB + 8),
     });
     expect(attachment.status).toBe(413);
     const listed = await hosted(`/api/files/${fileId}/attachments`, "user_bob");
@@ -566,14 +583,14 @@ describe("hosted member quota enforcement", () => {
     const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "a".repeat(Math.floor(MB * 0.7)),
+      body: pngBytes(Math.floor(MB * 0.7)),
     });
     expect(attachment.status).toBe(200);
 
-    const upload = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+    const upload = await hosted(`/api/files/${fileId}/attachments?name=chunk.png`, "user_bob", {
       method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "b".repeat(Math.floor(MB * 0.4)),
+      headers: { "content-type": "image/png" },
+      body: pngBytes(Math.floor(MB * 0.4)),
     });
     expect(upload.status).toBe(413);
     expect(await ownedFileCount("user_bob")).toBe(1);
@@ -587,12 +604,18 @@ describe("hosted member quota enforcement", () => {
   });
 
   it("reserves storage before accepting simultaneous uploads", async () => {
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Concurrent", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
     const responses = await Promise.all(
       ["first", "second"].map((name) =>
-        hosted(`/api/files/upload?name=${name}.bin`, "user_bob", {
+        hosted(`/api/files/${fileId}/attachments?name=${name}.png`, "user_bob", {
           method: "POST",
-          headers: { "content-type": "application/octet-stream" },
-          body: "b".repeat(Math.floor(MB * 0.6)),
+          headers: { "content-type": "image/png" },
+          body: pngBytes(Math.floor(MB * 0.6)),
         }),
       ),
     );
@@ -615,10 +638,10 @@ describe("hosted member quota enforcement", () => {
     });
     expect(thumb.status).toBe(200);
 
-    const upload = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+    const upload = await hosted(`/api/files/${fileId}/attachments?name=chunk.png`, "user_bob", {
       method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "b".repeat(Math.floor(MB * 0.4)),
+      headers: { "content-type": "image/png" },
+      body: pngBytes(Math.floor(MB * 0.4)),
     });
     expect(upload.status).toBe(413);
     expect(await ownedFileCount("user_bob")).toBe(1);
@@ -630,10 +653,10 @@ describe("hosted member quota enforcement", () => {
     });
     expect(shrunk.status).toBe(200);
 
-    const filled = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+    const filled = await hosted(`/api/files/${fileId}/attachments?name=chunk.png`, "user_bob", {
       method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "b".repeat(Math.floor(MB * 0.75)),
+      headers: { "content-type": "image/png" },
+      body: pngBytes(Math.floor(MB * 0.75)),
     });
     expect(filled.status).toBe(200);
 
@@ -666,7 +689,7 @@ describe("hosted member quota enforcement", () => {
     const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "a".repeat(Math.floor(MB * 0.45)),
+      body: pngBytes(Math.floor(MB * 0.45)),
     });
     expect(attachment.status).toBe(200);
     const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
@@ -681,7 +704,7 @@ describe("hosted member quota enforcement", () => {
     const extra = await hosted(`/api/files/${fileId}/attachments?name=extra.png`, "user_bob", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "b".repeat(Math.floor(MB * 0.3)),
+      body: pngBytes(Math.floor(MB * 0.3)),
     });
     expect(extra.status).toBe(413);
   });
@@ -696,7 +719,7 @@ describe("hosted member quota enforcement", () => {
     const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "a".repeat(Math.floor(MB * 0.5)),
+      body: pngBytes(Math.floor(MB * 0.5)),
     });
     expect(attachment.status).toBe(200);
     const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
@@ -706,20 +729,30 @@ describe("hosted member quota enforcement", () => {
     });
     expect(thumb.status).toBe(200);
 
-    const blocked = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+    const blocked = await hosted(`/api/files/${fileId}/attachments?name=chunk.png`, "user_bob", {
       method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "b".repeat(Math.floor(MB * 0.3)),
+      headers: { "content-type": "image/png" },
+      body: pngBytes(Math.floor(MB * 0.3)),
     });
     expect(blocked.status).toBe(413);
 
     const trashed = await hosted(`/api/files/${fileId}`, "user_bob", { method: "DELETE" });
     expect(trashed.status).toBe(200);
-    const stillBlocked = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+    const replacement = await hosted("/api/files", "user_bob", {
       method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "b".repeat(Math.floor(MB * 0.3)),
+      body: { name: "After trash", kind: "notes" },
     });
+    expect(replacement.status).toBe(200);
+    const replacementId = (replacement.json as { id: string }).id;
+    const stillBlocked = await hosted(
+      `/api/files/${replacementId}/attachments?name=chunk.png`,
+      "user_bob",
+      {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(Math.floor(MB * 0.3)),
+      },
+    );
     expect(stillBlocked.status).toBe(413);
 
     const purged = await hosted("/api/items/purge", "user_bob", {
@@ -727,10 +760,9 @@ describe("hosted member quota enforcement", () => {
       body: { items: [{ type: "file", id: fileId }] },
     });
     expect(purged.status).toBe(200);
-    const afterPurge = await hosted("/api/files/upload?name=chunk.bin", "user_bob", {
+    const afterPurge = await hosted("/api/files", "user_bob", {
       method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "b".repeat(Math.floor(MB * 0.3)),
+      body: { name: "After purge", kind: "notes" },
     });
     expect(afterPurge.status).toBe(200);
   });
@@ -766,7 +798,7 @@ describe("hosted member quota enforcement", () => {
     const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_bob", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "a".repeat(Math.floor(MB * 0.35)),
+      body: pngBytes(Math.floor(MB * 0.35)),
     });
     expect(attachment.status).toBe(200);
     const thumb = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
@@ -797,14 +829,14 @@ describe("hosted member quota enforcement", () => {
       const upload = await hosted(`/api/files/${id}/attachments?name=pic.png`, "user_bob", {
         method: "POST",
         headers: { "content-type": "image/png" },
-        body: "a".repeat(Math.floor(MB * 0.4)),
+        body: pngBytes(Math.floor(MB * 0.4)),
       });
       expect(upload.status).toBe(200);
     }
     const extra = await hosted(`/api/files/${ids[0]}/attachments?name=extra.png`, "user_bob", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "b".repeat(Math.floor(MB * 0.3)),
+      body: pngBytes(Math.floor(MB * 0.3)),
     });
     expect(extra.status).toBe(413);
   });
@@ -874,7 +906,7 @@ describe("hosted member quota enforcement", () => {
     const attachment = await hosted(`/api/files/${fileId}/attachments?name=pic.png`, "user_owner", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: "a".repeat(Math.floor(MB * 0.7)),
+      body: pngBytes(Math.floor(MB * 0.7)),
     });
     expect(attachment.status).toBe(200);
     const copy = await hosted("/api/items/duplicate", "user_owner", {

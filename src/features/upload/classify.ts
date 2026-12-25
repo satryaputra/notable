@@ -176,9 +176,14 @@ function planSite(node: DirNode, dirPath: string[]): PlannedJob {
  * reports the content check for entries whose name needs one
  * (`undefined` = unknown, treated as a match).
  */
+export interface PlanEntriesOptions {
+  restrictMemberUploads?: boolean;
+}
+
 export function planEntries(
   entries: DroppedEntry[],
   sniffed: (entry: DroppedEntry) => boolean | undefined = () => undefined,
+  options: PlanEntriesOptions = {},
 ): PlannedJob[] {
   const root = newDir("");
   for (const e of entries) {
@@ -206,11 +211,23 @@ export function planEntries(
     }
   };
   walk(root, []);
-  return jobs;
+  if (!options.restrictMemberUploads) return jobs;
+  return jobs.map((job) => {
+    if (job.kind === "static-site") {
+      return { ...job, reason: "HTML sites are not available for hosted members" };
+    }
+    if (job.kind === "file" || job.kind === null) {
+      return { ...job, reason: "This file type is not available for hosted members" };
+    }
+    return job;
+  });
 }
 
 /** Read the content of entries that need sniffing, then plan. */
-export async function classifyEntries(entries: DroppedEntry[]): Promise<PlannedJob[]> {
+export async function classifyEntries(
+  entries: DroppedEntry[],
+  options: PlanEntriesOptions = {},
+): Promise<PlannedJob[]> {
   const results = new Map<DroppedEntry, boolean>();
   await Promise.all(
     entries.map(async (e) => {
@@ -230,5 +247,5 @@ export async function classifyEntries(entries: DroppedEntry[]): Promise<PlannedJ
   // `planEntries` re-wraps entries; map back by File identity.
   const byFile = new Map<File, boolean>();
   for (const [e, ok] of results) byFile.set(e.file, ok);
-  return planEntries(entries, (e) => byFile.get(e.file));
+  return planEntries(entries, (e) => byFile.get(e.file), options);
 }

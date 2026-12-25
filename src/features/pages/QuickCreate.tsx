@@ -2,12 +2,11 @@
 import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { FileKindGlyph } from "@/components/icons/file-kind-icons";
+import { useCreateTypes, useHostedMemberFileRestrictions } from "@/data/fileCapabilities";
 import { itemActions } from "@/features/actions/useItemActions";
 import { openUploadPicker } from "@/features/upload";
-import { CREATE_TYPES, FILE_KIND_LABELS } from "@/lib/fileKinds";
+import { FILE_KIND_LABELS } from "@/lib/fileKinds";
 import { cn } from "@/lib/utils";
-
-const DIALOG_OPTIONS = [...CREATE_TYPES, { kind: null, hint: "Any file" }];
 
 export function QuickCreate({
   folderId = null,
@@ -18,6 +17,12 @@ export function QuickCreate({
   onPick?: () => void;
   className?: string;
 }) {
+  const createTypes = useCreateTypes();
+  const restricted = useHostedMemberFileRestrictions();
+  const dialogOptions = [
+    ...createTypes,
+    { kind: null, hint: restricted ? "Notes, boards, diagrams" : "Any file" },
+  ];
   return (
     <div
       className={cn(
@@ -25,7 +30,7 @@ export function QuickCreate({
         className,
       )}
     >
-      {DIALOG_OPTIONS.map(({ kind, hint }) => (
+      {dialogOptions.map(({ kind, hint }) => (
         <button
           key={kind ?? "upload"}
           type="button"
@@ -45,7 +50,7 @@ export function QuickCreate({
           </span>
           <span className="min-w-0">
             <span className="block truncate text-[14px] font-semibold text-foreground">
-              {kind ? FILE_KIND_LABELS[kind] : "Upload"}
+              {kind ? FILE_KIND_LABELS[kind] : restricted ? "Import" : "Upload"}
             </span>
             <span className="block truncate text-xs text-muted-foreground">{hint}</span>
           </span>

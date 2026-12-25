@@ -157,4 +157,18 @@ describe("planEntries", () => {
       ["static-site", "top", "inner"],
     ]);
   });
+
+  it("refuses generic files and HTML sites when hosted member restrictions apply", () => {
+    const jobs = planEntries(
+      [entry("Retro.md"), entry("photo.PNG"), entry("page.html"), entry("site.zip")],
+      () => undefined,
+      { restrictMemberUploads: true },
+    );
+    expect(jobs.map((j) => [j.kind, j.name, j.reason ?? null])).toEqual([
+      ["notes", "Retro", null],
+      ["file", "photo.PNG", "This file type is not available for hosted members"],
+      ["static-site", "page", "HTML sites are not available for hosted members"],
+      ["static-site", "site", "HTML sites are not available for hosted members"],
+    ]);
+  });
 });

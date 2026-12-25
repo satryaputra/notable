@@ -19,6 +19,7 @@ export interface MeResponse extends User {
   suggestedUsername?: string | null;
   avatarUrl?: string | null;
   githubLogin?: string | null;
+  capabilities?: { htmlSites: boolean; genericUploads: boolean };
 }
 
 export interface UsernameAvailability {

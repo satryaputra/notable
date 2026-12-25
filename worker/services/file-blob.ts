@@ -8,6 +8,11 @@
 import * as filesRepo from "../db/repos/files";
 import * as sharesRepo from "../db/repos/shares";
 import * as tagsRepo from "../db/repos/tags";
+import {
+  assertMemberEmbeddedImages,
+  assertMemberMayCreateKind,
+  FilePolicyError,
+} from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
 import { errorResponse, jsonResponse, r2FileKey } from "../lib/responses";
 import { assertNever, now } from "../lib/util";
@@ -341,6 +346,7 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
   if (validationError) return errorResponse(400, validationError);
 
   try {
+    await assertMemberEmbeddedImages(env, row.owner, parsed);
     await assertMemberDocumentSize(env, row.owner, buf.byteLength, row.size_bytes);
     return await withQuota(
       env,
@@ -376,6 +382,7 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
       },
     );
   } catch (error) {
+    if (error instanceof FilePolicyError) return errorResponse(error.status, error.message);
     if (error instanceof QuotaError) return errorResponse(error.status, error.message);
     throw error;
   }
@@ -399,6 +406,8 @@ export async function createFile(
     tags?: string[];
   } = {},
 ): Promise<FileMeta> {
+  await assertMemberMayCreateKind(env, owner, kind);
+  if (opts.seed) await assertMemberEmbeddedImages(env, owner, opts.seed);
   const id = newId();
   const ts = now();
   const safe = (name || "Untitled").slice(0, 200);
@@ -485,6 +494,7 @@ export async function createUploadedFile(
   name: string,
   upload: { body: ReadableStream | ArrayBuffer | null; size: number; mime: string },
 ): Promise<FileMeta> {
+  await assertMemberMayCreateKind(env, owner, "file");
   const id = newId();
   const ts = now();
   const safe = (name || "Untitled").trim().slice(0, 200) || "Untitled";
