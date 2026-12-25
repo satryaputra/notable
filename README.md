@@ -269,12 +269,14 @@ the real GitHub redirect separately:
    Callback URL** into the GitHub OAuth app.
 3. In Clerk, set allowed origins and redirect URLs to
    `http://localhost:5113`, including `/login` and `/login/sso-callback`.
-4. Put the development values from `.dev.vars.hosted.example` into a local
-   untracked env file used by `pnpm dev:hosted`. Set `CLERK_ISSUER` to the
-   instance Frontend API URL and `CLERK_JWT_KEY` to the PEM public key.
-5. Apply `drizzle/0006_hosted_identities.sql` and
-   `drizzle/0007_hosted_reserved_names.sql` with
-   `pnpm db:migrate:hosted:local`.
+4. Use `.dev.vars.hosted.example` as a guide for the Git-ignored
+   `.dev.vars.hosted` file. Set `CLERK_ISSUER` to the instance Frontend API
+   URL and `CLERK_JWT_KEY` to the PEM public key. Set `OWNER_GITHUB_ID` to
+   the verified numeric GitHub account ID used in step 6. The CLI flag
+   `--owner-github-id` applies only to the linking command. Restart
+   `pnpm dev:hosted` after changing the Worker settings.
+5. Apply all migrations with `pnpm db:migrate:hosted:local`. Use an isolated
+   local workspace with exactly one existing admin for the rehearsal.
 6. Link the existing Owner locally, with registration closed, using the
    configured GitHub numeric ID and Clerk subject. Do not match by email,
    username or first login:
@@ -285,7 +287,9 @@ the real GitHub redirect separately:
      --github-login satryaputra
    ```
 
-   The command is idempotent for the same triple, reserves the public name
+   Replace `user_xxx` and both occurrences of `123456` with the Clerk subject
+   and verified numeric GitHub ID for the same account. The command is
+   idempotent for the same triple, reserves the public name
    `satryaputra` to the original user ID, and refuses `--remote`.
 7. Open `http://localhost:5113/login`, choose **Continue with GitHub**, and
    confirm the return lands on `/dashboard` or the original internal path.

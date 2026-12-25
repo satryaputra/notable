@@ -19,7 +19,6 @@ SESSION_SECRET=local-hosted-development-session-secret-not-for-production
 # Escape newlines as \n when storing the value on one line.
 # CLERK_JWT_KEY="-----BEGIN PUBLIC KEY-----\nreplace_me\n-----END PUBLIC KEY-----"
 # CLERK_ISSUER=https://your-instance.clerk.accounts.dev
-# Optional override used only by deterministic tests against a local mock:
-# CLERK_API_URL=http://127.0.0.1:0
+# Leave CLERK_API_URL unset for Clerk. Tests supply their mock's assigned port.
 # Stable GitHub numeric user ID of the sole hosted Owner. Never a username.
 # OWNER_GITHUB_ID=
