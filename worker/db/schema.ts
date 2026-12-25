@@ -123,6 +123,38 @@ export const hostedRateLimits = sqliteTable("hosted_rate_limits", {
   count: integer("count").notNull(),
 });
 
+// ─── hosted_publications ──────────────────────────────────────────────
+// Live public listings. Slugs are unique per owner across files and
+// folders. See drizzle/0012_hosted_publications.sql.
+export const hostedPublications = sqliteTable(
+  "hosted_publications",
+  {
+    id: text("id").primaryKey(),
+    owner: text("owner")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    target_type: text("target_type", { enum: ["file", "folder"] }).notNull(),
+    target_id: text("target_id").notNull(),
+    slug: text("slug").notNull(),
+    allow_download: integer("allow_download", { mode: "boolean" }).notNull().default(true),
+    source: text("source", { enum: ["direct", "inherited"] })
+      .notNull()
+      .default("direct"),
+    public_pin: integer("public_pin"),
+    public_position: integer("public_position"),
+    created_at: integer("created_at").notNull(),
+    updated_at: integer("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("hosted_publications_owner_slug").on(t.owner, t.slug),
+    uniqueIndex("hosted_publications_owner_target").on(t.owner, t.target_type, t.target_id),
+    index("hosted_publications_owner").on(t.owner),
+    check("hosted_publications_allow_download_bool", sql`${t.allow_download} IN (0, 1)`),
+    check("hosted_publications_target_type", sql`${t.target_type} IN ('file', 'folder')`),
+    check("hosted_publications_source", sql`${t.source} IN ('direct', 'inherited')`),
+  ],
+);
+
 // ─── hosted_quota_usage ───────────────────────────────────────────────
 // Per-member revision protects measurements against concurrent writes.
 export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {

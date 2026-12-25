@@ -27,10 +27,12 @@ import { createContext, useContext, useEffect, useMemo, useRef } from "react";
 import { matchPath, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { useMe } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import { registerAppCommands, setCommandNavigate } from "@/features/actions/itemCommands";
 import { bindItemActionsRuntime } from "@/features/actions/useItemActions";
 import { DialogHost } from "@/features/dialogs/DialogHost";
 import { ProjectDialogHost } from "@/features/projects/ProjectDialog";
+import { PublicProfilePage } from "@/features/public/PublicProfilePage";
 import { UploadTray, useGlobalFileDrop } from "@/features/upload";
 import { setCommandContext } from "@/lib/commands/registry";
 import { useGlobalHotkeys } from "@/lib/commands/useGlobalHotkeys";
@@ -106,6 +108,11 @@ export function AppShell() {
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
   const mobileSidebarOpen = useShellState((s) => s.mobileSidebarOpen);
   const sidebarWidth = useShellState((s) => s.sidebarWidth);
+
+  const config = usePublicConfig();
+  if (config.data?.mode === "hosted" && pathname === "/") {
+    return <PublicProfilePage ownerHome />;
+  }
 
   if (!me.data) return null; // App.tsx redirects anonymous users to /login.
   const user = me.data;

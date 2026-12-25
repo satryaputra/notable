@@ -23,6 +23,7 @@ import { FolderPage } from "@/features/pages/FolderPage";
 import { HomePage } from "@/features/pages/HomePage";
 import { ProjectsPage } from "@/features/pages/ProjectsPage";
 import { RecentsPage } from "@/features/pages/RecentsPage";
+import { PublicProfilePage } from "@/features/public/PublicProfilePage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 
 const EditorPage = lazy(() =>
@@ -95,15 +96,23 @@ export function AppRoutes() {
       {/* Legacy folder-share child URLs (`.../scenes/:sceneId`) redirect
           to the renamed form. The share token itself is unchanged. */}
       <Route path="/share/:token/scenes/:sceneId" element={<LegacyFolderShareFileRedirect />} />
+      <Route path="/:username" element={<HostedPublicProfileRoute />} />
+      <Route path="/:username/:slug" element={<HostedPublicProfileRoute />} />
       <Route path="*" element={<HomeFallback />} />
     </Routes>
   );
 }
 
 function WorkspaceHomeRoute() {
-  const config = usePublicConfig();
-  if (config.data?.mode === "hosted") return <Navigate to="/dashboard" replace />;
   return <HomePage />;
+}
+
+function HostedPublicProfileRoute() {
+  const config = usePublicConfig();
+  const homePath = useWorkspaceHomePath();
+  if (config.isPending) return null;
+  if (config.data?.mode !== "hosted") return <Navigate to={homePath} replace />;
+  return <PublicProfilePage />;
 }
 
 function HomeFallback() {

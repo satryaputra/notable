@@ -33,4 +33,13 @@ describe("hosted return navigation", () => {
     expect(isPublicVisitorPath("/dashboard")).toBe(false);
     expect(isPublicVisitorPath("/login")).toBe(false);
   });
+
+  it("treats hosted profiles as public visitor routes and keeps self-hosted Home private", () => {
+    expect(isPublicVisitorPath("/", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/satryaputra", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/alice-notes", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/alice-notes/receipt-runbook", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/", "self-hosted")).toBe(false);
+    expect(isPublicVisitorPath("/dashboard", "hosted")).toBe(false);
+  });
 });

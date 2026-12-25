@@ -46,7 +46,7 @@ export function HostedAuthGate({ children }: { children: ReactNode }) {
   const config = usePublicConfig();
   const location = useLocation();
   rememberDeploymentMode(config.data?.mode);
-  const visitor = isPublicVisitorPath(location.pathname);
+  const visitor = isPublicVisitorPath(location.pathname, config.data?.mode);
   if (config.isPending && !visitor) return <NotableSplash />;
   if (config.data?.mode === "hosted" && config.data.clerkPublishableKey) {
     return (
