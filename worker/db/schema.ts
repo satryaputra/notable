@@ -75,6 +75,22 @@ export const hostedIdentities = sqliteTable(
   ],
 );
 
+// ─── hosted_reserved_names ────────────────────────────────────────────
+// Public usernames reserved before general hosted claims. The Owner
+// name `satryaputra` is bound to the original workspace user ID.
+// See drizzle/0007_hosted_reserved_names.sql.
+export const hostedReservedNames = sqliteTable(
+  "hosted_reserved_names",
+  {
+    name: text("name").primaryKey(),
+    user_id: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    created_at: integer("created_at").notNull(),
+  },
+  (t) => [index("hosted_reserved_names_user_id").on(t.user_id)],
+);
+
 // ─── invites ──────────────────────────────────────────────────────────
 // Single-use, optionally-expiring registration tokens. `created_by` cascades
 // so deleting a user cleans up their invites; `used_by_user_id` is set-null

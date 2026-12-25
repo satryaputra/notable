@@ -26,6 +26,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "db:migrations:list:hosted:local": "wrangler d1 migrations list DB --config wrangler.hosted.toml --local --persist-to .wrangler/hosted",
     "db:migrate:hosted:local": "wrangler d1 migrations apply DB --config wrangler.hosted.toml --local --persist-to .wrangler/hosted",
+    "hosted:link-owner": "node scripts/link-hosted-owner.mjs",
     "db:studio": "drizzle-kit studio",
     "cf-typegen": "wrangler types",
     "drawio:assets": "node scripts/fetch-drawio-assets.mjs",

@@ -207,10 +207,10 @@ sign-in with Clerk. The existing Worker, domain, D1 database and R2 bucket
 stay in place. Only development and migration rehearsals use isolated resources.
 
 This checkout implements [hosted GitHub sign-in](https://github.com/satryaputra/notable/issues/18)
-for already linked identities. The live production site still uses local login
-because Owner linking ([issue #19](https://github.com/satryaputra/notable/issues/19))
-and hosted production config are pending. Switching production now would lock
-the Owner out.
+and [Owner identity linking](https://github.com/satryaputra/notable/issues/19)
+against isolated local data. The live production site still uses local login
+because hosted production config is pending. Switching production now would
+lock the Owner out.
 
 Before opening registration:
 
@@ -272,19 +272,29 @@ the real GitHub redirect separately:
 4. Put the development values from `.dev.vars.hosted.example` into a local
    untracked env file used by `pnpm dev:hosted`. Set `CLERK_ISSUER` to the
    instance Frontend API URL and `CLERK_JWT_KEY` to the PEM public key.
-5. Apply `drizzle/0006_hosted_identities.sql` with
-   `pnpm db:migrate:hosted:local`. Linking an existing Owner is
-   [issue #19](https://github.com/satryaputra/notable/issues/19) through
-   `linkHostedWorkspaceIdentity`; do not match by email, username or first
-   login.
-6. Open `http://localhost:5113/login`, choose **Continue with GitHub**, and
+5. Apply `drizzle/0006_hosted_identities.sql` and
+   `drizzle/0007_hosted_reserved_names.sql` with
+   `pnpm db:migrate:hosted:local`.
+6. Link the existing Owner locally, with registration closed, using the
+   configured GitHub numeric ID and Clerk subject. Do not match by email,
+   username or first login:
+
+   ```bash
+   pnpm hosted:link-owner -- --local --persist-to .wrangler/hosted \
+     --clerk-user-id user_xxx --github-id 123456 --owner-github-id 123456 \
+     --github-login satryaputra
+   ```
+
+   The command is idempotent for the same triple, reserves the public name
+   `satryaputra` to the original user ID, and refuses `--remote`.
+7. Open `http://localhost:5113/login`, choose **Continue with GitHub**, and
    confirm the return lands on `/dashboard` or the original internal path.
    Canceling the GitHub screen must return to a usable `/login` page.
 
-Issue #19 binds a configured verified GitHub ID and Clerk subject to an
-existing internal user ID. `linkHostedWorkspaceIdentity` fails closed on
-`owner_mismatch`, `ambiguous_owner`, `collision` or a missing user, and is
-idempotent for the same triple.
+`linkHostedOwnerIdentity` binds the configured verified GitHub ID and Clerk
+subject to the existing sole-admin user ID. It fails closed on
+`owner_mismatch`, `ambiguous_owner`, `collision`, `registration_open` or a
+missing user, and is idempotent for the same triple.
 - Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`). CI
   builds both client variants but never deploys the hosted one. Registration
   stays closed until release checks pass.
