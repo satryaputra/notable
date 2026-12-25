@@ -35,7 +35,7 @@ export function SharedTokenLandingPage() {
   const { token = "" } = useParams<{ token: string }>();
 
   const peek = useQuery({
-    queryKey: keys.publicShare.token(token),
+    queryKey: keys.publicShare.peek(token),
     queryFn: () => shares.peek(token),
     enabled: !!token,
     retry: false,

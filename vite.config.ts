@@ -17,7 +17,7 @@ export default defineConfig(({ mode }) => {
   const hosted = mode === "hosted";
   const workerPort = process.env.NOTABLE_WORKER_PORT ?? (hosted ? "8813" : "8888");
   const devPort = Number(process.env.NOTABLE_DEV_PORT ?? (hosted ? 5113 : 3838));
-  const workerTarget = `http://127.0.0.1:${workerPort}`;
+  const workerOrigin = process.env.WORKER_ORIGIN ?? `http://127.0.0.1:${workerPort}`;
 
   return {
     plugins: [react(), tailwindcss()],
@@ -31,15 +31,15 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: {
         "/api": {
-          target: workerTarget,
+          target: workerOrigin,
           changeOrigin: true,
         },
         "/sites": {
-          target: workerTarget,
+          target: workerOrigin,
           changeOrigin: true,
         },
         "/shared": {
-          target: workerTarget,
+          target: workerOrigin,
           changeOrigin: true,
         },
       },
