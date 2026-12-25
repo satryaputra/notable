@@ -70,11 +70,13 @@ function Pill({ tone, children }: { tone: "accent" | "warning"; children: string
 }
 
 export function AdminSection({ selfId }: { selfId: string }) {
+  const config = usePublicConfig();
+  const selfHosted = config.data?.mode === "self-hosted";
   return (
     <SettingsCard id="admin" title="Admin" description="Manage who can use this workspace.">
       <div className="grid gap-8">
         <UsersList selfId={selfId} />
-        <InvitesList />
+        {selfHosted ? <InvitesList /> : null}
       </div>
     </SettingsCard>
   );

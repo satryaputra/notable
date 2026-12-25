@@ -18,8 +18,42 @@ export function currentWorkspaceHomePath(): string {
   return workspaceHomePath(rememberedMode);
 }
 
-export function isPublicVisitorPath(pathname: string): boolean {
-  return pathname.startsWith("/share/");
+const HOSTED_APP_PATHS = new Set([
+  "account",
+  "admin",
+  "dashboard",
+  "f",
+  "files",
+  "folders",
+  "inbox",
+  "invite",
+  "login",
+  "onboarding",
+  "projects",
+  "recent",
+  "recents",
+  "s",
+  "settings",
+  "share",
+  "shares",
+  "starred",
+  "tags",
+  "trash",
+  "users",
+]);
+
+export function isHostedPublicProfilePath(pathname: string): boolean {
+  if (pathname === "/") return true;
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts.length === 0 || parts.length > 2) return false;
+  const first = parts[0] ?? "";
+  if (HOSTED_APP_PATHS.has(first) || first.includes(".")) return false;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(first);
+}
+
+export function isPublicVisitorPath(pathname: string, mode?: DeploymentMode): boolean {
+  if (pathname.startsWith("/share/")) return true;
+  return mode === "hosted" && isHostedPublicProfilePath(pathname);
 }
 
 export function defaultSignedInPath(mode: DeploymentMode | undefined): string {

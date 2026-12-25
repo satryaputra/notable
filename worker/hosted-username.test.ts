@@ -10,6 +10,10 @@ describe("hosted username rules", () => {
     expect(normalizeHostedUsername("Alice-Notes")).toBe("alice-notes");
   });
 
+  it("accepts the valid username home", () => {
+    expect(validateHostedUsername("home")).toEqual({ ok: true, username: "home" });
+  });
+
   it("accepts boundary lengths 1 and 39 and rejects 0 and 40", () => {
     expect(validateHostedUsername("a")).toEqual({ ok: true, username: "a" });
     expect(validateHostedUsername("a".repeat(39)).ok).toBe(true);
