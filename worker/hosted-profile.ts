@@ -7,8 +7,14 @@ import * as reservedNamesRepo from "./db/repos/hosted-reserved-names";
 import * as usernamesRepo from "./db/repos/hosted-usernames";
 import * as usersRepo from "./db/repos/users";
 import { resolveDeploymentConfig } from "./deployment";
+import {
+  renderMarkdownToHtml,
+  rewriteMarkdownAttachmentUrls,
+  rewriteNoteAttachmentUrl,
+} from "./hosted-note-html";
 import { hostedUsernameForUser } from "./hosted-onboarding";
 import { normalizeHostedUsername, validateHostedUsername } from "./hosted-username";
+import { parseStoredFileBlob, r2FileKey } from "./lib/responses";
 import type { Env } from "./types";
 
 export const PUBLIC_UNAVAILABLE = "This page is unavailable";
@@ -45,6 +51,11 @@ export interface PublicPublishedItem {
   type: "file" | "folder";
   kind: string;
   canonicalPath: string;
+  allowDownload: boolean;
+  updatedAt: number;
+  markdownHtml: string | null;
+  markdownSource: string | null;
+  fileId: string | null;
 }
 
 export interface PublicProfileOwner {
@@ -167,6 +178,7 @@ interface PublicationRow {
   target_id: string;
   slug: string;
   source: "direct" | "inherited";
+  allow_download: number;
   public_pin: number | null;
   public_position: number | null;
 }
@@ -202,7 +214,7 @@ function jsonIds(ids: readonly string[]): string {
 
 async function livePublications(env: Env, owner: string): Promise<PublicationRow[]> {
   const result = await env.DB.prepare(
-    `SELECT target_type, target_id, slug, source, public_pin, public_position
+    `SELECT target_type, target_id, slug, source, allow_download, public_pin, public_position
      FROM hosted_publications WHERE owner = ?`,
   )
     .bind(owner)
@@ -411,7 +423,7 @@ export async function loadPublicPublishedItem(
   const resolved = await resolvePublicProfileOwner(env, username);
   if (!resolved) return null;
   const pub = await env.DB.prepare(
-    `SELECT target_type, target_id, slug, source, public_pin, public_position
+    `SELECT target_type, target_id, slug, source, allow_download, public_pin, public_position
      FROM hosted_publications WHERE owner = ? AND slug = ?`,
   )
     .bind(resolved.userId, slug)
@@ -436,11 +448,19 @@ export async function loadPublicPublishedItem(
       type: "folder",
       kind: "folder",
       canonicalPath: `/${resolved.username}/${pub.slug}`,
+      allowDownload: Boolean(pub.allow_download),
+      updatedAt: folder.updated_at,
+      markdownHtml: null,
+      markdownSource: null,
+      fileId: null,
     };
   }
   const file = await loadFile(env, pub.target_id, resolved.userId);
   if (!file || file.deleted_at != null) return null;
   if (!publicationAuthorizes(pub, file.folder_id, publishedFolderIds, foldersById)) return null;
+  const note = file.kind === "notes" ? await loadNoteMarkdown(env, file.id) : null;
+  const attachmentPrefix = `/api/public/${encodeURIComponent(resolved.username)}/notes/${encodeURIComponent(pub.slug)}/attachments`;
+  const publicSource = note ? rewriteMarkdownAttachmentUrls(note, file.id, attachmentPrefix) : null;
   return {
     username: resolved.username,
     githubId: resolved.githubId,
@@ -450,7 +470,31 @@ export async function loadPublicPublishedItem(
     type: "file",
     kind: file.kind,
     canonicalPath: `/${resolved.username}/${pub.slug}`,
+    allowDownload: Boolean(pub.allow_download),
+    updatedAt: file.updated_at,
+    markdownSource: publicSource,
+    markdownHtml: note
+      ? renderMarkdownToHtml(note, {
+          imageUrl: (src) => rewriteNoteAttachmentUrl(file.id, attachmentPrefix, src),
+        })
+      : null,
+    fileId: file.id,
   };
+}
+
+async function loadNoteMarkdown(env: Env, fileId: string): Promise<string | null> {
+  const obj = await env.R2.get(r2FileKey(fileId));
+  if (!obj) return null;
+  const blob = await parseStoredFileBlob(obj);
+  if (
+    blob?.kind === "notes" &&
+    "format" in blob &&
+    blob.format === "markdown-v1" &&
+    typeof blob.source === "string"
+  ) {
+    return blob.source;
+  }
+  return null;
 }
 
 export async function loadPublicThumbFile(

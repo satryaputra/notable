@@ -155,6 +155,27 @@ export const hostedPublications = sqliteTable(
   ],
 );
 
+// ─── hosted_retired_slugs ─────────────────────────────────────────────
+// Previous public addresses stay reserved per owner. See
+// drizzle/0014_hosted_retired_slugs.sql.
+export const hostedRetiredSlugs = sqliteTable(
+  "hosted_retired_slugs",
+  {
+    owner: text("owner")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    target_type: text("target_type", { enum: ["file", "folder"] }).notNull(),
+    target_id: text("target_id").notNull(),
+    retired_at: integer("retired_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("hosted_retired_slugs_owner_slug").on(t.owner, t.slug),
+    index("hosted_retired_slugs_owner").on(t.owner),
+    check("hosted_retired_slugs_target_type", sql`${t.target_type} IN ('file', 'folder')`),
+  ],
+);
+
 // ─── hosted_quota_usage ───────────────────────────────────────────────
 // Per-member revision protects measurements against concurrent writes.
 export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {

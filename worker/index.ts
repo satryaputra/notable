@@ -35,6 +35,7 @@ import itemsRoutes from "./routes/items";
 import meRoutes from "./routes/me";
 import publicProfileRoutes from "./routes/public-profile";
 import publicShareRoutes from "./routes/public-share";
+import { filePublicationNested, publicationsRoot } from "./routes/publication";
 import { ownerSites, sharedSites } from "./routes/render";
 import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/shares";
 import tagsRoutes from "./routes/tags";
@@ -64,6 +65,7 @@ app.route("/api/tags", tagsRoutes);
 app.route("/api/items", itemsRoutes);
 app.route("/api/trash", trashRoutes);
 app.route("/api/shares", sharesRoot);
+app.route("/api/publications", publicationsRoot);
 app.route("/api/share", publicShareRoutes);
 app.route("/api/public", publicProfileRoutes);
 // Static-site asset serving (signature-gated, session-less). Mounted
@@ -83,6 +85,7 @@ app.route("/shared", sharedSites);
 // AFTER the resource routers so unrelated method+path combos within
 // the resource don't get shadowed.
 app.route("/api/files/:id/shares", fileSharesNested);
+app.route("/api/files/:id/publication", filePublicationNested);
 app.route("/api/folders/:id/shares", folderSharesNested);
 
 // /api/* fallthrough — anything reaching here is a method/path miss.

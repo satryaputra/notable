@@ -1,29 +1,33 @@
-// Files hub (`/files/:tab?`): All · Starred · Shared · Trash. (Recent files live on /recents.)
+// Files hub (`/files/:tab?`): All · Starred · Shared · Public · Trash. (Recent files live on /recents.)
 // Header and tabs are fixed; each tab has exactly one scroll region.
 
 import { Link, Navigate, useParams } from "react-router-dom";
 import { PageContainer, PageHeader, PageScroll } from "@/components/PageHeader";
+import { usePublicConfig } from "@/data/config";
 import { AllFilesTab, StarredTab } from "@/features/library/ItemTabs";
 import { TrashTab } from "@/features/library/TrashTab";
+import { PublicTab } from "@/features/sharing/PublicPage";
 import { SharedTab } from "@/features/sharing/SharesPage";
 import { cn } from "@/lib/utils";
 
-const TABS = [
+const BASE_TABS = [
   { id: "all", label: "All" },
   { id: "starred", label: "Starred" },
   { id: "shared", label: "Shared" },
+  { id: "public", label: "Public" },
   { id: "trash", label: "Trash" },
 ] as const;
-type TabId = (typeof TABS)[number]["id"];
+type TabId = (typeof BASE_TABS)[number]["id"];
 
 function isTab(v: string): v is TabId {
-  return TABS.some((t) => t.id === v);
+  return BASE_TABS.some((t) => t.id === v);
 }
 
-export function FilesTabs({ active }: { active: TabId }) {
+export function FilesTabs({ active, hosted }: { active: TabId; hosted: boolean }) {
+  const tabs = BASE_TABS.filter((t) => hosted || t.id !== "public");
   return (
     <div role="tablist" aria-label="Files" className="flex shrink-0 gap-1 border-b border-border">
-      {TABS.map((t) => (
+      {tabs.map((t) => (
         <Link
           key={t.id}
           role="tab"
@@ -47,22 +51,32 @@ const SUBTITLES: Record<TabId, string> = {
   all: "Everything you own, across projects.",
   starred: "Files and folders you starred.",
   shared: "Links you have shared with others.",
+  public: "Notes listed on your public profile.",
   trash: "Deleted items you can still restore.",
 };
 
 export function FilesPage() {
   const { tab = "all" } = useParams<{ tab?: string }>();
+  const config = usePublicConfig();
+  const hosted = config.data?.mode === "hosted";
   if (tab === "recent") return <Navigate to="/recents" replace />;
-  if (!isTab(tab)) return <Navigate to="/files" replace />;
+  if (!isTab(tab) || (tab === "public" && config.isSuccess && !hosted)) {
+    return <Navigate to="/files" replace />;
+  }
   return (
     <PageContainer fixed>
       <PageHeader title="Files" subtitle={SUBTITLES[tab]} />
-      <FilesTabs active={tab} />
+      <FilesTabs active={tab} hosted={hosted} />
       {tab === "all" ? <AllFilesTab /> : null}
       {tab === "starred" ? <StarredTab /> : null}
       {tab === "shared" ? (
         <PageScroll>
           <SharedTab />
+        </PageScroll>
+      ) : null}
+      {tab === "public" && hosted ? (
+        <PageScroll>
+          <PublicTab />
         </PageScroll>
       ) : null}
       {tab === "trash" ? (

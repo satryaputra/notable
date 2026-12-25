@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import * as filesRepo from "../db/repos/files";
 import { resolveDeploymentConfig } from "../deployment";
 import {
   loadPublicProfile,
@@ -6,10 +7,18 @@ import {
   loadPublicThumbFile,
   PUBLIC_UNAVAILABLE,
   publicProfileJson,
+  resolvePublicProfileOwner,
 } from "../hosted-profile";
 import { normalizeHostedUsername } from "../hosted-username";
-import { errorResponse, jsonResponse, r2ThumbKey, serveR2WithCache } from "../lib/responses";
+import {
+  errorResponse,
+  jsonResponse,
+  r2ThumbKey,
+  serveR2WithCache,
+  streamFileResponse,
+} from "../lib/responses";
 import type { AppEnv } from "../middleware/types";
+import { streamNoteAttachmentResponse } from "../services/note-attachments";
 
 const r = new Hono<AppEnv>();
 
@@ -46,8 +55,53 @@ r.get("/:username/items/:slug", async (c) => {
     type: item.type,
     kind: item.kind,
     canonicalPath: item.canonicalPath,
+    allowDownload: item.allowDownload,
+    updatedAt: item.updatedAt,
+    markdownHtml: item.markdownHtml,
+    markdownSource: item.markdownSource,
   });
   response.headers.set("cache-control", "public, max-age=0, must-revalidate");
+  return response;
+});
+
+r.get("/:username/notes/:slug/attachments/:attachmentId", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+  const item = await loadPublicPublishedItem(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+    c.req.param("slug"),
+  );
+  if (item?.kind !== "notes" || !item.fileId) return unavailable();
+  const response = await streamNoteAttachmentResponse(
+    c.env,
+    item.fileId,
+    c.req.param("attachmentId"),
+    { request: c.req.raw },
+  );
+  response.headers.set("cache-control", "public, max-age=0, must-revalidate");
+  return response;
+});
+
+r.get("/:username/notes/:slug/download", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+  const item = await loadPublicPublishedItem(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+    c.req.param("slug"),
+  );
+  if (item?.kind !== "notes" || !item.fileId) return unavailable();
+  if (!item.allowDownload) return errorResponse(403, "downloads disabled for this publication");
+  const owner = await resolvePublicProfileOwner(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+  );
+  if (!owner) return unavailable();
+  const file = await filesRepo.findById(c.env, owner.userId, item.fileId);
+  if (!file) return unavailable();
+  const response = await streamFileResponse(c.env, file, { download: true });
+  response.headers.set("cache-control", "no-store");
   return response;
 });
 

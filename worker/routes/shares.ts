@@ -15,6 +15,12 @@ import { errorResponse, jsonResponse } from "../lib/responses";
 import { requireSession } from "../middleware/auth";
 import { parseJsonOrEmpty } from "../middleware/body";
 import type { AppEnv } from "../middleware/types";
+import {
+  findPublication,
+  makeNotePrivate,
+  PublicationError,
+  switchPublicToShare,
+} from "../services/publication";
 import { loadShareAccess } from "../services/share-access";
 import { rotateShare } from "../services/share-cascade";
 import { type CreateShareBody, createShareRow } from "../services/share-create";
@@ -138,7 +144,11 @@ async function privateBlockedResponse(
       { status: 409 },
     );
   }
-  await sharesRepo.revokeAllForTarget(env, owner, targetType, targetId);
+  if (targetType === "file") {
+    await makeNotePrivate(env, owner, targetId);
+  } else {
+    await sharesRepo.revokeAllForTarget(env, owner, targetType, targetId);
+  }
   return jsonResponse({ ok: true, access: "private" });
 }
 
@@ -166,8 +176,16 @@ fileSharesNested.post("/", async (c) => {
   if (!row) return errorResponse(404, "file not found");
   const body = await parseJsonOrEmpty<CreateShareBody>(c);
   if (body.permission === "write") return errorResponse(400, "shares are read-only");
-  const created = await createShareRow(c.env, owner, "file", fileId, body);
-  return jsonResponse(rowToSharePublic(created));
+  try {
+    const publication = await findPublication(c.env, owner, "file", fileId);
+    const created = publication
+      ? await switchPublicToShare(c.env, owner, fileId, body)
+      : await createShareRow(c.env, owner, "file", fileId, body);
+    return jsonResponse(rowToSharePublic(created));
+  } catch (error) {
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 });
 
 fileSharesNested.delete("/", async (c) => {

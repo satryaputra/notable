@@ -190,6 +190,10 @@ describe("hosted public profile UI", () => {
           type: "file",
           kind: "notes",
           canonicalPath: "/alice-notes/receipt-runbook",
+          allowDownload: true,
+          updatedAt: Date.now(),
+          markdownSource: "# Receipt runbook\n\nHello public readers.",
+          markdownHtml: "<h1>Receipt runbook</h1><p>Hello public readers.</p>",
         });
       }
       if (url.includes("/api/public/alice-notes")) return json(aliceProfile);
@@ -301,6 +305,8 @@ describe("hosted public profile UI", () => {
     );
     await waitForText("Receipt runbook");
     expect(container.textContent).toContain("alice-notes");
+    expect(container.textContent).toContain("Hello public readers.");
+    expect(container.textContent).toContain("Copy link");
     expect(container.textContent).not.toContain("Try free");
   });
 

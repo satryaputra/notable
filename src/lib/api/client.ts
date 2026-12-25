@@ -343,11 +343,19 @@ export interface InheritedShareGrant {
   folderName: string;
 }
 
+export interface PublicationState {
+  slug: string;
+  allowDownload: boolean;
+  canonicalPath: string;
+  source: "direct" | "inherited";
+}
+
 export interface ShareAccessState {
   tokens: Share[];
-  access: "private" | "share";
+  access: "private" | "share" | "public";
   inherited: InheritedShareGrant[];
   canMakePrivate: boolean;
+  publication?: PublicationState | null;
 }
 
 export interface FolderSharePayload {
@@ -742,6 +750,34 @@ export const files = {
     request<{ ok: true }>(`/api/files/${id}/shares/${token}`, { method: "DELETE" }),
   makePrivate: (id: string) =>
     request<{ ok: true; access: "private" }>(`/api/files/${id}/shares`, { method: "DELETE" }),
+  publish: (id: string, body: { allowDownload?: boolean; confirm?: boolean; slug?: string } = {}) =>
+    putJson<{ access: "public"; publication: PublicationState }>(
+      `/api/files/${id}/publication`,
+      body,
+    ),
+  updatePublication: (
+    id: string,
+    body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
+  ) =>
+    patchJson<{ access: "public"; publication: PublicationState }>(
+      `/api/files/${id}/publication`,
+      body,
+    ),
+};
+
+export const publications = {
+  list: () =>
+    request<{
+      publications: Array<{
+        id: string;
+        name: string;
+        kind: string;
+        slug: string;
+        allowDownload: boolean;
+        updatedAt: number;
+        canonicalPath: string | null;
+      }>;
+    }>("/api/publications").then((r) => r.publications),
 };
 
 // Static-site mutators for `kind === "static-site"` files. The worker

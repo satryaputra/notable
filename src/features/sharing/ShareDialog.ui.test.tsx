@@ -98,6 +98,13 @@ describe("ShareDialog access query", () => {
     accessBody = { error: "share access unavailable" };
     fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "self-hosted",
+          hostedDomain: null,
+          registrationEnabled: false,
+        });
+      }
       if (url.includes(`/api/files/${FILE_ID}/shares`)) {
         return json(accessBody, accessStatus);
       }
@@ -164,5 +171,66 @@ describe("ShareDialog access query", () => {
     await waitFor(() => pageText().includes("Copy link"), "share controls after retry");
     expect(accessButtons().length).toBeGreaterThan(0);
     expect(hasRetry()).toBe(false);
+  });
+});
+
+describe("ShareDialog hosted Public choice", () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: false,
+          clerkPublishableKey: null,
+        });
+      }
+      if (url.includes(`/api/files/${FILE_ID}/shares`)) {
+        return json({
+          tokens: [],
+          access: "public",
+          inherited: [],
+          canMakePrivate: true,
+          publication: {
+            slug: "meeting-notes",
+            allowDownload: true,
+            canonicalPath: "/alice-notes/meeting-notes",
+            source: "direct",
+          },
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows Public controls for a hosted Note", async () => {
+    await render(
+      <ShareDialog
+        open
+        onOpenChange={() => undefined}
+        targetType="file"
+        targetId={FILE_ID}
+        targetName="Meeting notes"
+        targetKind="notes"
+      />,
+    );
+    await waitFor(() => pageText().includes("View public page"), "public controls");
+    expect(pageText()).toContain("Public");
+    expect(pageText()).toContain("Copy link");
+    expect(pageText()).toContain("Allow downloads");
+    expect(pageText()).toContain("/alice-notes/meeting-notes");
+    expect(document.querySelector('[aria-label="Public slug"]')).toBeTruthy();
   });
 });

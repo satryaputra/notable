@@ -1,11 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
 import { NotableLogo, NotableMark } from "@/components/NotableLogo";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
 import { formatBytes, kindLabel } from "@/features/collection/model";
+import { MarkdownPreview } from "@/features/editor/markdown/MarkdownPreview";
 import { ApiError } from "@/lib/api/client";
+import { copyToClipboard } from "@/lib/clipboard";
 import { relTime } from "@/lib/format";
+import { useTheme } from "@/lib/theme";
+import { publicItemUrl } from "@/lib/url";
 
 interface PublicProfileItem {
   type: "file" | "folder";
@@ -368,8 +374,24 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
   );
 }
 
+function readerMarkdown(name: string, source: string): string {
+  const heading = new RegExp(`^#\\s+${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\n+`);
+  return source.replace(heading, "");
+}
+
+function downloadPublicNote(name: string, source: string) {
+  const blob = new Blob([source], { type: "text/markdown;charset=utf-8" });
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = `${name}.md`;
+  link.click();
+  URL.revokeObjectURL(href);
+}
+
 function PublicPublishedItemPage({ username, slug }: { username: string; slug: string }) {
   const me = useMe();
+  const theme = useTheme();
   const item = useQuery({
     queryKey: ["public-item", username, slug],
     queryFn: async () => {
@@ -383,10 +405,30 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
         avatarUrl: string;
         name: string;
         kind: string;
+        canonicalPath: string;
+        allowDownload: boolean;
+        updatedAt: number;
+        markdownHtml: string | null;
+        markdownSource: string | null;
       };
     },
     retry: false,
   });
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod || !event.shiftKey || event.altKey || event.code !== "KeyS") return;
+      event.preventDefault();
+      if (!item.data?.allowDownload || !item.data.markdownSource) {
+        toast.error("Downloads are disabled for this Note");
+        return;
+      }
+      downloadPublicNote(item.data.name, item.data.markdownSource);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [item.data]);
 
   if (item.isPending) {
     return (
@@ -409,13 +451,14 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
   }
 
   const signedIn = Boolean(me.data);
+  const downloadHref = `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`;
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
-      <div className="mx-auto flex h-20 w-[min(1056px,calc(100%-32px))] items-center justify-between">
+      <div className="mx-auto flex h-20 w-[min(1056px,calc(100%-32px))] items-center justify-between gap-4">
         <Link to="/" aria-label="Notable home">
           <NotableLogo />
         </Link>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
           <Link
             to={`/${item.data.username}`}
             className="flex items-center gap-2 text-sm font-medium"
@@ -423,14 +466,69 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
             <img src={item.data.avatarUrl} alt="" className="size-7 rounded-full object-cover" />
             {item.data.username}
           </Link>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void copyToClipboard(publicItemUrl(item.data.canonicalPath)).then((ok) => {
+                if (ok) toast.success("Link copied");
+                else toast.error("Couldn't access the clipboard");
+              });
+            }}
+          >
+            Copy link
+          </Button>
+          {item.data.allowDownload && item.data.kind === "notes" ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void fetch(downloadHref).then((resp) => {
+                  if (resp.status === 403) {
+                    toast.error("Downloads are disabled for this Note");
+                    return;
+                  }
+                  if (!resp.ok) {
+                    toast.error("This page is unavailable");
+                    return;
+                  }
+                  window.location.href = downloadHref;
+                });
+              }}
+            >
+              Download
+            </Button>
+          ) : null}
           <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
             {signedIn ? "Dashboard" : "Sign in"}
           </Link>
         </div>
       </div>
       <main className="mx-auto w-[min(1056px,calc(100%-32px))] flex-1 py-8">
-        <h1 className="text-2xl font-semibold">{item.data.name}</h1>
-        <p className="mt-2 text-muted-foreground">{kindLabel(item.data.kind as never)}</p>
+        <article className="max-w-[72ch]">
+          <h1 className="text-3xl font-semibold">{item.data.name}</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
+          </p>
+          {item.data.markdownSource ? (
+            <div className="mt-6">
+              <MarkdownPreview
+                source={readerMarkdown(item.data.name, item.data.markdownSource)}
+                dark={theme.resolved === "dark"}
+                fontFamily='"Inter Variable", Inter, system-ui, sans-serif'
+              />
+            </div>
+          ) : item.data.markdownHtml ? (
+            <div
+              className="prose mt-6 max-w-none"
+              // Server-rendered Note HTML is escaped before markup is added.
+              // biome-ignore lint/security/noDangerouslySetInnerHtml: escaped Worker HTML
+              dangerouslySetInnerHTML={{ __html: item.data.markdownHtml }}
+            />
+          ) : (
+            <p className="mt-4 text-muted-foreground">{kindLabel(item.data.kind as never)}</p>
+          )}
+        </article>
       </main>
     </div>
   );

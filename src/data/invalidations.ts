@@ -54,6 +54,7 @@ export const invalidations = {
     qc.invalidateQueries({ queryKey: keys.sharesAll });
     qc.invalidateQueries({ queryKey: keys.files.all });
     qc.invalidateQueries({ queryKey: keys.folders.all });
+    qc.invalidateQueries({ queryKey: ["publications"] });
   },
 
   /**

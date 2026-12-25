@@ -113,6 +113,10 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .empty{padding:48px 8px;color:var(--muted)}
 footer.foot{display:flex;justify-content:space-between;gap:12px;padding:24px 0 32px;color:var(--muted);font-size:13px}
 .unavailable{min-height:100dvh;display:grid;place-items:center;padding:24px;text-align:center}
+article{max-width:72ch}article h1{font-size:32px;line-height:1.2;margin:0 0 8px}
+article p,article li{font-size:16px;line-height:1.65}article img{display:block;margin:16px 0;border-radius:10px}
+article pre{overflow:auto;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--sidebar)}
+article code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
 @media (max-width:860px){
   .banner{flex-direction:column;min-height:0}
   .diagram{width:100%;border-left:0;border-top:1px solid var(--border)}
@@ -281,6 +285,13 @@ export function renderPublicItemHtml(opts: { item: PublicPublishedItem; origin: 
   const title = `${opts.item.name} · ${opts.item.username} · Notable`;
   const description = `${opts.item.name} by ${opts.item.username} on Notable.`;
   const canonical = `${opts.origin}${opts.item.canonicalPath}`;
+  const article = opts.item.markdownHtml
+    ? opts.item.markdownHtml
+    : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`;
+  const download =
+    opts.item.allowDownload && opts.item.kind === "notes"
+      ? `<a class="btn btn-outline" href="/api/public/${encodeURIComponent(opts.item.username)}/notes/${encodeURIComponent(opts.item.slug)}/download">Download</a>`
+      : "";
   const body = `${header()}
 <main class="wrap">
   <div class="identity">
@@ -288,13 +299,17 @@ export function renderPublicItemHtml(opts: { item: PublicPublishedItem; origin: 
       <img src="${escapeHtml(opts.item.avatarUrl)}" alt=""/>
       <h2><a href="/${escapeHtml(opts.item.username)}">${escapeHtml(opts.item.username)}</a></h2>
     </div>
+    <div class="ctas">
+      <a class="btn btn-outline" href="${escapeHtml(opts.item.canonicalPath)}">Copy link</a>
+      ${download}
+    </div>
   </div>
   <article>
     <h1>${escapeHtml(opts.item.name)}</h1>
-    <p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>
+    <p class="sub">${escapeHtml(kindLabel(opts.item.kind))} · Updated ${escapeHtml(new Date(opts.item.updatedAt).toISOString())}</p>
+    ${article}
   </article>
-</main>
-${footer()}`;
+</main>`;
   return documentShell({ title, description, canonical, origin: opts.origin, body });
 }
 
