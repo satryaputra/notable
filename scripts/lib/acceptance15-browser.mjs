@@ -142,30 +142,18 @@ export async function browserJourney(base, fx, mode, opts) {
     await page.goto(`${base}/share/${fx.defaultFileShare.token}`);
     await waitNote(page, "Visitor reading stays available.");
     downloads.length = 0;
+    const downloadButton = page.getByRole("button", { name: "Download", exact: true });
+    await downloadButton.waitFor();
     await setAllowDownload(fx.defaultFileShare.token, false);
     await page.keyboard.press("Control+Shift+S");
-    await page.waitForTimeout(500);
+    await downloadButton.waitFor({ state: "hidden" });
     check(
       `${prefix} browser open viewer rechecks keyboard export after downloads are disabled`,
       (await page.getByTestId("export-dialog").count()) === 0 && downloads.length === 0,
       `dialogs=${await page.getByTestId("export-dialog").count()} downloads=${downloads.length}`,
     );
-    const downloadButton = page.getByRole("button", { name: "Download", exact: true });
-    if ((await downloadButton.count()) > 0) {
-      await downloadButton.click();
-      await page.waitForTimeout(500);
-    }
-    check(
-      `${prefix} browser open viewer rechecks original download after downloads are disabled`,
-      downloads.length === 0 && page.url().includes("/share/"),
-      `downloads=${downloads.length} url=${page.url().includes("/share/")}`,
-    );
     await screenshot(page, "action-time-disabled");
 
-    await setAllowDownload(fx.defaultFileShare.token, true);
-    await page.goto(`${base}/share/${fx.defaultFileShare.token}`);
-    await waitNote(page, "Visitor reading stays available.");
-    await setAllowDownload(fx.defaultFileShare.token, false);
     await setAllowDownload(fx.defaultFileShare.token, true);
     await page.keyboard.press("Control+Shift+S");
     const restored = await page
@@ -179,29 +167,51 @@ export async function browserJourney(base, fx, mode, opts) {
       `${prefix} browser open viewer allows keyboard export after downloads are re-enabled`,
       restored,
     );
-    await page.keyboard.press("Escape");
+    await setAllowDownload(fx.defaultFileShare.token, false);
+    await page.getByTestId("export-md").click();
+    await page.getByTestId("export-dialog").waitFor({ state: "hidden" });
+    await downloadButton.waitFor({ state: "hidden" });
+    check(
+      `${prefix} browser rechecks permission when a format is selected in an open dialog`,
+      downloads.length === 0,
+    );
+
+    await setAllowDownload(fx.defaultFileShare.token, true);
+    await page.reload();
+    await waitNote(page, "Visitor reading stays available.");
+    await downloadButton.waitFor();
+    await setAllowDownload(fx.defaultFileShare.token, false);
+    await downloadButton.click();
+    await downloadButton.waitFor({ state: "hidden" });
+    check(
+      `${prefix} browser open viewer rechecks original download after downloads are disabled`,
+      downloads.length === 0 && page.url().includes("/share/"),
+      `downloads=${downloads.length} url=${page.url().includes("/share/")}`,
+    );
+    await setAllowDownload(fx.defaultFileShare.token, true);
 
     await setAllowDownload(fx.defaultFolderShare.token, true);
     await page.goto(`${base}/share/${fx.defaultFolderShare.token}/files/${fx.nestedNote.id}`);
     await waitNote(page, "Nested visitor reading stays available.");
     downloads.length = 0;
+    await downloadButton.waitFor();
     await setAllowDownload(fx.defaultFolderShare.token, false);
     await page.keyboard.press("Control+Shift+S");
-    await page.waitForTimeout(500);
+    await downloadButton.waitFor({ state: "hidden" });
     check(
       `${prefix} browser nested open viewer rechecks export after folder downloads are disabled`,
       (await page.getByTestId("export-dialog").count()) === 0 && downloads.length === 0,
     );
 
+    await setAllowDownload(fx.defaultFolderShare.token, true);
     await page.goto(`${base}/share/${fx.defaultFolderShare.token}`);
     await page.getByRole("heading", { name: "Synthetic Share 15" }).waitFor();
     downloads.length = 0;
-    await setAllowDownload(fx.defaultFolderShare.token, false);
     const zipButton = page.getByRole("button", { name: "Download all" });
-    if ((await zipButton.count()) > 0) {
-      await zipButton.click();
-      await page.waitForTimeout(800);
-    }
+    await zipButton.waitFor();
+    await setAllowDownload(fx.defaultFolderShare.token, false);
+    await zipButton.click();
+    await zipButton.waitFor({ state: "hidden" });
     check(
       `${prefix} browser open folder rechecks zip after downloads are disabled`,
       downloads.length === 0,
