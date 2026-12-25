@@ -1,4 +1,5 @@
-// Settings → Profile: read-only identity + inline change-password form.
+// Settings → Profile: identity plus the self-hosted password form.
+// Hosted members see their GitHub avatar and permanent Notable username.
 
 import { type FormEvent, useId, useState } from "react";
 import { toast } from "sonner";
@@ -7,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useChangePassword } from "@/data/auth";
 import { usePublicConfig } from "@/data/config";
-import type { User } from "@/lib/api/client";
+import type { MeResponse, User } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
 import { userDisplayName, userInitials } from "@/lib/user";
 import { SettingsCard } from "../SettingsCard";
@@ -25,7 +26,7 @@ const schema = z
 
 type Field = "current" | "next" | "confirm";
 
-export function ProfileSection({ user }: { user: User }) {
+export function ProfileSection({ user }: { user: User | MeResponse }) {
   const change = useChangePassword();
   const config = usePublicConfig();
   const hosted = config.data?.mode === "hosted";
@@ -78,19 +79,39 @@ export function ProfileSection({ user }: { user: User }) {
     </div>
   );
 
+  const displayName = userDisplayName(user);
+
   return (
     <SettingsCard
       id="profile"
       title="Profile"
-      description="Ask an admin if your name or email needs changing."
+      description={
+        hosted
+          ? "Your GitHub avatar and permanent Notable username."
+          : "Ask an admin if your name or email needs changing."
+      }
     >
       <div className="mb-4 flex items-center gap-3.5">
-        <span className="grid size-12 shrink-0 place-items-center rounded-full bg-accent-soft text-base font-semibold text-accent-text">
-          {userInitials(user)}
-        </span>
+        {user.avatarUrl ? (
+          <img
+            src={user.avatarUrl}
+            alt="GitHub avatar"
+            className="size-12 shrink-0 rounded-full object-cover"
+          />
+        ) : (
+          <span className="grid size-12 shrink-0 place-items-center rounded-full bg-accent-soft text-base font-semibold text-accent-text">
+            {userInitials(user)}
+          </span>
+        )}
         <div className="min-w-0">
-          <div className="truncate text-[15px] font-medium">{userDisplayName(user)}</div>
-          <div className="truncate text-[13px] text-muted-foreground">{user.email}</div>
+          <div className="truncate text-[15px] font-medium">{displayName}</div>
+          {hosted ? (
+            <div className="truncate text-[13px] text-muted-foreground">
+              Username is permanent and cannot be changed.
+            </div>
+          ) : (
+            <div className="truncate text-[13px] text-muted-foreground">{user.email}</div>
+          )}
         </div>
         <span
           className={

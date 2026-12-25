@@ -12,6 +12,7 @@ import { errorResponse, jsonResponse } from "../lib/responses";
 import { now } from "../lib/util";
 import { requireAdmin, requireSession } from "../middleware/auth";
 import { parseJson, parseJsonOrEmpty } from "../middleware/body";
+import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 import { deleteUserCascade } from "../services/delete-cascade";
 import type { UserRow } from "../types";
@@ -84,7 +85,7 @@ r.delete("/users/:id", async (c) => {
 });
 
 // ─── Invites ─────────────────────────────────────────────────────────
-r.get("/invites", async (c) => {
+r.get("/invites", requireSelfHostedLocalAuth, async (c) => {
   const rows = await invitesRepo.listAllAdmin(c.env);
   const ts = now();
   return jsonResponse({ invites: rows.map((row) => rowToInvitePublic(row, ts)) });
@@ -97,7 +98,7 @@ interface CreateInviteBody {
 
 const MAX_INVITE_NOTE = 200;
 
-r.post("/invites", async (c) => {
+r.post("/invites", requireSelfHostedLocalAuth, async (c) => {
   const session = c.get("session");
   const body = await parseJsonOrEmpty<CreateInviteBody>(c);
 
@@ -139,7 +140,7 @@ r.post("/invites", async (c) => {
   return jsonResponse({ token, url, expiresAt, createdAt: ts, note });
 });
 
-r.delete("/invites/:token", async (c) => {
+r.delete("/invites/:token", requireSelfHostedLocalAuth, async (c) => {
   const token = c.req.param("token");
   const meta = await invitesRepo.findRevokeMeta(c.env, token);
   if (!meta) return errorResponse(404, "invite not found");

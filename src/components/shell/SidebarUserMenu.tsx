@@ -67,7 +67,7 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
         aria-label={`Account menu for ${name}`}
         className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-sidebar-accent"
       >
-        <AccountAvatar id={user.id} />
+        <AccountAvatar user={user} />
         <span className="min-w-0 truncate text-sm font-medium text-foreground">{name}</span>
         <HugeiconsIcon
           icon={ArrowDown01Icon}
@@ -79,7 +79,9 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
         <DropdownMenuLabel>
           <div className="flex flex-col gap-0.5">
             <span className="truncate text-sm font-medium text-foreground">{name}</span>
-            <span className="truncate text-[0.6875rem] text-muted-foreground">{user.email}</span>
+            {user.username ? null : (
+              <span className="truncate text-[0.6875rem] text-muted-foreground">{user.email}</span>
+            )}
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
@@ -128,7 +130,17 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
   );
 }
 
-function AccountAvatar({ id }: { id: string }) {
+function AccountAvatar({ user }: { user: User }) {
+  if (user.avatarUrl) {
+    return (
+      <img
+        src={user.avatarUrl}
+        alt="GitHub avatar"
+        className="size-7 shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+  const id = user.id;
   const colours = ["#7850c4", "#b188eb", "#dabafa", "#ffdaac"];
   const paths = colours.map(() => "");
   for (let i = 0; i < 256; i++) {

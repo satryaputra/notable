@@ -346,6 +346,12 @@ node scripts/acceptance-14-read-only-sharing.mjs --http-only
 # Self-contained shared-folder navigation journey (desktop + mobile, Grid + List,
 # header Back + browser Back; isolated temp build/Worker/data):
 node scripts/journey-shared-folder-navigation.mjs
+
+# Hosted and self-hosted Settings journeys (identity, sign-out, account switch):
+node scripts/acceptance-23-hosted-account-settings.mjs
+
+# Hosted username onboarding and member create/import journeys:
+node scripts/acceptance-20-21-onboarding-and-imports.mjs
 ```
 
 `pnpm test` includes Worker HTTP acceptance tests for deployment modes
