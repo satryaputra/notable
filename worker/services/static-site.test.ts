@@ -158,10 +158,22 @@ describe("static-site failed write recovery", () => {
     const nextPending = [pending("index.html", "new-index"), pending("style.css", "body{}")];
     const next = applyReplaceAll(nextPending, previousManifest.entry);
     r2.failPut = (key) => key === r2StaticSiteAssetKey(row.id, "style.css");
+    // A sibling upload can finish after the first failure. It must settle
+    // before rollback, otherwise it can overwrite the restored index.
+    const put = r2.put.bind(r2);
+    let lateWrite: Promise<unknown> | undefined;
+    vi.spyOn(r2, "put").mockImplementation((key, value, opts) => {
+      if (value !== nextPending[0].bytes) return put(key, value, opts);
+      lateWrite = new Promise<void>((resolve) => setTimeout(resolve, 30)).then(() =>
+        put(key, value, opts),
+      );
+      return lateWrite;
+    });
 
     await expect(
       replaceStaticSiteAssets(env, row, previousManifest, nextPending, next),
     ).rejects.toThrow("put failed");
+    await lateWrite;
 
     expect(await textAt(r2, r2StaticSiteAssetKey(row.id, "index.html"))).toContain(
       "empty static site",

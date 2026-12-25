@@ -406,6 +406,13 @@ export function applyReplaceAll(
 // leaves orphan R2 objects (cleaned on next `deleteAllStaticSiteAssets`)
 // but never a manifest pointing at missing bytes.
 
+// Wait for sibling writes before restoring or discarding any snapshots.
+async function settleAssetBatch(writes: Promise<unknown>[]): Promise<void> {
+  const results = await Promise.allSettled(writes);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 export async function writePendingAssets(
   env: Env,
   id: string,
@@ -416,7 +423,7 @@ export async function writePendingAssets(
   const BATCH = 16;
   for (let i = 0; i < pending.length; i += BATCH) {
     const slice = pending.slice(i, i + BATCH);
-    await Promise.all(
+    await settleAssetBatch(
       slice.map((p) =>
         env.R2.put(r2StaticSiteAssetKey(id, p.path), p.bytes, {
           httpMetadata: { contentType: p.contentType },
@@ -481,7 +488,7 @@ async function snapshotAssetWrites(
   try {
     for (let i = 0; i < paths.length; i += R2_COPY_BATCH) {
       const slice = paths.slice(i, i + R2_COPY_BATCH);
-      await Promise.all(
+      await settleAssetBatch(
         slice.map(async (path) => {
           const recoverKey = r2WriteRecoverKey(id, token, path);
           const copied = await copyR2Object(env, r2StaticSiteAssetKey(id, path), recoverKey);
@@ -503,10 +510,11 @@ async function snapshotAssetWrites(
     async restore() {
       for (let i = 0; i < existed.length; i += R2_COPY_BATCH) {
         const slice = existed.slice(i, i + R2_COPY_BATCH);
-        await Promise.all(
-          slice.map(({ path, recoverKey }) =>
-            copyR2Object(env, recoverKey, r2StaticSiteAssetKey(id, path)),
-          ),
+        await settleAssetBatch(
+          slice.map(async ({ path, recoverKey }) => {
+            const restored = await copyR2Object(env, recoverKey, r2StaticSiteAssetKey(id, path));
+            if (!restored) throw new Error("asset snapshot missing");
+          }),
         );
       }
       await deletePendingPaths(env, id, created);
