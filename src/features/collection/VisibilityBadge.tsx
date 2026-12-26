@@ -7,7 +7,11 @@ export function visibilityDescription(
   access: ItemVisibility,
   grantingFolder?: string | null,
 ): string {
-  if (access === "share") return "Share; anyone with the link can view";
+  if (access === "share") {
+    return grantingFolder
+      ? `Share; inherited from ${grantingFolder}, which grants link access`
+      : "Share; anyone with the link can view";
+  }
   if (access === "public" && grantingFolder) {
     return `Public; inherited from ${grantingFolder}, which grants public access`;
   }

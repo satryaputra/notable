@@ -33,7 +33,9 @@ describe("item visibility badge", () => {
 
   it("labels Share with an accessible link tooltip", async () => {
     await render("share");
-    expect(container.querySelector('[aria-label="Share; anyone with the link can view"]')).toBeTruthy();
+    expect(
+      container.querySelector('[aria-label="Share; anyone with the link can view"]'),
+    ).toBeTruthy();
     expect(container.querySelector('[data-visibility-badge="share"]')).toBeTruthy();
   });
 
@@ -45,5 +47,15 @@ describe("item visibility badge", () => {
       ),
     ).toBeTruthy();
     expect(container.querySelector('[data-visibility-badge="public"]')).toBeTruthy();
+  });
+
+  it("identifies the granting folder for an inherited Share link", async () => {
+    await render("share", "Shared collection");
+    expect(
+      container.querySelector(
+        '[aria-label="Share; inherited from Shared collection, which grants link access"]',
+      ),
+    ).toBeTruthy();
+    expect(container.querySelector('[data-visibility-badge="share"]')).toBeTruthy();
   });
 });

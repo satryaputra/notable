@@ -518,6 +518,7 @@ r.patch("/:id", async (c) => {
 
   let nextName = row.name;
   let nextFolder: string | null = row.folder_id;
+  let moving = false;
 
   if (body.name !== undefined) {
     const trimmed = body.name.trim().slice(0, 200);
@@ -525,6 +526,7 @@ r.patch("/:id", async (c) => {
     nextName = trimmed;
   }
   if (body.folderId !== undefined && body.folderId !== row.folder_id) {
+    moving = true;
     if (hostedMode(c.env)) {
       return errorResponse(
         409,
@@ -571,18 +573,22 @@ r.patch("/:id", async (c) => {
   }
 
   const ts = now();
+  // Omit an unchanged folder_id: a rename-only PATCH must never write back
+  // the previously read parent and undo a concurrent safe move.
+  const patch: Partial<FileRow> = { name: nextName, updated_at: ts };
+  if (moving) patch.folder_id = nextFolder;
   const renamed = await filesRepo.updateMetaIfUnchanged(
     c.env,
     owner,
     id,
     { version: nextVersion, size_bytes: nextSizeBytes, committed_key: nextCommittedKey },
-    { name: nextName, folder_id: nextFolder, updated_at: ts },
+    patch,
   );
   if (!renamed) {
     const latest = await filesRepo.findById(c.env, owner, id);
     return await versionMismatchResponse(c.env, latest ?? row);
   }
-  if (body.folderId !== undefined && body.folderId !== row.folder_id) {
+  if (moving) {
     try {
       await applyMoveInheritance(c.env, owner, [{ type: "file", id }]);
     } catch (error) {
@@ -608,24 +614,15 @@ r.patch("/:id", async (c) => {
   const tags = Array.isArray(body.tags)
     ? await tagsRepo.replaceForEntity(c.env, owner, "file", id, body.tags)
     : await tagsRepo.listForEntity(c.env, "file", id);
+  const current = (await filesRepo.findById(c.env, owner, id)) ?? {
+    ...row,
+    ...patch,
+  };
   const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
-    { type: "file", id, parentId: nextFolder },
+    { type: "file", id, parentId: current.folder_id ?? null },
   ]);
 
-  return jsonResponse(
-    rowToMeta(
-      {
-        ...row,
-        name: nextName,
-        folder_id: nextFolder,
-        size_bytes: nextSizeBytes,
-        committed_key: nextCommittedKey,
-        updated_at: ts,
-      },
-      tags,
-      visibilityMap.get(`file:${id}`),
-    ),
-  );
+  return jsonResponse(rowToMeta(current, tags, visibilityMap.get(`file:${id}`)));
 });
 
 // PUT /api/files/:id/tags — replace the tag set.
@@ -851,6 +848,8 @@ async function siteResponse(
     id: row.id,
     folderId: row.folder_id ?? null,
     name: row.name,
+    visibility: "private",
+    visibilityGrant: null,
     kind: row.kind,
     tags,
     version: committed.version,

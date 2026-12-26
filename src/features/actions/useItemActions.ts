@@ -141,7 +141,9 @@ function fail(e: unknown, fallback: string) {
     if (e.message.toLowerCase().includes("cannot move a folder into itself")) {
       toast.error("Can't move a folder into itself or one of its subfolders.");
     } else {
-      toast.error(e.message || "Move could not be completed; review the destination and try again.");
+      toast.error(
+        e.message || "Move could not be completed; review the destination and try again.",
+      );
     }
     return;
   }
@@ -362,13 +364,18 @@ async function move(refs: ItemRef[], targetFolderId: string | null) {
       const needsConfirmation = preview.requiresConfirmation || preview.conflicts.length > 0;
       const confirmed = needsConfirmation
         ? await confirmDialog({
-            title: "Review public access before moving",
+            title:
+              preview.destinationAccess === "share"
+                ? "Review shared access before moving"
+                : "Review public access before moving",
             description: movePreviewDescription(preview),
             confirmLabel: preview.conflicts.length
               ? "Move and revoke links"
-              : preview.accessWillIncrease
-                ? "Move and publish"
-                : "Move into public folder",
+              : preview.destinationAccess === "share"
+                ? "Move into shared folder"
+                : preview.accessWillIncrease
+                  ? "Move and publish"
+                  : "Move into public folder",
             destructive: false,
           })
         : true;
@@ -425,14 +432,19 @@ function movePreviewDescription(preview: MovePreview) {
       createElement("li", { key: `${item.type}:${item.id}` }, `${item.name} (${item.type})`),
     ),
   );
+  const through = preview.destinationGrant
+    ? ` through ${preview.destinationGrant.folderName}`
+    : " through the destination folder";
+  const summary =
+    preview.destinationAccess === "share"
+      ? preview.accessWillIncrease
+        ? `Moving these items will make them accessible to anyone with the destination's Share link${through}.`
+        : `The destination grants Share access${through}; this move does not increase current visibility.`
+      : preview.accessWillIncrease
+        ? `Moving these items will make them publicly available${through}.`
+        : `The destination grants public access${through}; this move does not increase current visibility.`;
   const sections = [
-    createElement(
-      "p",
-      { key: "summary" },
-      preview.accessWillIncrease
-        ? "Moving these items will make them publicly available through the destination folder."
-        : "The destination folder grants public access; this move does not increase current visibility.",
-    ),
+    createElement("p", { key: "summary" }, summary),
     createElement(
       "p",
       { key: "descendants" },
@@ -458,11 +470,7 @@ function movePreviewDescription(preview: MovePreview) {
   }
   if (preview.searchIndexingRisk) {
     sections.push(
-      createElement(
-        "p",
-        { key: "indexing" },
-        "Public content may be indexed by search engines.",
-      ),
+      createElement("p", { key: "indexing" }, "Public content may be indexed by search engines."),
     );
   }
   return createElement("div", { className: "space-y-3" }, ...sections);

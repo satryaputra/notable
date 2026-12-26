@@ -214,7 +214,8 @@ export interface ItemRef {
 
 export interface MovePreview {
   confirmation: string;
-  destinationAccess: "private" | "public";
+  destinationAccess: "private" | "share" | "public";
+  destinationGrant?: { folderId: string; folderName: string } | null;
   requiresConfirmation: boolean;
   accessWillIncrease: boolean;
   searchIndexingRisk: boolean;
@@ -507,14 +508,11 @@ export const auth = {
   me: () => request<MeResponse>("/api/me"),
   changePassword: (currentPassword: string, newPassword: string) =>
     postJson<{ ok: true }>("/api/me/password", { currentPassword, newPassword }),
-  requestDeletion: () => postJson<{ requestedAt: number; recoveryDeadline: number }>(
-    "/api/me/deletion",
-    { confirm: true },
-  ),
-  recoverDeletion: () => postJson<{ ok: true; suspended: boolean }>(
-    "/api/me/deletion/recover",
-    {},
-  ),
+  requestDeletion: () =>
+    postJson<{ requestedAt: number; recoveryDeadline: number }>("/api/me/deletion", {
+      confirm: true,
+    }),
+  recoverDeletion: () => postJson<{ ok: true; suspended: boolean }>("/api/me/deletion/recover", {}),
 };
 
 export const usernames = {
@@ -545,10 +543,9 @@ export const admin = {
   ) => patchJson<AdminUser>(`/api/admin/users/${id}`, patch),
   deleteUser: (id: string) => request<{ ok: true }>(`/api/admin/users/${id}`, { method: "DELETE" }),
   requestHostedUserDeletion: (id: string) =>
-    postJson<{ requestedAt: number; recoveryDeadline: number }>(
-      `/api/admin/users/${id}/deletion`,
-      { confirm: true },
-    ),
+    postJson<{ requestedAt: number; recoveryDeadline: number }>(`/api/admin/users/${id}/deletion`, {
+      confirm: true,
+    }),
 
   listInvites: () => request<{ invites: Invite[] }>("/api/admin/invites").then((r) => r.invites),
   createInvite: (expiresInHours: number | null, note?: string | null) =>

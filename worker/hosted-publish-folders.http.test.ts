@@ -690,8 +690,11 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     });
     expect(unsafeLegacyPatch.status).toBe(409);
     expect(
-      ((await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as { folderId: string | null })
-        .folderId,
+      (
+        (await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as {
+          folderId: string | null;
+        }
+      ).folderId,
     ).toBeNull();
 
     const moved = await hosted("/api/items/move", "user_alice", {
@@ -709,11 +712,15 @@ describe("hosted folder publication (T10 T11 T12)", () => {
       publication: { source: "inherited" },
     });
     expect((await guest("/alice-notes/private-draft")).status).toBe(200);
-    const uploaded = await hosted(`/api/files/${noteId}/attachments?name=move-asset.png`, "user_alice", {
-      method: "POST",
-      headers: { "content-type": "image/png" },
-      body: PNG,
-    });
+    const uploaded = await hosted(
+      `/api/files/${noteId}/attachments?name=move-asset.png`,
+      "user_alice",
+      {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: PNG,
+      },
+    );
     expect(uploaded.status).toBe(200);
     const attachmentId = (uploaded.json as { id: string }).id;
     await hosted(`/api/files/${noteId}`, "user_alice", {
@@ -724,11 +731,8 @@ describe("hosted folder publication (T10 T11 T12)", () => {
       ),
     });
     expect(
-      (
-        await guest(
-          `/api/public/alice-notes/notes/private-draft/attachments/${attachmentId}`,
-        )
-      ).status,
+      (await guest(`/api/public/alice-notes/notes/private-draft/attachments/${attachmentId}`))
+        .status,
     ).toBe(200);
 
     const movedOut = await hosted("/api/items/move", "user_alice", {
@@ -738,11 +742,8 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     expect(movedOut.status).toBe(200);
     expect((await guest("/alice-notes/private-draft")).status).toBe(404);
     expect(
-      (
-        await guest(
-          `/api/public/alice-notes/notes/private-draft/attachments/${attachmentId}`,
-        )
-      ).status,
+      (await guest(`/api/public/alice-notes/notes/private-draft/attachments/${attachmentId}`))
+        .status,
     ).toBe(404);
     expect((await hosted(`/api/files/${noteId}/shares`, "user_alice")).json).toMatchObject({
       access: "private",
@@ -781,9 +782,7 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     });
     expect(preview.status).toBe(200);
     expect(preview.json).toMatchObject({ accessWillIncrease: true });
-    expect(
-      (preview.json as { conflicts: Array<Record<string, unknown>> }).conflicts,
-    ).toEqual(
+    expect((preview.json as { conflicts: Array<Record<string, unknown>> }).conflicts).toEqual(
       expect.arrayContaining([
         {
           targetId: noteId,
@@ -808,8 +807,11 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     expect((await guest(`/api/share/${token}`)).status).toBe(200);
     expect((await guest(`/api/share/${secondToken}`)).status).toBe(200);
     expect(
-      ((await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as { folderId: string | null })
-        .folderId,
+      (
+        (await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as {
+          folderId: string | null;
+        }
+      ).folderId,
     ).toBeNull();
 
     const moved = await hosted("/api/items/move", "user_alice", {
@@ -905,8 +907,11 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     });
     expect(staleCommit.status).toBe(409);
     expect(
-      ((await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as { folderId: string | null })
-        .folderId,
+      (
+        (await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as {
+          folderId: string | null;
+        }
+      ).folderId,
     ).toBeNull();
     expect((await guest("/alice-notes/still-private")).status).toBe(404);
   });
@@ -1014,8 +1019,11 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     expect((await guest(`/api/share/${originalToken}`)).status).toBe(404);
     expect((await guest(`/api/share/${replacementToken}`)).status).toBe(200);
     expect(
-      ((await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as { folderId: string | null })
-        .folderId,
+      (
+        (await hosted(`/api/files/${noteId}/meta`, "user_alice")).json as {
+          folderId: string | null;
+        }
+      ).folderId,
     ).toBeNull();
   });
 
@@ -1057,6 +1065,8 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     const inherited = await createNote("Inherited leaf", publicFolder);
     const direct = await createNote("Direct publication", publicFolder);
     const linked = await createNote("Share only");
+    const sharedFolder = await createFolder("Shared collection");
+    const inheritedShare = await createNote("Inherited share leaf", sharedFolder);
     const privateNote = await createNote("Private note");
 
     await publishFolder(publicFolder);
@@ -1068,20 +1078,9 @@ describe("hosted folder publication (T10 T11 T12)", () => {
       method: "POST",
       body: {},
     });
-
-    it("does not allow the legacy folder patch to bypass the safe move flow", async () => {
-      const destination = await createFolder("Public folder destination");
-      const source = await createFolder("Private folder source");
-      await publishFolder(destination);
-      const patch = await hosted(`/api/folders/${source}`, "user_alice", {
-        method: "PATCH",
-        body: { parentId: destination, confirm: true },
-      });
-      expect(patch.status).toBe(409);
-      expect(
-        ((await hosted("/api/folders", "user_alice")).json as { folders: Array<{ id: string; parentId: string | null }> })
-          .folders.find((folder) => folder.id === source)?.parentId,
-      ).toBeNull();
+    await hosted(`/api/folders/${sharedFolder}/shares`, "user_alice", {
+      method: "POST",
+      body: {},
     });
 
     const listing = await hosted("/api/files", "user_alice");
@@ -1095,7 +1094,14 @@ describe("hosted folder publication (T10 T11 T12)", () => {
       visibility: "public",
       visibilityGrant: null,
     });
-    expect(files.find((file) => file.id === linked)).toMatchObject({ visibility: "share" });
+    expect(files.find((file) => file.id === linked)).toMatchObject({
+      visibility: "share",
+      visibilityGrant: null,
+    });
+    expect(files.find((file) => file.id === inheritedShare)).toMatchObject({
+      visibility: "share",
+      visibilityGrant: { folderId: sharedFolder, folderName: "Shared collection" },
+    });
     expect(files.find((file) => file.id === privateNote)).toMatchObject({
       visibility: "private",
       visibilityGrant: null,
@@ -1110,6 +1116,236 @@ describe("hosted folder publication (T10 T11 T12)", () => {
       visibility: "public",
       visibilityGrant: { folderName: "Visible parent" },
     });
+  });
+
+  it("does not allow the legacy folder patch to bypass the safe move flow", async () => {
+    const destination = await createFolder("Public folder destination");
+    const source = await createFolder("Private folder source");
+    await publishFolder(destination);
+    const patch = await hosted(`/api/folders/${source}`, "user_alice", {
+      method: "PATCH",
+      body: { parentId: destination, confirm: true },
+    });
+    expect(patch.status).toBe(409);
+    expect(
+      (
+        (await hosted("/api/folders", "user_alice")).json as {
+          folders: Array<{ id: string; parentId: string | null }>;
+        }
+      ).folders.find((folder) => folder.id === source)?.parentId,
+    ).toBeNull();
+  });
+
+  it("requires confirmation and rechecks Share grants on the destination ancestry", async () => {
+    const sharedRoot = await createFolder("Shared root");
+    const nested = await createFolder("Nested shared target", sharedRoot);
+    const privateNote = await createNote("Share destination note");
+    const linkedNote = await createNote("Already linked note");
+    const created = await hosted(`/api/folders/${sharedRoot}/shares`, "user_alice", {
+      method: "POST",
+      body: {},
+    });
+    expect(created.status).toBe(200);
+    const rootToken = (created.json as { token: string }).token;
+    await hosted(`/api/files/${linkedNote}/shares`, "user_alice", {
+      method: "POST",
+      body: {},
+    });
+    const listing = await hosted("/api/files", "user_alice");
+    expect(
+      (listing.json as { files: Array<Record<string, unknown>> }).files.find(
+        (entry) => entry.id === linkedNote,
+      ),
+    ).toMatchObject({ visibility: "share", visibilityGrant: null });
+
+    const preview = await hosted("/api/items/move/preview", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: privateNote }], targetFolderId: nested },
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.json).toMatchObject({
+      destinationAccess: "share",
+      destinationGrant: { folderId: sharedRoot, folderName: "Shared root" },
+      requiresConfirmation: true,
+      accessWillIncrease: true,
+      searchIndexingRisk: false,
+      conflicts: [],
+    });
+
+    const refused = await hosted("/api/items/move", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: privateNote }], targetFolderId: nested },
+    });
+    expect(refused.status).toBe(409);
+    expect(
+      (
+        (await hosted(`/api/files/${privateNote}/meta`, "user_alice")).json as {
+          folderId: string | null;
+        }
+      ).folderId,
+    ).toBeNull();
+
+    const stale = await hosted("/api/items/move", "user_alice", {
+      method: "POST",
+      body: {
+        items: [{ type: "file", id: privateNote }],
+        targetFolderId: nested,
+        confirm: true,
+        confirmation: "b".repeat(64),
+      },
+    });
+    expect(stale.status).toBe(409);
+
+    const moved = await hosted("/api/items/move", "user_alice", {
+      method: "POST",
+      body: {
+        items: [{ type: "file", id: privateNote }],
+        targetFolderId: nested,
+        confirm: true,
+        confirmation: (preview.json as { confirmation: string }).confirmation,
+      },
+    });
+    expect(moved.status).toBe(200);
+    expect((await hosted(`/api/files/${privateNote}/shares`, "user_alice")).json).toMatchObject({
+      access: "share",
+      inherited: [{ folderId: sharedRoot, folderName: "Shared root" }],
+    });
+    const shareListing = await guest(`/api/share/${rootToken}`);
+    expect(shareListing.status).toBe(200);
+    expect(JSON.stringify(shareListing.json)).toContain("Share destination note");
+    const movedListing = await hosted("/api/files", "user_alice");
+    expect(
+      (movedListing.json as { files: Array<Record<string, unknown>> }).files.find(
+        (entry) => entry.id === privateNote,
+      ),
+    ).toMatchObject({
+      visibility: "share",
+      visibilityGrant: { folderName: "Shared root" },
+    });
+
+    const revoked = await hosted(`/api/folders/${sharedRoot}/shares/${rootToken}`, "user_alice", {
+      method: "DELETE",
+    });
+    expect(revoked.status).toBe(200);
+    expect((await guest(`/api/share/${rootToken}`)).status).toBe(404);
+    expect((await hosted(`/api/files/${privateNote}/shares`, "user_alice")).json).toMatchObject({
+      access: "private",
+    });
+  });
+
+  it("applies the destination's download policy to nested descendants on move", async () => {
+    const destination = await createFolder("No-download destination");
+    expect((await publishFolder(destination, { allowDownload: false })).status).toBe(200);
+    const source = await createFolder("Nested source");
+    const child = await createFolder("Nested child", source);
+    const nestedNote = await createNote("Nested policy note", child);
+    const items = [{ type: "folder" as const, id: source }];
+    const preview = await hosted("/api/items/move/preview", "user_alice", {
+      method: "POST",
+      body: { items, targetFolderId: destination },
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.json).toMatchObject({
+      destinationAccess: "public",
+      descendantFolders: 1,
+      descendantFiles: 1,
+    });
+    const moved = await hosted("/api/items/move", "user_alice", {
+      method: "POST",
+      body: {
+        items,
+        targetFolderId: destination,
+        confirm: true,
+        confirmation: (preview.json as { confirmation: string }).confirmation,
+      },
+    });
+    expect(moved.status).toBe(200);
+    expect((await guest("/alice-notes/nested-policy-note")).status).toBe(200);
+    expect((await guest("/api/public/alice-notes/notes/nested-policy-note/download")).status).toBe(
+      403,
+    );
+    expect((await hosted(`/api/files/${nestedNote}/shares`, "user_alice")).json).toMatchObject({
+      access: "public",
+      publication: { source: "inherited", allowDownload: false },
+    });
+  });
+
+  it("does not restore a stale parent on rename-only PATCH during a concurrent move", async () => {
+    const destination = await createFolder("Concurrent move destination");
+    const noteId = await createNote("Race note");
+    sql(
+      `CREATE TRIGGER move_note_before_rename BEFORE UPDATE OF name ON files WHEN NEW.name = 'Renamed race note' BEGIN UPDATE files SET folder_id = '${destination}' WHERE id = '${noteId}'; END`,
+    );
+    try {
+      const patched = await hosted(`/api/files/${noteId}`, "user_alice", {
+        method: "PATCH",
+        body: { name: "Renamed race note" },
+      });
+      expect(patched.status).toBe(200);
+      expect(patched.json).toMatchObject({
+        name: "Renamed race note",
+        folderId: destination,
+      });
+    } finally {
+      sql("DROP TRIGGER move_note_before_rename");
+    }
+
+    const folderId = await createFolder("Race folder");
+    sql(
+      `CREATE TRIGGER move_folder_before_rename BEFORE UPDATE OF name ON folders WHEN NEW.name = 'Renamed race folder' BEGIN UPDATE folders SET parent_id = '${destination}' WHERE id = '${folderId}'; END`,
+    );
+    try {
+      const patched = await hosted(`/api/folders/${folderId}`, "user_alice", {
+        method: "PATCH",
+        body: { name: "Renamed race folder" },
+      });
+      expect(patched.status).toBe(200);
+      expect(patched.json).toMatchObject({
+        name: "Renamed race folder",
+        parentId: destination,
+      });
+    } finally {
+      sql("DROP TRIGGER move_folder_before_rename");
+    }
+  });
+
+  it("never partially moves a selection when a root disappears during commit", async () => {
+    const destination = await createFolder("Atomic destination");
+    const first = await createNote("Atomic first");
+    const second = await createNote("Atomic second");
+    const items = [
+      { type: "file" as const, id: first },
+      { type: "file" as const, id: second },
+    ];
+    const preview = await hosted("/api/items/move/preview", "user_alice", {
+      method: "POST",
+      body: { items, targetFolderId: destination },
+    });
+    expect(preview.status).toBe(200);
+    sql(
+      `CREATE TRIGGER vanish_second_root BEFORE UPDATE OF folder_id ON files WHEN NEW.id = '${first}' BEGIN DELETE FROM files WHERE id = '${second}'; END`,
+    );
+    try {
+      const moved = await hosted("/api/items/move", "user_alice", {
+        method: "POST",
+        body: {
+          items,
+          targetFolderId: destination,
+          confirmation: (preview.json as { confirmation: string }).confirmation,
+        },
+      });
+      expect(moved.status).toBeGreaterThanOrEqual(400);
+      expect(
+        (
+          (await hosted(`/api/files/${first}/meta`, "user_alice")).json as {
+            folderId: string | null;
+          }
+        ).folderId,
+      ).toBeNull();
+      expect((await hosted(`/api/files/${second}/meta`, "user_alice")).status).toBe(404);
+    } finally {
+      sql("DROP TRIGGER vanish_second_root");
+    }
   });
 
   it("requires confirmation before restoring private content into a newly public folder", async () => {

@@ -175,6 +175,7 @@ r.patch("/:id", async (c) => {
 
   let nextName = folder.name;
   let nextParent: string | null = folder.parent_id;
+  let moving = false;
 
   if (body.name !== undefined) {
     const trimmed = body.name.trim().slice(0, 200);
@@ -183,6 +184,7 @@ r.patch("/:id", async (c) => {
   }
 
   if (body.parentId !== undefined && body.parentId !== folder.parent_id) {
+    moving = true;
     if (hostedMode(c.env)) {
       return errorResponse(
         409,
@@ -209,13 +211,15 @@ r.patch("/:id", async (c) => {
   }
 
   const ts = now();
+  // Omit an unchanged parent_id: a rename-only PATCH must never write back
+  // the previously read parent and undo a concurrent safe move.
   await foldersRepo.update(c.env, owner, id, {
     name: nextName,
-    parent_id: nextParent,
     updated_at: ts,
     ...meta,
+    ...(moving ? { parent_id: nextParent } : {}),
   });
-  if (body.parentId !== undefined && body.parentId !== folder.parent_id) {
+  if (moving) {
     try {
       await applyMoveInheritance(c.env, owner, [{ type: "folder", id }]);
     } catch (error) {
@@ -244,7 +248,7 @@ r.patch("/:id", async (c) => {
   }
 
   const counts = await foldersRepo.childCounts(c.env, owner, id);
-  const updated: FolderRow = {
+  const updated: FolderRow = (await foldersRepo.findById(c.env, owner, id)) ?? {
     ...folder,
     name: nextName,
     parent_id: nextParent,
@@ -252,7 +256,7 @@ r.patch("/:id", async (c) => {
     ...meta,
   };
   const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
-    { type: "folder", id, parentId: nextParent },
+    { type: "folder", id, parentId: updated.parent_id },
   ]);
   return jsonResponse(
     rowToFolderMeta(updated, {

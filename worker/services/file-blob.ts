@@ -387,6 +387,8 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
           id: row.id,
           folderId: current.folder_id ?? null,
           name: current.name,
+          visibility: "private",
+          visibilityGrant: null,
           kind: current.kind,
           tags,
           version: nextVersion,

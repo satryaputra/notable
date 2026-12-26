@@ -192,12 +192,18 @@ export async function updateMetaIfUnchanged(
 export function buildMeta(
   row: FileRow,
   tags: string[],
-  extras: { activeShareCount?: number } = {},
+  extras: {
+    activeShareCount?: number;
+    visibility?: "private" | "share" | "public";
+    visibilityGrant?: { folderId: string; folderName: string } | null;
+  } = {},
 ): FileMeta {
   return {
     id: row.id,
     folderId: row.folder_id ?? null,
     name: row.name,
+    visibility: extras.visibility ?? "private",
+    visibilityGrant: extras.visibilityGrant ?? null,
     kind: row.kind,
     tags,
     version: row.version,

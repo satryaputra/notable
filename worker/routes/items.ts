@@ -13,7 +13,6 @@
 //   * Writes run as a single `db.batch` (one D1 transaction).
 
 import { and, eq, isNull } from "drizzle-orm";
-import type { BatchItem } from "drizzle-orm/batch";
 import { Hono } from "hono";
 import { z } from "zod";
 import { getDb, t } from "../db/client";
@@ -31,7 +30,6 @@ import { PublicationError } from "../services/publication";
 import { publicationStatement } from "../services/publication-batch";
 import {
   allocateOwnerSlug,
-  applyMoveInheritance,
   assertMoveEligible,
   assertRestoreEligible,
   hostedMode,
@@ -45,9 +43,8 @@ import { purgeItems, trashItems } from "../services/trash";
 import type { Env, FileRow, FolderRow, MovePreviousPublic } from "../types";
 
 const r = new Hono<AppEnv>();
-type SqliteBatchItem = BatchItem<"sqlite">;
 
-interface MoveScopeRow {
+export interface MoveScopeRow {
   type: ItemRef["type"];
   id: string;
   parentId: string | null;
@@ -55,16 +52,17 @@ interface MoveScopeRow {
   updatedAt: number;
 }
 
-interface MoveChainRow {
+export interface MoveChainRow {
   id: string;
   parentId: string | null;
+  name: string;
   publicationId: string | null;
   source: string | null;
   publicationUpdatedAt: number | null;
   allowDownload: number | null;
 }
 
-interface MovePublicationRow {
+export interface MovePublicationRow {
   type: ItemRef["type"];
   id: string;
   publicationId: string;
@@ -74,7 +72,7 @@ interface MovePublicationRow {
   updatedAt: number;
 }
 
-interface MoveShareRow {
+export interface MoveShareRow {
   type: ItemRef["type"];
   id: string;
   token: string;
@@ -85,17 +83,18 @@ interface MoveShareRow {
   expiresAt: number | null;
 }
 
-interface MoveSnapshot {
+export interface MoveSnapshot {
   target: string | null;
   roots: ItemRef[];
   scope: MoveScopeRow[];
   chain: MoveChainRow[];
   publications: MovePublicationRow[];
   shares: MoveShareRow[];
+  destinationShares: MoveShareRow[];
   confirmation: string;
 }
 
-interface MoveInheritedPlan {
+export interface MoveInheritedPlan {
   type: ItemRef["type"];
   id: string;
   allowDownload: number;
@@ -118,7 +117,7 @@ async function moveConfirmation(snapshot: Omit<MoveSnapshot, "confirmation">): P
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function readMoveSnapshot(
+export async function readMoveSnapshot(
   env: Env,
   owner: string,
   refs: ItemRef[],
@@ -158,25 +157,28 @@ async function readMoveSnapshot(
       .bind(roots, owner, owner, owner, owner)
       .all<MoveScopeRow>(),
     env.DB.prepare(
-      `WITH RECURSIVE chain(id, parent_id) AS (
-         SELECT id, parent_id FROM folders
+      `WITH RECURSIVE chain(id, parent_id, name, depth) AS (
+         SELECT id, parent_id, name, 1 FROM folders
          WHERE owner = ? AND id = ? AND deleted_at IS NULL
-         UNION
-         SELECT f.id, f.parent_id FROM folders f JOIN chain c ON f.id = c.parent_id
+         UNION ALL
+         SELECT f.id, f.parent_id, f.name, c.depth + 1
+         FROM folders f JOIN chain c ON f.id = c.parent_id
          WHERE f.owner = ? AND f.deleted_at IS NULL
        )
-       SELECT c.id, c.parent_id AS parentId, p.id AS publicationId, p.source,
+       SELECT c.id, c.parent_id AS parentId, c.name, p.id AS publicationId, p.source,
               p.updated_at AS publicationUpdatedAt, p.allow_download AS allowDownload
        FROM chain c LEFT JOIN hosted_publications p
          ON p.owner = ? AND p.target_type = 'folder' AND p.target_id = c.id
-       ORDER BY c.id`,
+       ORDER BY c.depth`,
     )
       .bind(owner, target, owner, owner)
       .all<MoveChainRow>(),
   ]);
   const scope = scopeRows.results ?? [];
+  const chain = chainRows.results ?? [];
   const scopeKeys = JSON.stringify(scope.map(({ type, id }) => ({ type, id })));
-  const [publicationRows, shareRows] = await Promise.all([
+  const chainIds = JSON.stringify(chain.map(({ id }) => id));
+  const [publicationRows, shareRows, destinationShareRows] = await Promise.all([
     env.DB.prepare(
       `SELECT p.target_type AS type, p.target_id AS id, p.id AS publicationId,
               p.slug, p.source, p.allow_download AS allowDownload,
@@ -205,33 +207,100 @@ async function readMoveSnapshot(
     )
       .bind(owner, ts, scopeKeys)
       .all<MoveShareRow>(),
+    env.DB.prepare(
+      `SELECT s.target_type AS type, s.target_id AS id, s.token, s.permission,
+              s.allow_download AS allowDownload, s.label, s.created_at AS createdAt,
+              s.expires_at AS expiresAt
+       FROM shares s
+       WHERE s.owner = ? AND s.revoked_at IS NULL
+         AND (s.expires_at IS NULL OR s.expires_at > ?)
+         AND s.target_type = 'folder'
+         AND s.target_id IN (SELECT value FROM json_each(?))
+       ORDER BY s.target_id, s.token`,
+    )
+      .bind(owner, ts, chainIds)
+      .all<MoveShareRow>(),
   ]);
   const state = {
     target,
     roots: [...refs].sort((a, b) => `${a.type}:${a.id}`.localeCompare(`${b.type}:${b.id}`)),
     scope,
-    chain: chainRows.results ?? [],
+    chain,
     publications: publicationRows.results ?? [],
     shares: shareRows.results ?? [],
+    destinationShares: destinationShareRows.results ?? [],
   };
   return { ...state, confirmation: await moveConfirmation(state) };
 }
 
-async function planMoveInheritance(
+/** Effective access granted by the destination's ancestry in the snapshot.
+ *  Public wins over Share, matching visitor access resolution. */
+export function destinationAccessSnapshot(snapshot: MoveSnapshot): {
+  access: "private" | "share" | "public";
+  grant: { folderId: string; folderName: string } | null;
+  isPublic: boolean;
+  isShared: boolean;
+} {
+  const shareIds = new Set(snapshot.destinationShares.map((row) => row.id));
+  let shareGrant: { folderId: string; folderName: string } | null = null;
+  for (const row of snapshot.chain) {
+    if (row.source === "direct") {
+      return {
+        access: "public",
+        grant: { folderId: row.id, folderName: row.name },
+        isPublic: true,
+        isShared: false,
+      };
+    }
+    if (!shareGrant && shareIds.has(row.id)) {
+      shareGrant = { folderId: row.id, folderName: row.name };
+    }
+  }
+  return shareGrant
+    ? { access: "share", grant: shareGrant, isPublic: false, isShared: true }
+    : { access: "private", grant: null, isPublic: false, isShared: false };
+}
+
+/** Reject the whole move if any requested root vanished before the snapshot.
+ *  `readMoveSnapshot` only returns live rows, so a missing root here would
+ *  otherwise make the CAS compare two identical (incomplete) states. */
+export function assertSnapshotRoots(
+  refs: readonly ItemRef[],
+  snapshot: MoveSnapshot,
+): Response | null {
+  const present = new Set(snapshot.scope.map((row) => `${row.type}:${row.id}`));
+  for (const ref of refs) {
+    if (!present.has(`${ref.type}:${ref.id}`)) {
+      return errorResponse(404, `${ref.type} not found: ${ref.id}`);
+    }
+  }
+  return null;
+}
+
+export async function planMoveInheritance(
   env: Env,
   owner: string,
   refs: ItemRef[],
   target: string | null,
   snapshot: MoveSnapshot,
 ): Promise<MoveInheritedPlan[]> {
-  const scopeByKey = new Map(
-    snapshot.scope.map((row) => [`${row.type}:${row.id}`, row] as const),
-  );
+  const scopeByKey = new Map(snapshot.scope.map((row) => [`${row.type}:${row.id}`, row] as const));
   const rootKeys = new Set(refs.map((ref) => `${ref.type}:${ref.id}`));
   const publications = new Map(
     snapshot.publications.map((row) => [`${row.type}:${row.id}`, row] as const),
   );
   const chainById = new Map(snapshot.chain.map((row) => [row.id, row] as const));
+  // Walk the proposed tree: moved roots take `target` as their parent, so
+  // their descendants inherit the destination's access and download policy
+  // rather than the old parent's.
+  const proposedParent = new Map<string, string | null>();
+  for (const row of snapshot.scope) {
+    if (row.type === "folder") proposedParent.set(row.id, row.parentId);
+  }
+  for (const row of snapshot.chain) proposedParent.set(row.id, row.parentId);
+  for (const ref of refs) {
+    if (ref.type === "folder") proposedParent.set(ref.id, target);
+  }
   const desired: MoveInheritedPlan[] = [];
   for (const item of snapshot.scope) {
     if (publications.get(`${item.type}:${item.id}`)?.source === "direct") continue;
@@ -245,13 +314,12 @@ async function planMoveInheritance(
         grant = parentPublication;
         break;
       }
-      const parent = scopeByKey.get(`folder:${parentId}`) ?? chainById.get(parentId);
-      if (!parent) break;
-      if ("source" in parent && parent.source === "direct") {
-        grant = parent;
+      const chainGrant = chainById.get(parentId);
+      if (chainGrant?.source === "direct") {
+        grant = chainGrant;
         break;
       }
-      parentId = parent.parentId;
+      parentId = proposedParent.get(parentId) ?? null;
     }
     if (grant) {
       desired.push({
@@ -277,10 +345,7 @@ async function planMoveInheritance(
       .all<{ slug: string; type: ItemRef["type"]; id: string }>(),
   ]);
   const liveSlugs = new Set((liveRows.results ?? []).map((row) => row.slug));
-  const taken = new Set([
-    ...liveSlugs,
-    ...(retiredRows.results ?? []).map((row) => row.slug),
-  ]);
+  const taken = new Set([...liveSlugs, ...(retiredRows.results ?? []).map((row) => row.slug)]);
   for (const item of missing) {
     const scopeItem = scopeByKey.get(`${item.type}:${item.id}`);
     if (!scopeItem) continue;
@@ -305,7 +370,7 @@ async function planMoveInheritance(
   return desired;
 }
 
-async function moveItemsBatch(
+export async function moveItemsBatch(
   env: Env,
   owner: string,
   refs: ItemRef[],
@@ -323,6 +388,7 @@ async function moveItemsBatch(
   const expectedChain = JSON.stringify(snapshot.chain);
   const expectedPublications = JSON.stringify(snapshot.publications);
   const expectedShares = JSON.stringify(snapshot.shares);
+  const expectedDestinationShares = JSON.stringify(snapshot.destinationShares);
   const desired = JSON.stringify(inheritedPlan);
   const statement = (query: string, values: Record<string, string | number | null>) =>
     publicationStatement(env, query, values);
@@ -374,14 +440,22 @@ async function moveItemsBatch(
          FROM shares s JOIN scope x ON x.type = s.target_type AND x.id = s.target_id
          WHERE s.owner = :owner AND s.revoked_at IS NULL
            AND (s.expires_at IS NULL OR s.expires_at > :ts)
+       ),
+       active_destination_shares(type, id, token, permission, allow_download, label, created_at, expires_at) AS (
+         SELECT s.target_type, s.target_id, s.token, s.permission, s.allow_download,
+                s.label, s.created_at, s.expires_at
+         FROM shares s JOIN chain c ON s.target_type = 'folder' AND s.target_id = c.id
+         WHERE s.owner = :owner AND s.revoked_at IS NULL
+           AND (s.expires_at IS NULL OR s.expires_at > :ts)
        )
        INSERT INTO hosted_rate_limits (key, window_start, count)
        SELECT :guard, :ts, 1
        WHERE (:target IS NULL OR EXISTS (
          SELECT 1 FROM folders WHERE owner = :owner AND id = :target AND deleted_at IS NULL
        ))
-       AND (:hosted = 0 OR :confirmed = 1 OR NOT EXISTS (
-         SELECT 1 FROM destination_publications WHERE source = 'direct'
+       AND (:hosted = 0 OR :confirmed = 1 OR (
+         NOT EXISTS (SELECT 1 FROM destination_publications WHERE source = 'direct')
+         AND NOT EXISTS (SELECT 1 FROM active_destination_shares)
        ))
        AND NOT EXISTS (
          SELECT type, id, parent_id, name, updated_at FROM scope
@@ -452,6 +526,26 @@ async function moveItemsBatch(
          EXCEPT
          SELECT type, id, token, permission, allow_download, label, created_at, expires_at
          FROM active_shares
+       )
+       AND NOT EXISTS (
+         SELECT type, id, token, permission, allow_download, label, created_at, expires_at
+         FROM active_destination_shares
+         EXCEPT
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.token'), json_extract(value, '$.permission'),
+                json_extract(value, '$.allowDownload'), json_extract(value, '$.label'),
+                json_extract(value, '$.createdAt'), json_extract(value, '$.expiresAt')
+         FROM json_each(:expectedDestinationShares)
+       )
+       AND NOT EXISTS (
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.token'), json_extract(value, '$.permission'),
+                json_extract(value, '$.allowDownload'), json_extract(value, '$.label'),
+                json_extract(value, '$.createdAt'), json_extract(value, '$.expiresAt')
+         FROM json_each(:expectedDestinationShares)
+         EXCEPT
+         SELECT type, id, token, permission, allow_download, label, created_at, expires_at
+         FROM active_destination_shares
        )`,
       {
         roots,
@@ -465,6 +559,7 @@ async function moveItemsBatch(
         expectedChain,
         expectedPublications,
         expectedShares,
+        expectedDestinationShares,
       },
     ),
     statement(
@@ -710,7 +805,10 @@ const moveBody = itemsBody.extend({
   confirm: z.boolean().optional(),
   confirmConflicts: z.boolean().optional(),
   confirmedConflictIds: z.array(z.string().min(1).max(72)).optional(),
-  confirmation: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  confirmation: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 
 r.post("/move/preview", async (c) => {
@@ -726,6 +824,8 @@ r.post("/move/preview", async (c) => {
   const parentOf = await foldersRepo.liveParentMap(c.env, owner);
   const refs = await dedupe(c.env, owner, body.items, resolved, parentOf);
   const snapshot = await readMoveSnapshot(c.env, owner, refs, body.targetFolderId);
+  const missing = assertSnapshotRoots(refs, snapshot);
+  if (missing) return missing;
   for (const ref of refs) {
     if (ref.type !== "folder") continue;
     const problem = checkFolderMove(parentOf, ref.id, body.targetFolderId, MAX_DEPTH);
@@ -759,22 +859,17 @@ r.post("/move/preview", async (c) => {
       ...subtree.files.map((file) => ({ type: "file" as const, id: file.id, name: file.name })),
     );
   }
-  const destinationIsPublic =
-    hostedMode(c.env) && snapshot.chain.some((row) => row.source === "direct");
-  const accessWillIncrease = await moveWouldWidenAccess(
-    c.env,
-    owner,
-    refs,
-    body.targetFolderId,
-  );
-  const conflicts = destinationIsPublic
-    ? await listMoveShareConflicts(c.env, owner, refs)
-    : [];
+  const destination = hostedMode(c.env)
+    ? destinationAccessSnapshot(snapshot)
+    : { access: "private" as const, grant: null, isPublic: false, isShared: false };
+  const accessWillIncrease = await moveWouldWidenAccess(c.env, owner, refs, body.targetFolderId);
+  const conflicts = destination.isPublic ? await listMoveShareConflicts(c.env, owner, refs) : [];
   return jsonResponse({
-    destinationAccess: destinationIsPublic ? "public" : "private",
-    requiresConfirmation: destinationIsPublic,
+    destinationAccess: destination.access,
+    destinationGrant: destination.grant,
+    requiresConfirmation: destination.access !== "private",
     accessWillIncrease,
-    searchIndexingRisk: destinationIsPublic,
+    searchIndexingRisk: destination.isPublic,
     items,
     descendants,
     descendantFiles: descendants.filter((item) => item.type === "file").length,
@@ -811,6 +906,8 @@ r.post("/move", async (c) => {
   }
 
   const snapshot = await readMoveSnapshot(c.env, owner, refs, target);
+  const missing = assertSnapshotRoots(refs, snapshot);
+  if (missing) return missing;
   const currentParents = new Map<string, string | null>();
   for (const folder of snapshot.scope.filter((item) => item.type === "folder")) {
     currentParents.set(folder.id, folder.parentId);
@@ -825,9 +922,11 @@ r.post("/move", async (c) => {
     if (problem === "depth") return errorResponse(400, `max nesting depth is ${MAX_DEPTH}`);
   }
   const isHosted = hostedMode(c.env);
-  const destinationIsPublic =
-    isHosted && snapshot.chain.some((row) => row.source === "direct");
-  if (destinationIsPublic) {
+  const destination = isHosted
+    ? destinationAccessSnapshot(snapshot)
+    : { access: "private" as const, grant: null, isPublic: false, isShared: false };
+  const destinationExposes = destination.access !== "private";
+  if (destinationExposes) {
     try {
       await assertMoveEligible(c.env, owner, refs, target);
     } catch (error) {
@@ -835,13 +934,15 @@ r.post("/move", async (c) => {
       throw error;
     }
   }
-  if (destinationIsPublic && body.confirm !== true) {
+  if (destinationExposes && body.confirm !== true) {
     return errorResponse(
       409,
-      "Confirm moving these items into a folder that grants public access.",
+      destination.isPublic
+        ? "Confirm moving these items into a folder that grants public access."
+        : "Confirm moving these items into a folder that grants Share access.",
     );
   }
-  const conflicts = destinationIsPublic ? await listMoveShareConflicts(c.env, owner, refs) : [];
+  const conflicts = destination.isPublic ? await listMoveShareConflicts(c.env, owner, refs) : [];
   const currentConflictIds = conflicts
     .map((conflict) => `${conflict.targetType}:${conflict.targetId}`)
     .sort();
@@ -856,7 +957,7 @@ r.post("/move", async (c) => {
   }
 
   if (
-    (destinationIsPublic && body.confirmation === undefined) ||
+    (destinationExposes && body.confirmation === undefined) ||
     (body.confirmation !== undefined && body.confirmation !== snapshot.confirmation)
   ) {
     return errorResponse(
@@ -884,7 +985,7 @@ r.post("/move", async (c) => {
       body.confirm === true,
       snapshot,
       inheritedPlan,
-      destinationIsPublic,
+      destination.isPublic,
       isHosted,
     ))
   ) {
