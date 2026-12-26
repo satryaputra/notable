@@ -456,14 +456,8 @@ async function duplicatePlannedItems(
     }
   } catch (error) {
     const rollbackRefs: ItemRef[] = [
-      ...folderIdMap
-        .entries()
-        .filter(([sourceId]) => folderRefs.some((ref) => ref.id === sourceId))
-        .map(([, copyId]) => ({ type: "folder" as const, id: copyId })),
-      ...directFiles.flatMap((ref) => {
-        const copyId = fileIdMap.get(ref.id);
-        return copyId ? [{ type: "file" as const, id: copyId }] : [];
-      }),
+      ...[...folderIdMap.values()].map((id) => ({ type: "folder" as const, id })),
+      ...plans.map((plan) => ({ type: "file" as const, id: plan.row.id })),
     ];
     try {
       await trashItems(env, owner, rollbackRefs);

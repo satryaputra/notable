@@ -13,6 +13,7 @@
 //   * Writes run as a single `db.batch` (one D1 transaction).
 
 import { and, eq, isNull } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import { Hono } from "hono";
 import { z } from "zod";
 import { getDb, t } from "../db/client";
@@ -37,6 +38,7 @@ import { purgeItems, restoreItems, trashItems } from "../services/trash";
 import type { Env, FileRow, FolderRow, MovePreviousPublic } from "../types";
 
 const r = new Hono<AppEnv>();
+type SqliteBatchItem = BatchItem<"sqlite">;
 
 r.use("*", requireSession);
 
@@ -222,7 +224,7 @@ r.post("/move", async (c) => {
     await applyMoveInheritance(c.env, owner, refs);
   } catch (error) {
     const rollbackAt = now();
-    const rollback = refs.map((ref) => {
+    const rollback: SqliteBatchItem[] = refs.map((ref) => {
       const previousParent = previous.find((item) => item.id === ref.id)?.parentId ?? null;
       if (ref.type === "file") {
         return db
@@ -250,7 +252,9 @@ r.post("/move", async (c) => {
         );
     });
     try {
-      await db.batch(rollback);
+      if (rollback.length > 0) {
+        await db.batch(rollback as [SqliteBatchItem, ...SqliteBatchItem[]]);
+      }
       await applyMoveInheritance(c.env, owner, refs);
     } catch (rollbackError) {
       throw new AggregateError(

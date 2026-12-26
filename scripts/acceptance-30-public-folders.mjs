@@ -69,7 +69,7 @@ async function main() {
       `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('user-owner-30', 'user_owner_30', '${OWNER_GITHUB_ID}', 'satryaputra', ${ts}, ${ts})`,
     );
     sql(
-      `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('user-alice-30', 'user_alice_30', '2302', 'alice-notes', ${ts}, ${ts})`,
+      `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('user-alice-30', 'user_alice', '2302', 'alice-notes', ${ts}, ${ts})`,
     );
     sql(
       `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', 'user-owner-30', ${ts})`,
@@ -201,34 +201,48 @@ async function browserJourney(base, opts) {
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     await installHostedClerkRoutes(context, clerkFixture);
-    const page = await context.newPage();
-    page.setDefaultTimeout(20_000);
-    await page.goto(`${base}/login`);
-    await page.getByRole("button", { name: /Continue with GitHub/i }).click();
-    await page.waitForURL("**/dashboard");
-    check("creator can sign in to manage publications", page.url().includes("/dashboard"));
+    const creatorPage = await context.newPage();
+    creatorPage.setDefaultTimeout(20_000);
+    await creatorPage.goto(`${base}/login`);
+    await creatorPage.getByRole("button", { name: /Continue with GitHub/i }).click();
+    await creatorPage.waitForURL("**/dashboard");
+    check("creator can sign in to manage publications", creatorPage.url().includes("/dashboard"));
 
-    const created = await page.request.post(`${base}/api/folders`, {
+    const created = await creatorPage.request.post(`${base}/api/folders`, {
       data: { name: "Creator dialog folder" },
     });
     const createdFolder = await created.json();
-    check("creator can create a private folder", created.ok() && Boolean(createdFolder.id));
+    check(
+      "creator can create a private folder",
+      created.ok() && Boolean(createdFolder.id),
+      `status ${created.status()}: ${JSON.stringify(createdFolder)}`,
+    );
     if (!created.ok() || !createdFolder.id) return;
-    await page.goto(`${base}/folders/${createdFolder.id}`);
-    await page.getByRole("heading", { name: "Creator dialog folder" }).waitFor();
-    await page.getByRole("button", { name: "Share", exact: true }).click();
-    const shareDialog = page.getByRole("dialog");
+    await creatorPage.goto(`${base}/folders/${createdFolder.id}`);
+    await creatorPage.getByRole("heading", { name: "Creator dialog folder" }).waitFor();
+    await creatorPage.getByRole("button", { name: "Share", exact: true }).click();
+    const shareDialog = creatorPage.getByRole("dialog");
     await shareDialog.waitFor();
-    await shareDialog.getByRole("button", { name: "Public", exact: true }).click();
-    await page.getByRole("button", { name: "Publish folder", exact: true }).click();
+    await shareDialog.getByRole("button", { name: /^Public\b/ }).click();
+    await creatorPage.getByRole("button", { name: "Publish folder", exact: true }).click();
     await shareDialog.getByLabel("Public slug").waitFor();
-    const access = await page.request.get(`${base}/api/folders/${createdFolder.id}/shares`);
+    const access = await creatorPage.request.get(`${base}/api/folders/${createdFolder.id}/shares`);
     const accessJson = await access.json();
     check(
       "creator Share dialog publishes a folder and shows its public URL",
       access.ok() && accessJson.access === "public" && accessJson.publication?.source === "direct",
     );
-    await page.keyboard.press("Escape");
+    await creatorPage.keyboard.press("Escape");
+
+    await context.close();
+    clerkFixture.setCurrentUser("user_alice");
+    const visitorContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await installHostedClerkRoutes(visitorContext, clerkFixture);
+    const page = await visitorContext.newPage();
+    page.setDefaultTimeout(20_000);
+    await page.goto(`${base}/login`);
+    const meStatus = await page.evaluate(async () => (await fetch("/api/me")).status);
+    check("public profile visitor remains signed out", meStatus === 401, `status ${meStatus}`);
 
     await page.goto(`${base}/alice-notes`);
     await page.getByRole("link", { name: "Guides" }).click();
@@ -254,6 +268,7 @@ async function browserJourney(base, opts) {
     await page.screenshot({ path: `${shotsDir}/folder.png`, fullPage: true });
 
     const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await installHostedClerkRoutes(mobile, clerkFixture);
     const mobilePage = await mobile.newPage();
     await mobilePage.goto(`${base}/alice-notes/guides`);
     await mobilePage.getByRole("heading", { name: "Guides" }).waitFor();
@@ -267,13 +282,14 @@ async function browserJourney(base, opts) {
       javaScriptEnabled: false,
       viewport: { width: 1280, height: 900 },
     });
+    await installHostedClerkRoutes(noJs, clerkFixture);
     const noJsPage = await noJs.newPage();
     await noJsPage.goto(`${base}/alice-notes/guides`);
     const html = await noJsPage.content();
     check("JavaScript-disabled folder HTML includes nested folder", html.includes("Week 1"));
     check("JavaScript-disabled folder HTML includes canonical", html.includes('rel="canonical"'));
     await noJs.close();
-    await context.close();
+    await visitorContext.close();
   } catch (error) {
     check("browser journey completed", false, redactor.error(error));
   }
