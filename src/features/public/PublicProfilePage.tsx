@@ -2,7 +2,7 @@ import { ArrowRight01Icon, Grid2x2Icon, ListViewIcon } from "@hugeicons/core-fre
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { FileKindGlyph } from "@/components/icons/file-kind-icons";
 import { NotableLogo, NotableMark } from "@/components/NotableLogo";
@@ -18,6 +18,7 @@ import { relTime } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { publicItemUrl } from "@/lib/url";
 import { cn } from "@/lib/utils";
+import { canDuplicatePublicFile, duplicatePublicFile } from "./publicDuplicate";
 import { PublicCanvasStage } from "./viewers/PublicCanvasStage";
 import type { PublicWhiteboardScene } from "./viewers/PublicWhiteboardViewer";
 
@@ -615,6 +616,8 @@ function downloadPublicNote(name: string, source: string) {
 function PublicPublishedItemPage({ username, slug }: { username: string; slug: string }) {
   const me = useMe();
   const theme = useTheme();
+  const navigate = useNavigate();
+  const [duplicating, setDuplicating] = useState(false);
   const [search, setSearch] = useSearchParams();
   const view: PublicView = search.get("view") === "list" ? "list" : "grid";
   const item = useQuery({
@@ -784,6 +787,27 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
     else params.delete("view");
     setSearch(params);
   };
+  const onDuplicate = async () => {
+    setDuplicating(true);
+    try {
+      const result = await duplicatePublicFile(username, slug);
+      toast.success("Duplicated to your workspace");
+      const id = result.files[0]?.id;
+      if (id) navigate(`/f/${id}`);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        toast.error(
+          error.status === 401
+            ? "Sign in to duplicate this file"
+            : error.message || "Could not duplicate this file",
+        );
+      } else {
+        toast.error("Could not duplicate this file. Please try again.");
+      }
+    } finally {
+      setDuplicating(false);
+    }
+  };
 
   if (item.data.kind === "static-site") {
     return (
@@ -853,6 +877,18 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
               }}
             >
               Download
+            </Button>
+          ) : null}
+          {canDuplicatePublicFile(item.data, me.data) ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={duplicating}
+              onClick={() => {
+                void onDuplicate();
+              }}
+            >
+              {duplicating ? "Duplicating…" : "Duplicate to my workspace"}
             </Button>
           ) : null}
           <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">

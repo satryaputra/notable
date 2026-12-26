@@ -20,8 +20,10 @@ import {
   streamFileResponse,
   streamRawFile,
 } from "../lib/responses";
+import { requireSession } from "../middleware/auth";
 import type { AppEnv } from "../middleware/types";
 import { streamNoteAttachmentResponse } from "../services/note-attachments";
+import { duplicatePublicFile, publicDuplicateErrorResponse } from "../services/public-duplicate";
 
 const r = new Hono<AppEnv>();
 
@@ -141,6 +143,33 @@ r.get("/:username/notes/:slug/download", async (c) => {
   response.headers.set("cache-control", "no-store");
   return response;
 });
+
+// Authenticated private duplication of an eligible Public file. Never
+// registered in self-hosted mode; the session middleware enforces an active
+// hosted member before the service rechecks Public access and capabilities.
+r.post(
+  "/:username/items/:slug/duplicate",
+  async (c, next) => {
+    const deployment = resolveDeploymentConfig(c.env);
+    if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+    return await requireSession(c, next);
+  },
+  async (c) => {
+    const owner = c.get("session").userId;
+    const username = normalizeHostedUsername(c.req.param("username"));
+    const slug = c.req.param("slug");
+    try {
+      const result = await duplicatePublicFile(c.env, owner, username, slug);
+      const response = jsonResponse(result);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    } catch (error) {
+      const handled = publicDuplicateErrorResponse(error);
+      if (handled) return handled;
+      throw error;
+    }
+  },
+);
 
 r.post("/:username/:slug/render-session", async (c) => {
   const deployment = resolveDeploymentConfig(c.env);
