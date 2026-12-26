@@ -59,6 +59,18 @@ r.get("/:username/items/:slug", async (c) => {
     updatedAt: item.updatedAt,
     markdownHtml: item.markdownHtml,
     markdownSource: item.markdownSource,
+    breadcrumbs: item.breadcrumbs,
+    items: item.items.map((child) => ({
+      type: child.type,
+      name: child.name,
+      slug: child.slug,
+      kind: child.kind,
+      sizeBytes: child.sizeBytes,
+      itemCount: child.itemCount,
+      updatedAt: child.updatedAt,
+      previewUrl: child.hasThumb ? `/api/public/${item.username}/thumbs/${child.id}` : null,
+    })),
+    parentPath: item.parentPath,
   });
   response.headers.set("cache-control", "public, max-age=0, must-revalidate");
   return response;

@@ -25,6 +25,14 @@ import { now } from "../lib/util";
 import { requireSession } from "../middleware/auth";
 import type { AppEnv } from "../middleware/types";
 import { DuplicateError, duplicateItems } from "../services/duplicate";
+import { PublicationError } from "../services/publication";
+import {
+  applyMoveInheritance,
+  assertMoveEligible,
+  assertRestoreEligible,
+  moveWouldWidenAccess,
+  restoreWouldWidenAccess,
+} from "../services/publication-inherit";
 import { purgeItems, restoreItems, trashItems } from "../services/trash";
 import type { Env, FileRow, FolderRow, MovePreviousPublic } from "../types";
 
@@ -136,7 +144,10 @@ async function checkTarget(env: Env, owner: string, target: string | null): Prom
 }
 
 // ─── POST /api/items/move ────────────────────────────────────────────
-const moveBody = itemsBody.extend({ targetFolderId: folderTarget });
+const moveBody = itemsBody.extend({
+  targetFolderId: folderTarget,
+  confirm: z.boolean().optional(),
+});
 
 r.post("/move", async (c) => {
   const owner = c.get("session").userId;
@@ -162,6 +173,20 @@ r.post("/move", async (c) => {
       return errorResponse(409, "cannot move a folder into itself or its own subfolder");
     }
     if (problem === "depth") return errorResponse(400, `max nesting depth is ${MAX_DEPTH}`);
+  }
+
+  try {
+    await assertMoveEligible(c.env, owner, refs, target);
+  } catch (error) {
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
+
+  if ((await moveWouldWidenAccess(c.env, owner, refs, target)) && body.confirm !== true) {
+    return errorResponse(
+      409,
+      "Confirm that moving these items will make them public through the destination folder.",
+    );
   }
 
   const previous: MovePreviousPublic[] = refs.map((ref) => ({
@@ -193,6 +218,49 @@ r.post("/move", async (c) => {
         ),
       ),
   ]);
+  try {
+    await applyMoveInheritance(c.env, owner, refs);
+  } catch (error) {
+    const rollbackAt = now();
+    const rollback = refs.map((ref) => {
+      const previousParent = previous.find((item) => item.id === ref.id)?.parentId ?? null;
+      if (ref.type === "file") {
+        return db
+          .update(t.files)
+          .set({ folder_id: previousParent, updated_at: rollbackAt })
+          .where(
+            and(
+              eq(t.files.owner, owner),
+              eq(t.files.id, ref.id),
+              target === null ? isNull(t.files.folder_id) : eq(t.files.folder_id, target),
+              isNull(t.files.deleted_at),
+            ),
+          );
+      }
+      return db
+        .update(t.folders)
+        .set({ parent_id: previousParent, updated_at: rollbackAt })
+        .where(
+          and(
+            eq(t.folders.owner, owner),
+            eq(t.folders.id, ref.id),
+            target === null ? isNull(t.folders.parent_id) : eq(t.folders.parent_id, target),
+            isNull(t.folders.deleted_at),
+          ),
+        );
+    });
+    try {
+      await db.batch(rollback);
+      await applyMoveInheritance(c.env, owner, refs);
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        "Move publication failed and could not be rolled back.",
+      );
+    }
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
   return jsonResponse({ previous });
 });
 
@@ -213,7 +281,7 @@ r.post("/trash", async (c) => {
 // ─── POST /api/items/restore ─────────────────────────────────────────
 r.post("/restore", async (c) => {
   const owner = c.get("session").userId;
-  const body = await parseBody(c.req.raw, itemsBody);
+  const body = await parseBody(c.req.raw, itemsBody.extend({ confirm: z.boolean().optional() }));
   if (body instanceof Response) return body;
   const resolved = await resolveRefs(c.env, owner, body.items, "trash-top");
   if (resolved instanceof Response) return resolved;
@@ -227,7 +295,39 @@ r.post("/restore", async (c) => {
         : (resolved.folders.get(ref.id)?.parent_id ?? null),
     );
   }
+  try {
+    await assertRestoreEligible(c.env, owner, refs, resolved.files, parents);
+    if ((await restoreWouldWidenAccess(c.env, owner, refs, parents)) && body.confirm !== true) {
+      return jsonResponse(
+        {
+          code: "PUBLICATION_EXPOSURE_CONFIRMATION_REQUIRED",
+          error:
+            "Confirm that restoring these items will make them public through the destination folder.",
+        },
+        { status: 409 },
+      );
+    }
+  } catch (error) {
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
+
   const restored = await restoreItems(c.env, owner, refs, parents);
+  try {
+    await applyMoveInheritance(c.env, owner, refs);
+  } catch (error) {
+    try {
+      await trashItems(c.env, owner, refs);
+      await applyMoveInheritance(c.env, owner, refs);
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        "Restored item publication failed and the restore could not be rolled back.",
+      );
+    }
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
   return jsonResponse({ restored });
 });
 

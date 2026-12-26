@@ -407,6 +407,8 @@ export async function createFile(
   } = {},
 ): Promise<FileMeta> {
   await assertMemberMayCreateKind(env, owner, kind);
+  const { assertMayCreateInFolder } = await import("./publication-inherit");
+  await assertMayCreateInFolder(env, owner, folderId, kind);
   if (opts.seed) await assertMemberStoredDocument(env, owner, opts.seed);
   const id = newId();
   const ts = now();
@@ -458,27 +460,41 @@ export async function createFile(
       throw error;
     }
     await initFileStorageBytes(env, id);
-
-    const tags = opts.tags
-      ? await tagsRepo.replaceForEntity(env, owner, "file", id, opts.tags)
-      : [];
-
-    return {
-      id,
-      folderId,
-      name: safe,
-      kind,
-      tags,
-      version: 1,
-      sizeBytes: totalBytes,
-      mime: null,
-      hasThumb: false,
-      thumbUpdatedAt: 0,
-      activeShareCount: 0,
-      starredAt: null,
-      createdAt: ts,
-      updatedAt: ts,
-    };
+    const { inheritNewTarget } = await import("./publication-inherit");
+    try {
+      await inheritNewTarget(env, owner, "file", id);
+      const tags = opts.tags
+        ? await tagsRepo.replaceForEntity(env, owner, "file", id, opts.tags)
+        : [];
+      return {
+        id,
+        folderId,
+        name: safe,
+        kind,
+        tags,
+        version: 1,
+        sizeBytes: totalBytes,
+        mime: null,
+        hasThumb: false,
+        thumbUpdatedAt: 0,
+        activeShareCount: 0,
+        starredAt: null,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+    } catch (error) {
+      try {
+        const { purgeItems, trashItems } = await import("./trash");
+        await trashItems(env, owner, [{ type: "file", id }]);
+        await purgeItems(env, owner, [{ type: "file", id }]);
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "File creation failed to inherit publication and could not be rolled back.",
+        );
+      }
+      throw error;
+    }
   });
 }
 
@@ -495,6 +511,8 @@ export async function createUploadedFile(
   upload: { body: ReadableStream | ArrayBuffer | null; size: number; mime: string },
 ): Promise<FileMeta> {
   await assertMemberMayCreateKind(env, owner, "file");
+  const { assertMayCreateInFolder } = await import("./publication-inherit");
+  await assertMayCreateInFolder(env, owner, folderId, "file");
   const id = newId();
   const ts = now();
   const safe = (name || "Untitled").trim().slice(0, 200) || "Untitled";
@@ -527,6 +545,22 @@ export async function createUploadedFile(
       throw e;
     }
     await initFileStorageBytes(env, id);
+    const { inheritNewTarget } = await import("./publication-inherit");
+    try {
+      await inheritNewTarget(env, owner, "file", id);
+    } catch (error) {
+      try {
+        const { purgeItems, trashItems } = await import("./trash");
+        await trashItems(env, owner, [{ type: "file", id }]);
+        await purgeItems(env, owner, [{ type: "file", id }]);
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "File upload failed to inherit publication and could not be rolled back.",
+        );
+      }
+      throw error;
+    }
     return rowToMeta(row);
   });
 }

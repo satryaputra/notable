@@ -17,7 +17,7 @@ function isAscii(value: string): boolean {
   return true;
 }
 
-export function slugFromTitle(title: string): string {
+export function slugFromTitle(title: string, fallback = HOSTED_SLUG_FALLBACK): string {
   const ascii = isAscii(title) ? title : title.replace(/[^\x20-\x7E]/g, " ");
   const collapsed = ascii
     .toLowerCase()
@@ -25,7 +25,7 @@ export function slugFromTitle(title: string): string {
     .replace(/^-+|-+$/g, "")
     .replace(/-{2,}/g, "-");
   const trimmed = collapsed.slice(0, HOSTED_SLUG_MAX).replace(/-+$/g, "");
-  return trimmed.length > 0 ? trimmed : HOSTED_SLUG_FALLBACK;
+  return trimmed.length > 0 ? trimmed : fallback;
 }
 
 export function validateHostedSlug(raw: string): HostedSlugValidation {

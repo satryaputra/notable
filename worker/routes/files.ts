@@ -57,6 +57,12 @@ import {
   streamNoteAttachmentResponse,
   uploadNoteAttachmentResponse,
 } from "../services/note-attachments";
+import { PublicationError } from "../services/publication";
+import {
+  applyMoveInheritance,
+  assertMoveEligible,
+  moveWouldWidenAccess,
+} from "../services/publication-inherit";
 import {
   assertMemberAttachmentSize,
   assertMemberDocumentSize,
@@ -220,6 +226,7 @@ r.post("/", async (c) => {
     if (policy) return policy;
     const quota = quotaErrorResponse(error);
     if (quota) return quota;
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
     throw error;
   }
 });
@@ -291,6 +298,7 @@ r.post("/import", async (c) => {
     if (policy) return policy;
     const quota = quotaErrorResponse(error);
     if (quota) return quota;
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
     throw error;
   }
 });
@@ -345,6 +353,7 @@ r.post("/upload", async (c) => {
     if (policy) return policy;
     const quota = quotaErrorResponse(error);
     if (quota) return quota;
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
     throw error;
   }
 });
@@ -475,6 +484,7 @@ interface PatchFileBody {
   name?: string;
   folderId?: string | null;
   tags?: string[];
+  confirm?: boolean;
 }
 
 r.patch("/:id", async (c) => {
@@ -503,6 +513,21 @@ r.patch("/:id", async (c) => {
       }
       nextFolder = body.folderId;
     }
+    try {
+      await assertMoveEligible(c.env, owner, [{ type: "file", id }], nextFolder);
+    } catch (error) {
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+    if (
+      (await moveWouldWidenAccess(c.env, owner, [{ type: "file", id }], nextFolder)) &&
+      body.confirm !== true
+    ) {
+      return errorResponse(
+        409,
+        "Confirm that moving this item will make it public through the destination folder.",
+      );
+    }
   }
 
   // Mirror the new name into the excalidraw blob's `appState.name`
@@ -527,6 +552,28 @@ r.patch("/:id", async (c) => {
     folder_id: nextFolder,
     updated_at: ts,
   });
+  if (body.folderId !== undefined && body.folderId !== row.folder_id) {
+    try {
+      await applyMoveInheritance(c.env, owner, [{ type: "file", id }]);
+    } catch (error) {
+      try {
+        await c.env.DB.prepare(
+          `UPDATE files SET folder_id = ?, updated_at = ?
+           WHERE owner = ? AND id = ? AND folder_id IS ? AND deleted_at IS NULL`,
+        )
+          .bind(row.folder_id, now(), owner, id, nextFolder)
+          .run();
+        await applyMoveInheritance(c.env, owner, [{ type: "file", id }]);
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "File move publication failed and could not be rolled back.",
+        );
+      }
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+  }
 
   const tags = Array.isArray(body.tags)
     ? await tagsRepo.replaceForEntity(c.env, owner, "file", id, body.tags)

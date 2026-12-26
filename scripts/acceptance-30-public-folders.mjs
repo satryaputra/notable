@@ -1,0 +1,282 @@
+#!/usr/bin/env node
+// biome-ignore-all lint/suspicious/noConsole: CLI script reports to stdout
+// Issue #30 acceptance: public folders, inherited access, and folder navigation.
+//
+// Self-contained local run (no root `.dev.vars`, no shared dev state):
+//
+//   node scripts/acceptance-30-public-folders.mjs
+//   node scripts/acceptance-30-public-folders.mjs --http-only
+
+import process from "node:process";
+import {
+  buildIsolatedAssets,
+  createChecks,
+  createLifecycle,
+  createRedactor,
+  createTempWorkspace,
+  DEFAULT_CONFIG,
+  d1Query,
+  installSignalHandlers,
+  installWatchdog,
+  migrateLocal,
+  prepareOutputDir,
+  request,
+  startLocalWorker,
+  syntheticCredentials,
+} from "./lib/harness.mjs";
+import { installHostedClerkRoutes, startHostedClerkFixture } from "./lib/hosted-clerk-fixture.mjs";
+
+const HTTP_ONLY = process.argv.includes("--http-only");
+const OWNER_GITHUB_ID = "9302";
+const UNAVAILABLE = "This page is unavailable";
+
+async function main() {
+  const redactor = createRedactor();
+  const lifecycle = createLifecycle();
+  installSignalHandlers(lifecycle);
+  const stopWatchdog = installWatchdog(900_000, lifecycle, { label: "ACCEPTANCE 30" });
+  const checks = createChecks();
+  const { check, summary } = checks;
+
+  try {
+    const workspace = createTempWorkspace("notable-30-");
+    lifecycle.register(() => workspace.cleanup());
+    let worker = null;
+    lifecycle.register(() => worker?.stop());
+    const persistDir = workspace.path("state");
+    const assetsDir = workspace.path("assets");
+    const envDir = workspace.path("env");
+    let clerkFixture = null;
+    lifecycle.register(() => clerkFixture?.stop());
+    const shotsDir = prepareOutputDir(process.env.ACCEPTANCE_30_SHOTS, "notable-30-shots");
+    console.log(`Screenshots: ${shotsDir}`);
+
+    const creds = syntheticCredentials("acceptance30");
+    redactor.add(creds.sessionSecret);
+    const sql = (command) => d1Query({ config: DEFAULT_CONFIG, persistDir, command, redactor });
+
+    buildIsolatedAssets(assetsDir, { redactor, mode: "hosted" });
+    migrateLocal({ config: DEFAULT_CONFIG, persistDir, redactor });
+
+    const ts = Date.now();
+    sql(
+      `INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES ('user-owner-30', 'owner@acceptance30.test', 'unusable-hosted-hash', 'Hosted', 'Owner', 1, 0, ${ts}, ${ts}, NULL)`,
+    );
+    sql(
+      `INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES ('user-alice-30', 'alice@acceptance30.test', 'unusable-hosted-hash', 'Alice', 'Folders', 0, 0, ${ts}, ${ts}, NULL)`,
+    );
+    sql(
+      `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('user-owner-30', 'user_owner_30', '${OWNER_GITHUB_ID}', 'satryaputra', ${ts}, ${ts})`,
+    );
+    sql(
+      `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('user-alice-30', 'user_alice_30', '2302', 'alice-notes', ${ts}, ${ts})`,
+    );
+    sql(
+      `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', 'user-owner-30', ${ts})`,
+    );
+    sql(
+      `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('alice-notes', 'user-alice-30', NULL, ${ts})`,
+    );
+    sql(
+      `INSERT INTO folders (id, owner, parent_id, name, created_at, updated_at, deleted_at, trashed_via, starred_at, icon, color, description, status, pinned_at) VALUES ('folder-guides-30', 'user-alice-30', NULL, 'Guides', ${ts}, ${ts}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`,
+    );
+    sql(
+      `INSERT INTO folders (id, owner, parent_id, name, created_at, updated_at, deleted_at, trashed_via, starred_at, icon, color, description, status, pinned_at) VALUES ('folder-week-30', 'user-alice-30', 'folder-guides-30', 'Week 1', ${ts}, ${ts}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`,
+    );
+    sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('note-monday-30', 'user-alice-30', 'folder-week-30', 'Monday', 'notes', 1, 80, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+    );
+    sql(
+      `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('pub-guides-30', 'user-alice-30', 'folder', 'folder-guides-30', 'guides', 1, 'direct', NULL, NULL, ${ts}, ${ts})`,
+    );
+    sql(
+      `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('pub-week-30', 'user-alice-30', 'folder', 'folder-week-30', 'week-1', 1, 'inherited', NULL, NULL, ${ts}, ${ts})`,
+    );
+    sql(
+      `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('pub-monday-30', 'user-alice-30', 'file', 'note-monday-30', 'monday', 1, 'inherited', NULL, NULL, ${ts}, ${ts})`,
+    );
+
+    clerkFixture = await startHostedClerkFixture([
+      {
+        clerkUserId: "user_alice",
+        githubId: "2302",
+        githubLogin: "alice-notes",
+        imageUrl: "https://avatars.githubusercontent.test/u/2302",
+      },
+    ]);
+
+    worker = await startLocalWorker({
+      config: DEFAULT_CONFIG,
+      persistDir,
+      assetsDir,
+      envDir,
+      envVars: (port) => ({
+        DEPLOYMENT_MODE: "hosted",
+        HOSTED_DOMAIN: `http://localhost:${port}`,
+        REGISTRATION_ENABLED: "false",
+        OWNER_GITHUB_ID,
+        SESSION_SECRET: creds.sessionSecret,
+        CLERK_SECRET_KEY: clerkFixture.secret,
+        CLERK_PUBLISHABLE_KEY: clerkFixture.publishableKey,
+        CLERK_JWT_KEY: clerkFixture.jwtKey,
+        CLERK_ISSUER: clerkFixture.issuer,
+        CLERK_API_URL: clerkFixture.apiUrl,
+      }),
+      redactor,
+    });
+    clerkFixture.setOrigin(worker.base);
+
+    const profile = await request(worker.base, "/api/public/alice-notes");
+    const items = profile.json?.items ?? [];
+    check(
+      "profile lists the published folder root",
+      items.some((item) => item.slug === "guides"),
+    );
+    check(
+      "profile hides nested inherited descendants",
+      !items.some((item) => item.slug === "week-1" || item.slug === "monday"),
+    );
+
+    const folder = await request(worker.base, "/alice-notes/guides");
+    check("public folder HTML is readable", folder.status === 200, `status ${folder.status}`);
+    check("public folder lists the nested folder", folder.text.includes("Week 1"));
+    check("public folder does not flatten nested Notes", !folder.text.includes("Monday"));
+    check("public folder has no promotional banner", !folder.text.includes("Try free"));
+
+    const nested = await request(worker.base, "/api/public/alice-notes/items/week-1");
+    check("nested folder JSON is public", nested.status === 200);
+    check(
+      "nested folder breadcrumbs show only visible ancestors",
+      JSON.stringify(nested.json?.breadcrumbs ?? []).includes("Guides") &&
+        !JSON.stringify(nested.json ?? {}).includes("folderId"),
+    );
+
+    sql(`DELETE FROM hosted_publications WHERE id = 'pub-guides-30'`);
+    const withdrawn = await request(worker.base, "/alice-notes/monday");
+    check("withdrawn ancestor hides inherited Note", withdrawn.status === 404);
+    check(
+      "withdrawn inherited URL uses the unavailable page",
+      withdrawn.text.includes(UNAVAILABLE),
+    );
+
+    if (!HTTP_ONLY) {
+      sql(
+        `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('pub-guides-30', 'user-alice-30', 'folder', 'folder-guides-30', 'guides', 1, 'direct', NULL, NULL, ${ts}, ${ts})`,
+      );
+      await browserJourney(worker.base, {
+        check,
+        shotsDir,
+        redactor,
+        lifecycle,
+        clerkFixture,
+      });
+    }
+  } catch (error) {
+    check("acceptance-30 script completed without unexpected errors", false, redactor.error(error));
+  } finally {
+    stopWatchdog();
+    await lifecycle.run();
+  }
+
+  const total = summary();
+  console.log("");
+  console.log(`Acceptance 30 checks: ${total.passed}/${total.total} passed`);
+  if (total.failed.length) {
+    console.log("Failures:");
+    for (const failure of total.failed) {
+      console.log(`- ${failure.name} (${redactor.text(failure.detail)})`);
+    }
+    process.exitCode = 1;
+  }
+}
+
+async function browserJourney(base, opts) {
+  const { check, shotsDir, redactor, lifecycle, clerkFixture } = opts;
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--disable-dev-shm-usage"],
+  });
+  lifecycle.register(() => browser.close().catch(() => undefined));
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await installHostedClerkRoutes(context, clerkFixture);
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    await page.goto(`${base}/login`);
+    await page.getByRole("button", { name: /Continue with GitHub/i }).click();
+    await page.waitForURL("**/dashboard");
+    check("creator can sign in to manage publications", page.url().includes("/dashboard"));
+
+    const created = await page.request.post(`${base}/api/folders`, {
+      data: { name: "Creator dialog folder" },
+    });
+    const createdFolder = await created.json();
+    check("creator can create a private folder", created.ok() && Boolean(createdFolder.id));
+    if (!created.ok() || !createdFolder.id) return;
+    await page.goto(`${base}/folders/${createdFolder.id}`);
+    await page.getByRole("heading", { name: "Creator dialog folder" }).waitFor();
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    const shareDialog = page.getByRole("dialog");
+    await shareDialog.waitFor();
+    await shareDialog.getByRole("button", { name: "Public", exact: true }).click();
+    await page.getByRole("button", { name: "Publish folder", exact: true }).click();
+    await shareDialog.getByLabel("Public slug").waitFor();
+    const access = await page.request.get(`${base}/api/folders/${createdFolder.id}/shares`);
+    const accessJson = await access.json();
+    check(
+      "creator Share dialog publishes a folder and shows its public URL",
+      access.ok() && accessJson.access === "public" && accessJson.publication?.source === "direct",
+    );
+    await page.keyboard.press("Escape");
+
+    await page.goto(`${base}/alice-notes`);
+    await page.getByRole("link", { name: "Guides" }).click();
+    await page.waitForURL("**/alice-notes/guides");
+    check("profile opens the folder in the same tab", page.url().includes("/alice-notes/guides"));
+    await page.getByRole("link", { name: "Week 1" }).click();
+    await page.waitForURL("**/alice-notes/week-1");
+    check(
+      "nested folder keeps a visible breadcrumb",
+      (await page.getByRole("navigation", { name: "Folder" }).innerText()).includes("Guides"),
+    );
+    await page.getByRole("link", { name: "Guides" }).first().click();
+    await page.waitForURL("**/alice-notes/guides");
+    await page.goBack();
+    await page.waitForURL("**/alice-notes/week-1");
+    check("Back restores the exact nested folder", page.url().includes("/alice-notes/week-1"));
+
+    await page.getByRole("button", { name: "List view" }).click();
+    check("folder list view stays on the nested folder", page.url().includes("view=list"));
+    await page.goto(`${base}/alice-notes/week-1`);
+    await page.getByRole("heading", { name: "Week 1" }).waitFor();
+    check("direct reload keeps the nested folder", page.url().includes("/alice-notes/week-1"));
+    await page.screenshot({ path: `${shotsDir}/folder.png`, fullPage: true });
+
+    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const mobilePage = await mobile.newPage();
+    await mobilePage.goto(`${base}/alice-notes/guides`);
+    await mobilePage.getByRole("heading", { name: "Guides" }).waitFor();
+    check(
+      "mobile folder view lists the nested folder",
+      (await mobilePage.locator("body").innerText()).includes("Week 1"),
+    );
+    await mobile.close();
+
+    const noJs = await browser.newContext({
+      javaScriptEnabled: false,
+      viewport: { width: 1280, height: 900 },
+    });
+    const noJsPage = await noJs.newPage();
+    await noJsPage.goto(`${base}/alice-notes/guides`);
+    const html = await noJsPage.content();
+    check("JavaScript-disabled folder HTML includes nested folder", html.includes("Week 1"));
+    check("JavaScript-disabled folder HTML includes canonical", html.includes('rel="canonical"'));
+    await noJs.close();
+    await context.close();
+  } catch (error) {
+    check("browser journey completed", false, redactor.error(error));
+  }
+}
+
+await main();

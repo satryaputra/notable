@@ -53,6 +53,7 @@ import {
   folders,
   type ItemRef,
   items as itemsApi,
+  type MovePrevious,
   type Share,
   trash as trashApi,
 } from "@/lib/api/client";
@@ -143,6 +144,35 @@ function fail(e: unknown, fallback: string) {
     return;
   }
   toast.error(errorMessage(e, fallback));
+}
+
+function needsRestoreExposureConfirmation(error: unknown): error is ApiError {
+  if (!(error instanceof ApiError) || error.status !== 409) return false;
+  const payload = error.payload;
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    "code" in payload &&
+    payload.code === "PUBLICATION_EXPOSURE_CONFIRMATION_REQUIRED"
+  );
+}
+
+async function restoreWithExposureConfirmation(refs: ItemRef[]) {
+  try {
+    return await itemsApi.restore(refs);
+  } catch (error) {
+    if (!needsRestoreExposureConfirmation(error)) throw error;
+    const confirmed = await confirmDialog({
+      title: `Make ${plural(refs.length, "item")} public?`,
+      description:
+        "The original folder is now public. Restoring will make these items visible to anyone who can browse that folder.",
+      confirmLabel: "Restore and make public",
+      destructive: false,
+    });
+    if (!confirmed) return null;
+    // The server rechecks current eligibility and access before applying this retry.
+    return await itemsApi.restore(refs, true);
+  }
 }
 
 /** Drop items whose ancestor folder is also in the list. */
@@ -312,7 +342,23 @@ async function move(refs: ItemRef[], targetFolderId: string | null) {
   const movedLabel = describe(toMove);
   applyMoveToCache(client, toMove, targetFolderId);
   try {
-    const { previous } = await itemsApi.move(toMove, targetFolderId);
+    let previous: MovePrevious[] = [];
+    try {
+      ({ previous } = await itemsApi.move(toMove, targetFolderId));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (!message.includes("make them public")) throw error;
+      const { confirmDialog } = await import("@/features/dialogs/dialogStore");
+      const ok = await confirmDialog({
+        title: "Publish these items?",
+        description:
+          "Moving into a public folder makes the selected items and their future contents public.",
+        confirmLabel: "Move and publish",
+        destructive: false,
+      });
+      if (!ok) throw error;
+      ({ previous } = await itemsApi.move(toMove, targetFolderId, true));
+    }
     invalidations.itemsMutated(client);
     pushRecentDestination(targetFolderId);
     clearSelection();
@@ -477,7 +523,8 @@ async function trash(refs: ItemRef[]) {
     invalidations.itemsMutated(client);
     clearSelection();
     toastWithUndo(`Moved ${trashedLabel} to Trash`, async () => {
-      await itemsApi.restore(top);
+      const restored = await restoreWithExposureConfirmation(top);
+      if (!restored) return false;
       invalidations.itemsMutated(client);
     });
   } catch (e) {
@@ -491,7 +538,9 @@ async function restore(refs: ItemRef[]) {
   const list = dedupe(refs);
   if (!list.length) return;
   try {
-    const { restored } = await itemsApi.restore(list);
+    const result = await restoreWithExposureConfirmation(list);
+    if (!result) return;
+    const { restored } = result;
     invalidations.itemsMutated(client);
     const relocated = restored.filter((r) => r.relocatedToRoot).length;
     toastWithUndo(
@@ -509,7 +558,7 @@ async function restore(refs: ItemRef[]) {
       },
     );
   } catch (e) {
-    fail(e, "could not restore");
+    toast.error(errorMessage(e, "could not restore"));
   }
 }
 

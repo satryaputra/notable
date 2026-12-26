@@ -886,6 +886,14 @@ describe("hosted public profile listing scale", () => {
     seedFile("file-scale-trashed", ids.alice, "Trashed child", "notes", "folder-scale-root", 16);
     seedPublication("pub-scale-root", ids.alice, "folder", "folder-scale-root", "scale-folder");
     seedPublication(
+      "pub-scale-nested-folder",
+      ids.alice,
+      "folder",
+      "folder-scale-nested",
+      "nested-scale",
+      "inherited",
+    );
+    seedPublication(
       "pub-scale-nested-file",
       ids.alice,
       "file",

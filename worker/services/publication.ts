@@ -371,6 +371,15 @@ export async function publishNote(
   const file = await requireLiveNote(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (existing) {
+    if (existing.source === "inherited") {
+      await env.DB.prepare(
+        `UPDATE hosted_publications SET source = 'direct', updated_at = ?
+         WHERE owner = ? AND target_type = 'file' AND target_id = ? AND source = 'inherited'`,
+      )
+        .bind(now(), owner, fileId)
+        .run();
+      existing.source = "direct";
+    }
     if (typeof body.allowDownload === "boolean") {
       await env.DB.prepare(
         `UPDATE hosted_publications SET allow_download = ?, updated_at = ?
@@ -558,6 +567,13 @@ export async function updatePublication(
 
 export async function withdrawPublication(env: Env, owner: string, fileId: string): Promise<void> {
   if (!hostedMode(env)) return;
+  const existing = await findPublication(env, owner, "file", fileId);
+  if (existing?.source === "inherited") {
+    throw new PublicationError(
+      409,
+      "This item is still available through a parent folder. Move it out to withdraw it.",
+    );
+  }
   const ts = now();
   await env.DB.batch([
     retireLiveSlugStmt(env, owner, fileId, ts),
@@ -636,6 +652,15 @@ export async function switchPublicToShare(
 }
 
 export async function makeNotePrivate(env: Env, owner: string, fileId: string): Promise<void> {
+  if (hostedMode(env)) {
+    const existing = await findPublication(env, owner, "file", fileId);
+    if (existing?.source === "inherited") {
+      throw new PublicationError(
+        409,
+        "This item is still available through a parent folder. Move it out to make it Private.",
+      );
+    }
+  }
   const ts = now();
   const statements: D1PreparedStatement[] = [];
   if (hostedMode(env)) {
@@ -649,7 +674,7 @@ export async function makeNotePrivate(env: Env, owner: string, fileId: string): 
 export async function listOwnerPublications(env: Env, owner: string) {
   if (!hostedMode(env)) return [];
   const username = await hostedUsernameForUser(env, owner);
-  const rows = await env.DB.prepare(
+  const files = await env.DB.prepare(
     `SELECT p.slug, p.allow_download, p.target_id, f.name, f.kind, f.updated_at
      FROM hosted_publications p
      JOIN files f ON f.id = p.target_id AND f.owner = p.owner
@@ -666,7 +691,23 @@ export async function listOwnerPublications(env: Env, owner: string) {
       kind: string;
       updated_at: number;
     }>();
-  return (rows.results ?? []).map((row) => ({
+  const folders = await env.DB.prepare(
+    `SELECT p.slug, p.allow_download, p.target_id, f.name, f.updated_at
+     FROM hosted_publications p
+     JOIN folders f ON f.id = p.target_id AND f.owner = p.owner
+     WHERE p.owner = ? AND p.target_type = 'folder' AND p.source = 'direct'
+       AND f.deleted_at IS NULL
+     ORDER BY f.updated_at DESC`,
+  )
+    .bind(owner)
+    .all<{
+      slug: string;
+      allow_download: number;
+      target_id: string;
+      name: string;
+      updated_at: number;
+    }>();
+  const fileItems = (files.results ?? []).map((row) => ({
     id: row.target_id,
     name: row.name,
     kind: row.kind,
@@ -675,4 +716,14 @@ export async function listOwnerPublications(env: Env, owner: string) {
     updatedAt: row.updated_at,
     canonicalPath: username ? `/${username}/${row.slug}` : null,
   }));
+  const folderItems = (folders.results ?? []).map((row) => ({
+    id: row.target_id,
+    name: row.name,
+    kind: "folder",
+    slug: row.slug,
+    allowDownload: row.allow_download === 1,
+    updatedAt: row.updated_at,
+    canonicalPath: username ? `/${username}/${row.slug}` : null,
+  }));
+  return [...folderItems, ...fileItems].sort((a, b) => b.updatedAt - a.updatedAt);
 }

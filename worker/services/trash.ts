@@ -393,6 +393,8 @@ export async function purgeItems(
   stmts.push(
     sql`DELETE FROM taggings WHERE owner = ${owner} AND (${anyTarget})`,
     sql`DELETE FROM shares WHERE owner = ${owner} AND (${anyTarget})`,
+    sql`DELETE FROM hosted_publications WHERE owner = ${owner} AND (${anyTarget})`,
+    sql`DELETE FROM hosted_retired_slugs WHERE owner = ${owner} AND (${anyTarget})`,
     // GC tags left without any tagging (same rule as tag replacement).
     db
       .delete(t.tags)

@@ -15,7 +15,8 @@ import {
 import { hostedUsernameForUser } from "./hosted-onboarding";
 import { normalizeHostedUsername, validateHostedUsername } from "./hosted-username";
 import { parseStoredFileBlob, r2FileKey } from "./lib/responses";
-import type { Env } from "./types";
+import { publishableKinds } from "./services/publication-inherit";
+import type { Env, FileKind } from "./types";
 
 export const PUBLIC_UNAVAILABLE = "This page is unavailable";
 
@@ -42,6 +43,11 @@ export interface PublicProfile {
   items: PublicProfileItem[];
 }
 
+export interface PublicBreadcrumb {
+  name: string;
+  slug: string;
+}
+
 export interface PublicPublishedItem {
   username: string;
   githubId: string;
@@ -56,6 +62,9 @@ export interface PublicPublishedItem {
   markdownHtml: string | null;
   markdownSource: string | null;
   fileId: string | null;
+  breadcrumbs: PublicBreadcrumb[];
+  items: PublicProfileItem[];
+  parentPath: string | null;
 }
 
 export interface PublicProfileOwner {
@@ -203,11 +212,6 @@ interface FolderRowLite {
   deleted_at: number | null;
 }
 
-interface CountRow {
-  id: string | null;
-  count: number;
-}
-
 function jsonIds(ids: readonly string[]): string {
   return JSON.stringify(ids);
 }
@@ -219,7 +223,21 @@ async function livePublications(env: Env, owner: string): Promise<PublicationRow
   )
     .bind(owner)
     .all<PublicationRow>();
-  return result.results ?? [];
+  const pubs = result.results ?? [];
+  if (!pubs.some((pub) => pub.target_type === "file" && pub.source === "inherited")) return pubs;
+  const allowed = await publishableKinds(env, owner);
+  const ineligible = await env.DB.prepare(
+    `SELECT id FROM files
+     WHERE owner = ? AND kind NOT IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(owner, JSON.stringify([...allowed]))
+    .all<{ id: string }>();
+  const hidden = new Set((ineligible.results ?? []).map((row) => row.id));
+  if (hidden.size === 0) return pubs;
+  return pubs.filter(
+    (pub) =>
+      !(pub.target_type === "file" && pub.source === "inherited" && hidden.has(pub.target_id)),
+  );
 }
 
 async function loadFilesByIds(
@@ -257,31 +275,26 @@ async function loadFile(env: Env, id: string, owner: string): Promise<FileRowLit
   );
 }
 
-async function liveChildCounts(
-  env: Env,
-  owner: string,
-): Promise<{ files: Map<string, number>; folders: Map<string, number> }> {
-  const files = await env.DB.prepare(
-    `SELECT folder_id AS id, COUNT(*) AS count FROM files
-     WHERE owner = ? AND deleted_at IS NULL AND folder_id IS NOT NULL
-     GROUP BY folder_id`,
-  )
-    .bind(owner)
-    .all<CountRow>();
-  const folders = await env.DB.prepare(
-    `SELECT parent_id AS id, COUNT(*) AS count FROM folders
-     WHERE owner = ? AND deleted_at IS NULL AND parent_id IS NOT NULL
-     GROUP BY parent_id`,
-  )
-    .bind(owner)
-    .all<CountRow>();
+function visibleChildCounts(
+  pubs: PublicationRow[],
+  filesById: Map<string, FileRowLite>,
+  foldersById: Map<string, FolderRowLite>,
+  publishedFolderIds: Set<string>,
+): { files: Map<string, number>; folders: Map<string, number> } {
   const fileCounts = new Map<string, number>();
   const folderCounts = new Map<string, number>();
-  for (const row of files.results ?? []) {
-    if (row.id) fileCounts.set(row.id, row.count);
-  }
-  for (const row of folders.results ?? []) {
-    if (row.id) folderCounts.set(row.id, row.count);
+  for (const pub of pubs) {
+    if (pub.target_type === "folder") {
+      const folder = foldersById.get(pub.target_id);
+      if (!folder || folder.deleted_at != null || !folder.parent_id) continue;
+      if (!publicationAuthorizes(pub, folder.parent_id, publishedFolderIds, foldersById)) continue;
+      folderCounts.set(folder.parent_id, (folderCounts.get(folder.parent_id) ?? 0) + 1);
+      continue;
+    }
+    const file = filesById.get(pub.target_id);
+    if (!file || file.deleted_at != null || !file.folder_id) continue;
+    if (!publicationAuthorizes(pub, file.folder_id, publishedFolderIds, foldersById)) continue;
+    fileCounts.set(file.folder_id, (fileCounts.get(file.folder_id) ?? 0) + 1);
   }
   return { files: fileCounts, folders: folderCounts };
 }
@@ -310,6 +323,84 @@ function publicationAuthorizes(
     return hasPublishedAncestor(parentFolderId, directPublishedFolderIds, foldersById);
   }
   return false;
+}
+
+function visibleBreadcrumbs(
+  username: string,
+  parentFolderId: string | null,
+  pubs: PublicationRow[],
+  foldersById: Map<string, FolderRowLite>,
+  publishedFolderIds: Set<string>,
+): PublicBreadcrumb[] {
+  const crumbs: PublicBreadcrumb[] = [];
+  let current = parentFolderId;
+  const seen = new Set<string>();
+  while (current) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    const folder = foldersById.get(current);
+    if (!folder || folder.deleted_at != null) break;
+    const pub = pubs.find((row) => row.target_type === "folder" && row.target_id === current);
+    if (!pub || !publicationAuthorizes(pub, folder.parent_id, publishedFolderIds, foldersById)) {
+      break;
+    }
+    crumbs.push({ name: folder.name, slug: pub.slug });
+    current = folder.parent_id;
+  }
+  crumbs.reverse();
+  void username;
+  return crumbs;
+}
+
+function folderListingItems(
+  folderId: string,
+  pubs: PublicationRow[],
+  filesById: Map<string, FileRowLite>,
+  foldersById: Map<string, FolderRowLite>,
+  publishedFolderIds: Set<string>,
+  counts: { files: Map<string, number>; folders: Map<string, number> },
+): PublicProfileItem[] {
+  const items: Array<PublicProfileItem & { pin: number | null; position: number | null }> = [];
+  for (const pub of pubs) {
+    if (pub.target_type === "folder") {
+      const folder = foldersById.get(pub.target_id);
+      if (!folder || folder.deleted_at != null || folder.parent_id !== folderId) continue;
+      if (!publicationAuthorizes(pub, folder.parent_id, publishedFolderIds, foldersById)) continue;
+      items.push({
+        type: "folder",
+        id: folder.id,
+        name: folder.name,
+        slug: pub.slug,
+        kind: "folder",
+        sizeBytes: null,
+        itemCount: (counts.files.get(folder.id) ?? 0) + (counts.folders.get(folder.id) ?? 0),
+        updatedAt: folder.updated_at,
+        hasThumb: false,
+        thumbUpdatedAt: 0,
+        pin: pub.public_pin,
+        position: pub.public_position,
+      });
+      continue;
+    }
+    const file = filesById.get(pub.target_id);
+    if (!file || file.deleted_at != null || file.folder_id !== folderId) continue;
+    if (!publicationAuthorizes(pub, file.folder_id, publishedFolderIds, foldersById)) continue;
+    items.push({
+      type: "file",
+      id: file.id,
+      name: file.name,
+      slug: pub.slug,
+      kind: file.kind,
+      sizeBytes: file.size_bytes,
+      itemCount: null,
+      updatedAt: file.updated_at,
+      hasThumb: Boolean(file.has_thumb),
+      thumbUpdatedAt: file.thumb_updated_at,
+      pin: pub.public_pin,
+      position: pub.public_position,
+    });
+  }
+  return sortPublicItems(items);
 }
 
 function hasPublishedAncestor(
@@ -354,14 +445,14 @@ export async function loadPublicProfile(
   if (!resolved) return null;
   const pubs = await livePublications(env, resolved.userId);
   const fileIds = pubs.filter((pub) => pub.target_type === "file").map((pub) => pub.target_id);
-  const [files, folders, counts] = await Promise.all([
+  const [files, folders] = await Promise.all([
     loadFilesByIds(env, resolved.userId, fileIds),
     loadOwnerFolders(env, resolved.userId),
-    liveChildCounts(env, resolved.userId),
   ]);
   const filesById = new Map(files.map((file) => [file.id, file]));
   const foldersById = new Map(folders.map((folder) => [folder.id, folder]));
   const publishedFolderIds = liveDirectPublishedFolderIds(pubs, foldersById);
+  const counts = visibleChildCounts(pubs, filesById, foldersById, publishedFolderIds);
   const items: Array<PublicProfileItem & { pin: number | null; position: number | null }> = [];
 
   for (const pub of pubs) {
@@ -439,6 +530,18 @@ export async function loadPublicPublishedItem(
     const folder = foldersById.get(pub.target_id) ?? null;
     if (!folder || folder.deleted_at != null) return null;
     if (!publicationAuthorizes(pub, folder.parent_id, publishedFolderIds, foldersById)) return null;
+    const fileIds = pubs.filter((row) => row.target_type === "file").map((row) => row.target_id);
+    const files = await loadFilesByIds(env, resolved.userId, fileIds);
+    const filesById = new Map(files.map((file) => [file.id, file]));
+    const counts = visibleChildCounts(pubs, filesById, foldersById, publishedFolderIds);
+    const breadcrumbs = visibleBreadcrumbs(
+      resolved.username,
+      folder.parent_id,
+      pubs,
+      foldersById,
+      publishedFolderIds,
+    );
+    const parent = breadcrumbs.at(-1);
     return {
       username: resolved.username,
       githubId: resolved.githubId,
@@ -453,14 +556,38 @@ export async function loadPublicPublishedItem(
       markdownHtml: null,
       markdownSource: null,
       fileId: null,
+      breadcrumbs,
+      items: folderListingItems(
+        folder.id,
+        pubs,
+        filesById,
+        foldersById,
+        publishedFolderIds,
+        counts,
+      ),
+      parentPath: parent ? `/${resolved.username}/${parent.slug}` : `/${resolved.username}`,
     };
   }
   const file = await loadFile(env, pub.target_id, resolved.userId);
   if (!file || file.deleted_at != null) return null;
   if (!publicationAuthorizes(pub, file.folder_id, publishedFolderIds, foldersById)) return null;
+  if (
+    pub.source === "inherited" &&
+    !(await publishableKinds(env, resolved.userId)).has(file.kind as FileKind)
+  ) {
+    return null;
+  }
   const note = file.kind === "notes" ? await loadNoteMarkdown(env, file.id) : null;
   const attachmentPrefix = `/api/public/${encodeURIComponent(resolved.username)}/notes/${encodeURIComponent(pub.slug)}/attachments`;
   const publicSource = note ? rewriteMarkdownAttachmentUrls(note, file.id, attachmentPrefix) : null;
+  const breadcrumbs = visibleBreadcrumbs(
+    resolved.username,
+    file.folder_id,
+    pubs,
+    foldersById,
+    publishedFolderIds,
+  );
+  const parent = breadcrumbs.at(-1);
   return {
     username: resolved.username,
     githubId: resolved.githubId,
@@ -479,6 +606,9 @@ export async function loadPublicPublishedItem(
         })
       : null,
     fileId: file.id,
+    breadcrumbs,
+    items: [],
+    parentPath: parent ? `/${resolved.username}/${parent.slug}` : `/${resolved.username}`,
   };
 }
 
@@ -512,6 +642,12 @@ export async function loadPublicThumbFile(
   const pubs = await livePublications(env, resolved.userId);
   const publishedFolderIds = liveDirectPublishedFolderIds(pubs, foldersById);
   const filePub = pubs.find((pub) => pub.target_type === "file" && pub.target_id === file.id);
+  if (
+    filePub?.source !== "direct" &&
+    !(await publishableKinds(env, resolved.userId)).has(file.kind as FileKind)
+  ) {
+    return null;
+  }
   if (filePub && publicationAuthorizes(filePub, file.folder_id, publishedFolderIds, foldersById)) {
     return { id: file.id };
   }

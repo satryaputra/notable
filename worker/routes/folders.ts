@@ -16,8 +16,15 @@ import { now } from "../lib/util";
 import { requireSession } from "../middleware/auth";
 import { parseJson } from "../middleware/body";
 import type { AppEnv } from "../middleware/types";
+import { PublicationError } from "../services/publication";
+import {
+  applyMoveInheritance,
+  assertMoveEligible,
+  inheritNewTarget,
+  moveWouldWidenAccess,
+} from "../services/publication-inherit";
 import { withQuota } from "../services/quota";
-import { trashItems } from "../services/trash";
+import { purgeItems, trashItems } from "../services/trash";
 import type { FolderMeta, FolderRow } from "../types";
 import { rowToFolderMeta } from "../types";
 
@@ -99,18 +106,32 @@ r.post("/", async (c) => {
   await withQuota(c.env, owner, { folders: 1 }, async () => {
     await foldersRepo.insert(c.env, row);
   });
-
-  const tags = Array.isArray(body.tags)
-    ? await tagsRepo.replaceForEntity(c.env, owner, "folder", id, body.tags)
-    : [];
-
-  return jsonResponse(rowToFolderMeta(row, { tags, fileCount: 0, subfolderCount: 0 }));
+  try {
+    await inheritNewTarget(c.env, owner, "folder", id);
+    const tags = Array.isArray(body.tags)
+      ? await tagsRepo.replaceForEntity(c.env, owner, "folder", id, body.tags)
+      : [];
+    return jsonResponse(rowToFolderMeta(row, { tags, fileCount: 0, subfolderCount: 0 }));
+  } catch (error) {
+    try {
+      await trashItems(c.env, owner, [{ type: "folder", id }]);
+      await purgeItems(c.env, owner, [{ type: "folder", id }]);
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        "Folder creation failed to inherit publication and could not be rolled back.",
+      );
+    }
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 });
 
 // ─── Patch (rename / move / retag / project metadata) ───────────────────────────────────
 interface PatchFolderBody {
   name?: string;
   parentId?: string | null;
+  confirm?: boolean;
   tags?: string[];
   icon?: string | null;
   color?: string | null;
@@ -158,6 +179,21 @@ r.patch("/:id", async (c) => {
       }
     }
     nextParent = newParent;
+    try {
+      await assertMoveEligible(c.env, owner, [{ type: "folder", id }], newParent);
+    } catch (error) {
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+    if (
+      (await moveWouldWidenAccess(c.env, owner, [{ type: "folder", id }], newParent)) &&
+      body.confirm !== true
+    ) {
+      return errorResponse(
+        409,
+        "Confirm that moving this folder will make it public through the destination folder.",
+      );
+    }
   }
 
   const ts = now();
@@ -167,6 +203,28 @@ r.patch("/:id", async (c) => {
     updated_at: ts,
     ...meta,
   });
+  if (body.parentId !== undefined && body.parentId !== folder.parent_id) {
+    try {
+      await applyMoveInheritance(c.env, owner, [{ type: "folder", id }]);
+    } catch (error) {
+      try {
+        await c.env.DB.prepare(
+          `UPDATE folders SET parent_id = ?, updated_at = ?
+           WHERE owner = ? AND id = ? AND parent_id IS ? AND deleted_at IS NULL`,
+        )
+          .bind(folder.parent_id, now(), owner, id, nextParent)
+          .run();
+        await applyMoveInheritance(c.env, owner, [{ type: "folder", id }]);
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "Folder move publication failed and could not be rolled back.",
+        );
+      }
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+  }
 
   let tags = await tagsRepo.listForEntity(c.env, "folder", id);
   if (Array.isArray(body.tags)) {

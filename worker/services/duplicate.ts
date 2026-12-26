@@ -63,6 +63,7 @@ import {
   withQuota,
 } from "./quota";
 import { r2StaticSitePrefix } from "./static-site";
+import { purgeItems, trashItems } from "./trash";
 
 type SqliteBatchItem = BatchItem<"sqlite">;
 
@@ -432,6 +433,45 @@ async function duplicatePlannedItems(
       plans.map((p) => ({ id: p.row.id, kind: p.row.kind })),
     );
     throw e;
+  }
+  const { inheritNewTarget, inheritDescendants } = await import("./publication-inherit");
+  const { findPublication } = await import("./publication");
+  try {
+    for (const folder of newFolders) {
+      await inheritNewTarget(env, owner, "folder", folder.id);
+      const pub = await findPublication(env, owner, "folder", folder.id);
+      if (pub)
+        await inheritDescendants(
+          env,
+          owner,
+          folder.id,
+          pub.allow_download === true || pub.allow_download === 1,
+        );
+    }
+    for (const plan of plans) {
+      await inheritNewTarget(env, owner, "file", plan.row.id);
+    }
+  } catch (error) {
+    const rollbackRefs: ItemRef[] = [
+      ...folderIdMap
+        .entries()
+        .filter(([sourceId]) => folderRefs.some((ref) => ref.id === sourceId))
+        .map(([, copyId]) => ({ type: "folder" as const, id: copyId })),
+      ...directFiles.flatMap((ref) => {
+        const copyId = fileIdMap.get(ref.id);
+        return copyId ? [{ type: "file" as const, id: copyId }] : [];
+      }),
+    ];
+    try {
+      await trashItems(env, owner, rollbackRefs);
+      await purgeItems(env, owner, rollbackRefs);
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        "Duplicate publication failed and the new copies could not be rolled back.",
+      );
+    }
+    throw error;
   }
 
   // ── Response ──

@@ -35,7 +35,11 @@ import itemsRoutes from "./routes/items";
 import meRoutes from "./routes/me";
 import publicProfileRoutes from "./routes/public-profile";
 import publicShareRoutes from "./routes/public-share";
-import { filePublicationNested, publicationsRoot } from "./routes/publication";
+import {
+  filePublicationNested,
+  folderPublicationNested,
+  publicationsRoot,
+} from "./routes/publication";
 import { ownerSites, sharedSites } from "./routes/render";
 import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/shares";
 import tagsRoutes from "./routes/tags";
@@ -87,6 +91,7 @@ app.route("/shared", sharedSites);
 app.route("/api/files/:id/shares", fileSharesNested);
 app.route("/api/files/:id/publication", filePublicationNested);
 app.route("/api/folders/:id/shares", folderSharesNested);
+app.route("/api/folders/:id/publication", folderPublicationNested);
 
 // /api/* fallthrough — anything reaching here is a method/path miss.
 // We surface 405 vs 404 on a best-effort basis: Hono returns 404 if
@@ -212,7 +217,15 @@ export default {
             ? await loadPublicPublishedItem(env, publicPath.username, publicPath.slug)
             : null;
           if (!item) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
-          return hostedPublicHtml(req, env, renderPublicItemHtml({ item, origin }));
+          return hostedPublicHtml(
+            req,
+            env,
+            renderPublicItemHtml({
+              item,
+              origin,
+              view: parseProfileView(url.searchParams.get("view")),
+            }),
+          );
         }
         const profile = await loadPublicProfile(env, publicPath.username);
         if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);

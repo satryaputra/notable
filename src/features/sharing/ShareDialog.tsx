@@ -81,8 +81,9 @@ export function ShareDialog({
   const canMakePrivate = access.data?.canMakePrivate ?? inherited.length === 0;
   const publication = access.data?.publication ?? null;
   const hosted = config.data?.mode === "hosted";
-  const canPublish = hosted && targetType === "file" && targetKind === "notes";
-  const effectivePublic = access.data?.access === "public" && !!publication;
+  const canPublish =
+    hosted && (targetType === "folder" || (targetType === "file" && targetKind === "notes"));
+  const effectivePublic = access.data?.access === "public";
   const effectiveShare =
     access.data?.access === "share" || !!primary || inherited.length > 0 || effectivePublic;
 
@@ -107,7 +108,8 @@ export function ShareDialog({
     if (create.isPending) return;
     if (effectivePublic) {
       const ok = await confirmDialog({
-        title: "Switch this Note to Share?",
+        title:
+          targetType === "folder" ? "Switch this folder to Share?" : "Switch this Note to Share?",
         description: "The public URL stops working. A new share link is created.",
         confirmLabel: "Switch to Share",
       });
@@ -129,6 +131,51 @@ export function ShareDialog({
 
   async function publishNow() {
     if (!canPublish || publishing) return;
+    if (targetType === "folder") {
+      let preview: Awaited<ReturnType<typeof folders.publicationPreview>>;
+      try {
+        preview = await folders.publicationPreview(targetId);
+      } catch (e) {
+        toast.error(errorMessage(e, "could not load publication scope"));
+        return;
+      }
+      const ok = await confirmDialog({
+        title: "Publish this folder?",
+        description: `This publishes ${preview.descendantFiles} files and ${preview.descendantFolders} folders. Future items added here inherit public access.`,
+        confirmLabel: "Publish folder",
+        destructive: false,
+      });
+      if (!ok) return;
+      let confirmConflicts = false;
+      if (preview.conflicts.length > 0) {
+        const resolve = await confirmDialog({
+          title: "Replace existing share links?",
+          description:
+            "Some items in this folder already have share links. Publishing withdraws those links.",
+          confirmLabel: "Publish and withdraw links",
+        });
+        if (!resolve) return;
+        confirmConflicts = true;
+      }
+      setPublishing(true);
+      try {
+        const published = await folders.publish(targetId, {
+          allowDownload: true,
+          confirm: true,
+          confirmConflicts,
+        });
+        invalidations.shareMutated(qc, targetType, targetId);
+        setChoice("public");
+        setAllowDownload(published.publication.allowDownload);
+        setSlugDraft(published.publication.slug);
+        toast.success("Folder is Public");
+      } catch (e) {
+        toast.error(errorMessage(e, "could not publish this folder"));
+      } finally {
+        setPublishing(false);
+      }
+      return;
+    }
     if (primary || active.length > 0) {
       const ok = await confirmDialog({
         title: "Publish this Note?",
@@ -208,7 +255,10 @@ export function ShareDialog({
       return;
     }
     try {
-      const updated = await files.updatePublication(targetId, { slug: slugDraft, confirm: true });
+      const updated =
+        targetType === "folder"
+          ? await folders.updatePublication(targetId, { slug: slugDraft, confirm: true })
+          : await files.updatePublication(targetId, { slug: slugDraft, confirm: true });
       invalidations.shareMutated(qc, targetType, targetId);
       setSlugDraft(updated.publication.slug);
       toast.success("Public URL updated");
@@ -300,7 +350,11 @@ export function ShareDialog({
                   )}
                 >
                   <div className="font-medium">Public</div>
-                  <div className="text-xs text-muted-foreground">Anyone can read this Note.</div>
+                  <div className="text-xs text-muted-foreground">
+                    {targetType === "folder"
+                      ? "Anyone can browse this folder."
+                      : "Anyone can read this Note."}
+                  </div>
                 </button>
               ) : null}
             </div>
@@ -309,6 +363,13 @@ export function ShareDialog({
               <p className="mt-3 text-sm text-foreground">
                 Inherited access from {inherited.map((g) => g.folderName).join(", ")}. This item
                 stays shared until you move it out of that folder.
+              </p>
+            ) : null}
+
+            {publication?.source === "inherited" ? (
+              <p className="mt-3 text-sm text-foreground">
+                This item is public through a parent folder. Move it out of that folder to change
+                its access.
               </p>
             ) : null}
 
@@ -357,7 +418,7 @@ export function ShareDialog({
                     value={allowDownload}
                     onChange={(next) => {
                       setAllowDownload(next);
-                      void files
+                      void (targetType === "folder" ? folders : files)
                         .updatePublication(targetId, { allowDownload: next })
                         .then(() => invalidations.shareMutated(qc, targetType, targetId))
                         .catch((e) => toast.error(errorMessage(e, "could not update downloads")));

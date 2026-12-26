@@ -392,6 +392,8 @@ function downloadPublicNote(name: string, source: string) {
 function PublicPublishedItemPage({ username, slug }: { username: string; slug: string }) {
   const me = useMe();
   const theme = useTheme();
+  const [search, setSearch] = useSearchParams();
+  const view = search.get("view") === "list" ? "list" : "grid";
   const item = useQuery({
     queryKey: ["public-item", username, slug],
     queryFn: async () => {
@@ -405,11 +407,15 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
         avatarUrl: string;
         name: string;
         kind: string;
+        type: "file" | "folder";
         canonicalPath: string;
         allowDownload: boolean;
         updatedAt: number;
         markdownHtml: string | null;
         markdownSource: string | null;
+        breadcrumbs: Array<{ name: string; slug: string }>;
+        items: PublicProfileItem[];
+        parentPath: string | null;
       };
     },
     retry: false,
@@ -452,6 +458,10 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
 
   const signedIn = Boolean(me.data);
   const downloadHref = `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`;
+  const itemHref = (childSlug: string) =>
+    `/${item.data.username}/${childSlug}${view === "list" ? "?view=list" : ""}`;
+  const folders = (item.data.items ?? []).filter((entry) => entry.type === "folder");
+  const files = (item.data.items ?? []).filter((entry) => entry.type === "file");
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <div className="mx-auto flex h-20 w-[min(1056px,calc(100%-32px))] items-center justify-between gap-4">
@@ -460,12 +470,20 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
         </Link>
         <div className="flex items-center gap-3">
           <Link
-            to={`/${item.data.username}`}
+            to={`/${item.data.username}${view === "list" ? "?view=list" : ""}`}
             className="flex items-center gap-2 text-sm font-medium"
           >
             <img src={item.data.avatarUrl} alt="" className="size-7 rounded-full object-cover" />
             {item.data.username}
           </Link>
+          {item.data.parentPath ? (
+            <Link
+              to={`${item.data.parentPath}${view === "list" ? "?view=list" : ""}`}
+              className="text-sm font-medium"
+            >
+              Back
+            </Link>
+          ) : null}
           <Button
             variant="outline"
             size="sm"
@@ -505,30 +523,158 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
         </div>
       </div>
       <main className="mx-auto w-[min(1056px,calc(100%-32px))] flex-1 py-8">
-        <article className="max-w-[72ch]">
-          <h1 className="text-3xl font-semibold">{item.data.name}</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
-          </p>
-          {item.data.markdownSource ? (
-            <div className="mt-6">
-              <MarkdownPreview
-                source={readerMarkdown(item.data.name, item.data.markdownSource)}
-                dark={theme.resolved === "dark"}
-                fontFamily='"Inter Variable", Inter, system-ui, sans-serif'
-              />
+        {(item.data.breadcrumbs ?? []).length > 0 ? (
+          <nav aria-label="Folder" className="mb-4 text-sm text-muted-foreground">
+            {item.data.breadcrumbs.map((crumb, index) => (
+              <span key={crumb.slug}>
+                {index > 0 ? " / " : null}
+                <Link to={itemHref(crumb.slug)}>{crumb.name}</Link>
+              </span>
+            ))}
+          </nav>
+        ) : null}
+        {item.data.type === "folder" ? (
+          <div>
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h1 className="text-3xl font-semibold">{item.data.name}</h1>
+              <fieldset className="inline-flex rounded-[10px] border border-border bg-card p-0.5">
+                <legend className="sr-only">Collection layout</legend>
+                <button
+                  type="button"
+                  aria-label="Grid view"
+                  aria-current={view === "grid" ? "page" : undefined}
+                  className="grid h-7 w-8 place-items-center rounded-lg text-muted-foreground"
+                  onClick={() => {
+                    const next = new URLSearchParams(search);
+                    next.delete("view");
+                    setSearch(next);
+                  }}
+                >
+                  ▦
+                </button>
+                <button
+                  type="button"
+                  aria-label="List view"
+                  aria-current={view === "list" ? "page" : undefined}
+                  className="grid h-7 w-8 place-items-center rounded-lg text-muted-foreground"
+                  onClick={() => {
+                    const next = new URLSearchParams(search);
+                    next.set("view", "list");
+                    setSearch(next);
+                  }}
+                >
+                  ☰
+                </button>
+              </fieldset>
             </div>
-          ) : item.data.markdownHtml ? (
-            <div
-              className="prose mt-6 max-w-none"
-              // Server-rendered Note HTML is escaped before markup is added.
-              // biome-ignore lint/security/noDangerouslySetInnerHtml: escaped Worker HTML
-              dangerouslySetInnerHTML={{ __html: item.data.markdownHtml }}
-            />
-          ) : (
-            <p className="mt-4 text-muted-foreground">{kindLabel(item.data.kind as never)}</p>
-          )}
-        </article>
+            {(item.data.items ?? []).length === 0 ? (
+              <p className="py-12 text-muted-foreground">No public files yet.</p>
+            ) : view === "list" ? (
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="text-xs text-muted-foreground">
+                    <th className="py-3 font-normal">Name</th>
+                    <th className="py-3 font-normal">Modified</th>
+                    <th className="py-3 font-normal">Size</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(item.data.items ?? []).map((entry) => (
+                    <tr key={entry.slug} className="border-t border-border">
+                      <td className="py-3">
+                        <Link to={itemHref(entry.slug)}>{entry.name}</Link>
+                      </td>
+                      <td className="py-3 text-muted-foreground">{relTime(entry.updatedAt)}</td>
+                      <td className="py-3 text-muted-foreground">
+                        {entry.type === "folder"
+                          ? `${entry.itemCount ?? 0} ${(entry.itemCount ?? 0) === 1 ? "item" : "items"}`
+                          : formatBytes(entry.sizeBytes ?? 0)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="flex flex-col gap-4">
+                {folders.length > 0 ? (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {folders.map((entry) => (
+                      <Link
+                        key={entry.slug}
+                        to={itemHref(entry.slug)}
+                        className="flex items-center gap-3 rounded-[14px] border border-border bg-card px-3 py-2.5"
+                      >
+                        <div>
+                          <div className="text-sm font-medium">{entry.name}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {entry.itemCount ?? 0} {(entry.itemCount ?? 0) === 1 ? "item" : "items"}
+                          </div>
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {files.map((entry) => (
+                    <Link
+                      key={entry.slug}
+                      to={itemHref(entry.slug)}
+                      className="overflow-hidden rounded-[14px] border border-border bg-card"
+                    >
+                      <div className="grid aspect-[16/10] place-items-center border-b border-border bg-sidebar text-xs text-muted-foreground">
+                        {entry.previewUrl ? (
+                          <img
+                            src={entry.previewUrl}
+                            alt=""
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          kindLabel(entry.kind as never)
+                        )}
+                      </div>
+                      <div className="flex items-start justify-between gap-2 p-3">
+                        <div>
+                          <div className="text-sm font-medium">{entry.name}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {kindLabel(entry.kind as never)}
+                          </div>
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {relTime(entry.updatedAt)}
+                        </div>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <article className="max-w-[72ch]">
+            <h1 className="text-3xl font-semibold">{item.data.name}</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
+            </p>
+            {item.data.markdownSource ? (
+              <div className="mt-6">
+                <MarkdownPreview
+                  source={readerMarkdown(item.data.name, item.data.markdownSource)}
+                  dark={theme.resolved === "dark"}
+                  fontFamily='"Inter Variable", Inter, system-ui, sans-serif'
+                />
+              </div>
+            ) : item.data.markdownHtml ? (
+              <div
+                className="prose mt-6 max-w-none"
+                // Server-rendered Note HTML is escaped before markup is added.
+                // biome-ignore lint/security/noDangerouslySetInnerHtml: escaped Worker HTML
+                dangerouslySetInnerHTML={{ __html: item.data.markdownHtml }}
+              />
+            ) : (
+              <p className="mt-4 text-muted-foreground">{kindLabel(item.data.kind as never)}</p>
+            )}
+          </article>
+        )}
       </main>
     </div>
   );

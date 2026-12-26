@@ -531,6 +531,40 @@ export const folders = {
     request<{ ok: true }>(`/api/folders/${id}/shares/${token}`, { method: "DELETE" }),
   makePrivate: (id: string) =>
     request<{ ok: true; access: "private" }>(`/api/folders/${id}/shares`, { method: "DELETE" }),
+  publicationPreview: (id: string) =>
+    request<{
+      confirmRequired: true;
+      futureInheritance: true;
+      descendantFiles: number;
+      descendantFolders: number;
+      conflicts: Array<{
+        targetType: ShareTargetType;
+        targetId: string;
+        name: string;
+        access: "share";
+      }>;
+    }>(`/api/folders/${id}/publication`),
+  publish: (
+    id: string,
+    body: {
+      allowDownload?: boolean;
+      confirm?: boolean;
+      confirmConflicts?: boolean;
+      slug?: string;
+    } = {},
+  ) =>
+    putJson<{ access: "public"; publication: PublicationState }>(
+      `/api/folders/${id}/publication`,
+      body,
+    ),
+  updatePublication: (
+    id: string,
+    body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
+  ) =>
+    patchJson<{ access: "public"; publication: PublicationState }>(
+      `/api/folders/${id}/publication`,
+      body,
+    ),
 };
 
 // ─── Tags ─────────────────────────────────────────────────────────────
@@ -672,8 +706,8 @@ export const files = {
   meta: (id: string) => request<FileMeta>(`/api/files/${id}/meta`),
   rename: (id: string, name: string) => patchJson<FileMeta>(`/api/files/${id}`, { name }),
   /** Move a file. `folderId === null` moves to the root level. */
-  move: (id: string, folderId: string | null) =>
-    patchJson<FileMeta>(`/api/files/${id}`, { folderId }),
+  move: (id: string, folderId: string | null, confirm = false) =>
+    patchJson<FileMeta>(`/api/files/${id}`, { folderId, confirm }),
   setTags: (id: string, tagList: string[]) =>
     putJson<{ id: string; tags: string[]; updatedAt: number }>(`/api/files/${id}/tags`, {
       tags: tagList,
@@ -1040,12 +1074,19 @@ function parseSharedBy(header: string | null): SharedBy | null {
 // batch. Folder operations apply to the whole subtree.
 export const items = {
   /** Move into `targetFolderId` (`null` = root). 409 on a folder cycle. */
-  move: (refs: ItemRef[], targetFolderId: string | null) =>
-    postJson<{ previous: MovePrevious[] }>("/api/items/move", { items: refs, targetFolderId }),
+  move: (refs: ItemRef[], targetFolderId: string | null, confirm = false) =>
+    postJson<{ previous: MovePrevious[] }>("/api/items/move", {
+      items: refs,
+      targetFolderId,
+      confirm,
+    }),
   /** Soft delete (moves to Trash). */
   trash: (refs: ItemRef[]) => postJson<{ trashed: ItemRef[] }>("/api/items/trash", { items: refs }),
-  restore: (refs: ItemRef[]) =>
-    postJson<{ restored: RestoredItem[] }>("/api/items/restore", { items: refs }),
+  restore: (refs: ItemRef[], confirm = false) =>
+    postJson<{ restored: RestoredItem[] }>("/api/items/restore", {
+      items: refs,
+      ...(confirm ? { confirm: true } : {}),
+    }),
   /** Permanently delete already-trashed items. */
   purge: (refs: ItemRef[]) => postJson<{ ok: true }>("/api/items/purge", { items: refs }),
   star: (refs: ItemRef[], starred: boolean) =>

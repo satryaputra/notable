@@ -281,34 +281,77 @@ ${footer()}`;
   return documentShell({ title, description, canonical, origin: opts.origin, body });
 }
 
-export function renderPublicItemHtml(opts: { item: PublicPublishedItem; origin: string }): string {
+function breadcrumbHtml(item: PublicPublishedItem, view: PublicProfileView): string {
+  if (item.breadcrumbs.length === 0) return "";
+  const query = view === "list" ? "?view=list" : "";
+  const links = item.breadcrumbs
+    .map(
+      (crumb) =>
+        `<a href="/${encodeURIComponent(item.username)}/${encodeURIComponent(crumb.slug)}${query}">${escapeHtml(crumb.name)}</a>`,
+    )
+    .join(" / ");
+  return `<nav class="sub" aria-label="Folder">${links}</nav>`;
+}
+
+function folderCollectionHtml(item: PublicPublishedItem, view: PublicProfileView): string {
+  const profile: PublicProfile = {
+    username: item.username,
+    githubId: item.githubId,
+    avatarUrl: item.avatarUrl,
+    canonicalPath: item.canonicalPath,
+    items: item.items,
+  };
+  if (item.items.length === 0) return `<p class="empty">No public files yet.</p>`;
+  return view === "list"
+    ? listItems(profile, view, Date.now())
+    : gridItems(profile, view, Date.now());
+}
+
+export function renderPublicItemHtml(opts: {
+  item: PublicPublishedItem;
+  origin: string;
+  view?: PublicProfileView;
+}): string {
   const title = `${opts.item.name} · ${opts.item.username} · Notable`;
   const description = `${opts.item.name} by ${opts.item.username} on Notable.`;
   const canonical = `${opts.origin}${opts.item.canonicalPath}`;
-  const article = opts.item.markdownHtml
-    ? opts.item.markdownHtml
-    : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`;
+  const view = opts.view ?? "grid";
   const download =
     opts.item.allowDownload && opts.item.kind === "notes"
       ? `<a class="btn btn-outline" href="/api/public/${encodeURIComponent(opts.item.username)}/notes/${encodeURIComponent(opts.item.slug)}/download">Download</a>`
       : "";
+  const back = opts.item.parentPath
+    ? `<a class="btn btn-ghost" href="${escapeHtml(`${opts.item.parentPath}${view === "list" ? "?view=list" : ""}`)}">Back</a>`
+    : "";
+  const content =
+    opts.item.type === "folder"
+      ? `${breadcrumbHtml(opts.item, view)}
+  <h1>${escapeHtml(opts.item.name)}</h1>
+  <div class="views" role="group" aria-label="Collection layout">
+    <a href="${escapeHtml(opts.item.canonicalPath)}" aria-label="Grid view"${view === "grid" ? ' aria-current="page"' : ""}>▦</a>
+    <a href="${escapeHtml(`${opts.item.canonicalPath}?view=list`)}" aria-label="List view"${view === "list" ? ' aria-current="page"' : ""}>☰</a>
+  </div>
+  ${folderCollectionHtml(opts.item, view)}`
+      : `<article>
+    ${breadcrumbHtml(opts.item, view)}
+    <h1>${escapeHtml(opts.item.name)}</h1>
+    <p class="sub">${escapeHtml(kindLabel(opts.item.kind))} · Updated ${escapeHtml(new Date(opts.item.updatedAt).toISOString())}</p>
+    ${opts.item.markdownHtml ? opts.item.markdownHtml : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`}
+  </article>`;
   const body = `${header()}
 <main class="wrap">
   <div class="identity">
     <div class="who">
       <img src="${escapeHtml(opts.item.avatarUrl)}" alt=""/>
-      <h2><a href="/${escapeHtml(opts.item.username)}">${escapeHtml(opts.item.username)}</a></h2>
+      <h2><a href="/${escapeHtml(opts.item.username)}${view === "list" ? "?view=list" : ""}">${escapeHtml(opts.item.username)}</a></h2>
     </div>
     <div class="ctas">
+      ${back}
       <a class="btn btn-outline" href="${escapeHtml(opts.item.canonicalPath)}">Copy link</a>
       ${download}
     </div>
   </div>
-  <article>
-    <h1>${escapeHtml(opts.item.name)}</h1>
-    <p class="sub">${escapeHtml(kindLabel(opts.item.kind))} · Updated ${escapeHtml(new Date(opts.item.updatedAt).toISOString())}</p>
-    ${article}
-  </article>
+  ${content}
 </main>`;
   return documentShell({ title, description, canonical, origin: opts.origin, body });
 }
