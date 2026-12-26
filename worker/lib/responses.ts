@@ -9,6 +9,7 @@
 import { zipSync } from "fflate";
 import { isStaticSiteBlob, r2StaticSiteAssetKey } from "../services/static-site";
 import type { FileBlob, FileKind, FileRow } from "../types";
+import { newId } from "./crypto";
 import { assertNever } from "./util";
 
 export function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -94,13 +95,7 @@ export async function streamFileResponse(
       { headers: fileHeaders(row, opts.includeFolderId) },
     );
   }
-  // Committed saves are stored at a version-scoped key before the D1 row
-  // advances, so a reader that loaded `row` only ever serves bytes from that
-  // exact committed version. Legacy rows and creation/copy paths without a
-  // version-scoped blob fall back to the canonical key.
-  const obj =
-    (await env.R2.get(committedBlobKey(row.id, row.version))) ??
-    (await env.R2.get(r2FileKey(row.id)));
+  const obj = await readCommittedBlob(env, row);
   if (!obj) return errorResponse(404, "file blob missing in R2");
   const headers: Record<string, string> = {
     "content-type": "application/json; charset=utf-8",
@@ -317,11 +312,73 @@ export async function streamRawFile(
 export function r2FileKey(id: string): string {
   return `scenes/${id}.json`;
 }
-// Immutable blob for a single committed row version. A save writes this key
-// with `onlyIf: { etagDoesNotMatch: "*" }`, then commits the D1 version; a
-// failed commit deletes the key without ever touching the live object.
-export function committedBlobKey(id: string, version: number): string {
-  return `committed/${id}/v${version}.json`;
+// Unique, immutable committed blob for one save. A save writes this key
+// before advancing the D1 row and records it in `files.committed_key` in the
+// same CAS commit. Because each attempt gets a fresh key, a failed staging
+// cleanup cannot block subsequent saves; because the row points at the exact
+// object, readers never serve a stale canonical mirror.
+export function stagedCommittedBlobKey(id: string, nonce = newId()): string {
+  return `committed/${id}/${nonce}.json`;
+}
+export function committedBlobPrefix(id: string): string {
+  return `committed/${id}/`;
+}
+export function thumbRecoveryPrefix(id: string): string {
+  return `write-recover/thumbs/${id}/`;
+}
+// Authoritative blob read for a row. Committed saves use `committed_key`;
+// legacy rows, uploads and static-site manifests fall back to the canonical
+// `scenes/{id}.json` object.
+export async function readCommittedBlob(
+  env: { R2: R2Bucket },
+  row: { id: string; committed_key?: string | null },
+): Promise<R2ObjectBody | null> {
+  return (
+    (row.committed_key ? await env.R2.get(row.committed_key) : null) ??
+    (await env.R2.get(r2FileKey(row.id)))
+  );
+}
+// Delete every object under an R2 prefix in bounded batches. Used for
+// complete cleanup of committed blobs and thumbnail recovery snapshots on
+// purge and account deletion.
+export async function deleteKeysWithPrefix(
+  env: { R2: R2Bucket },
+  prefix: string,
+  keep: readonly string[] = [],
+): Promise<string[]> {
+  const keepSet = new Set(keep);
+  const deleted: string[] = [];
+  let cursor: string | undefined;
+  do {
+    let page: Awaited<ReturnType<R2Bucket["list"]>>;
+    try {
+      page = await env.R2.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+    } catch {
+      break;
+    }
+    const keys = page.objects
+      .map((obj: { key: string }) => obj.key)
+      .filter((key) => !keepSet.has(key));
+    for (let i = 0; i < keys.length; i += 1000) {
+      const batch = keys.slice(i, i + 1000);
+      try {
+        await env.R2.delete(batch);
+        deleted.push(...batch);
+      } catch {
+        await Promise.allSettled(batch.map((key) => env.R2.delete(key)));
+      }
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+    if (page.truncated && !cursor) break;
+  } while (cursor);
+  return deleted;
+}
+export async function deleteCommittedBlobs(
+  env: { R2: R2Bucket },
+  id: string,
+  keep: readonly string[] = [],
+): Promise<void> {
+  await deleteKeysWithPrefix(env, committedBlobPrefix(id), keep);
 }
 export function r2ThumbKey(id: string): string {
   return `thumbs/${id}.svg`;

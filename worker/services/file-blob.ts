@@ -14,7 +14,14 @@ import {
   FilePolicyError,
 } from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
-import { committedBlobKey, errorResponse, jsonResponse, r2FileKey } from "../lib/responses";
+import {
+  deleteCommittedBlobs,
+  errorResponse,
+  jsonResponse,
+  r2FileKey,
+  readCommittedBlob,
+  stagedCommittedBlobKey,
+} from "../lib/responses";
 import { assertNever, now } from "../lib/util";
 import type {
   DrawioFileBlob,
@@ -223,14 +230,14 @@ export async function writeR2Blob(
   });
 }
 
-class BlobVersionConflictError extends Error {
+export class FileBlobConflictError extends Error {
   constructor() {
     super("file version changed before commit");
-    this.name = "BlobVersionConflictError";
+    this.name = "FileBlobConflictError";
   }
 }
 
-async function versionMismatchResponse(env: Env, row: FileRow): Promise<Response> {
+export async function versionMismatchResponse(env: Env, row: FileRow): Promise<Response> {
   const tags = await tagsRepo.listForEntity(env, "file", row.id);
   return jsonResponse(
     { error: "version mismatch", current: rowToMeta(row, tags) },
@@ -239,27 +246,28 @@ async function versionMismatchResponse(env: Env, row: FileRow): Promise<Response
 }
 
 // Two-phase commit for an autosave:
-//   1. Claim an immutable, version-scoped R2 key with `etagDoesNotMatch: "*"`
-//      so two saves racing on the same next version cannot overwrite each
-//      other and no anonymous reader ever sees an uncommitted blob.
-//   2. Commit the D1 row with CAS on the measured version and size_bytes.
-//   3. Best-effort mirror to the canonical key for legacy/copy/rename paths.
-// A failed D1 commit deletes the claimed key; the live key and every
-// committed version remain untouched.
+//   1. Claim a unique `committed/<id>/<nonce>.json` object before the D1 row
+//      advances, so no reader sees uncommitted bytes and two saves racing on
+//      the same version cannot overwrite each other's staging object.
+//   2. Commit the D1 row with CAS on the measured version and size_bytes,
+//      recording `committed_key` in the same atomic update.
+//   3. Best-effort mirror to the canonical key for legacy readers, then prune
+//      the superseded committed key and any orphaned staging keys.
+// A failed D1 commit deletes its own staging key; leaving an orphan behind
+// (R2 delete failure) cannot block later saves, which always use a fresh key.
 async function commitFileBlobWrite(
   env: Env,
   row: FileRow,
   body: ArrayBuffer | Uint8Array,
-  patch: { version: number; size_bytes: number; updated_at: number },
+  patch: { version: number; size_bytes: number; updated_at: number; committed_key: string },
 ): Promise<void> {
   const live = r2FileKey(row.id);
   const previousLive = await env.R2.head(live);
-  const committed = committedBlobKey(row.id, patch.version);
-  const claim = await env.R2.put(committed, body, {
+  const claim = await env.R2.put(patch.committed_key, body, {
     httpMetadata: { contentType: "application/json" },
     onlyIf: { etagDoesNotMatch: "*" },
   });
-  if (claim === null) throw new BlobVersionConflictError();
+  if (claim === null) throw new FileBlobConflictError();
   try {
     const updated = await filesRepo.updateMetaIfUnchanged(
       env,
@@ -268,17 +276,21 @@ async function commitFileBlobWrite(
       { version: row.version, size_bytes: row.size_bytes },
       patch,
     );
-    if (!updated) throw new BlobVersionConflictError();
+    if (!updated) throw new FileBlobConflictError();
   } catch (error) {
-    await env.R2.delete(committed).catch(() => {});
+    await env.R2.delete(patch.committed_key).catch(() => {});
     throw error;
   }
+  // Authoritative reads use `committed_key`, so a failed canonical mirror
+  // cannot expose stale bytes to copy, rename, public or owner paths.
   await env.R2.put(live, body, {
     httpMetadata: { contentType: "application/json" },
     ...(previousLive?.etag
       ? { onlyIf: { etagMatches: previousLive.etag } }
       : { onlyIf: { etagDoesNotMatch: "*" } }),
   }).catch(() => {});
+  // Bounded storage: keep only the single authoritative object for this file.
+  await deleteCommittedBlobs(env, row.id, [patch.committed_key]);
 }
 
 // ─── Owner PUT pipeline ─────────────────────────────────────────
@@ -351,9 +363,10 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
             version: nextVersion,
             size_bytes: buf.byteLength,
             updated_at: ts,
+            committed_key: stagedCommittedBlobKey(current.id),
           });
         } catch (error) {
-          if (error instanceof BlobVersionConflictError) {
+          if (error instanceof FileBlobConflictError) {
             const latest = await filesRepo.findById(env, row.owner, row.id);
             return await versionMismatchResponse(env, latest ?? current);
           }
@@ -445,6 +458,7 @@ export async function createFile(
         kind,
         version: 1,
         size_bytes: totalBytes,
+        committed_key: null,
         mime: null,
         has_thumb: false,
         thumb_updated_at: 0,
@@ -529,6 +543,7 @@ export async function createUploadedFile(
       kind: "file",
       version: 1,
       size_bytes: upload.size,
+      committed_key: null,
       mime: upload.mime,
       has_thumb: false,
       thumb_updated_at: 0,
@@ -575,43 +590,114 @@ export async function createUploadedFile(
 // Best-effort: a missing or unparseable blob is left alone (the D1 row
 // remains canonical). Drawio blobs are intentionally left untouched —
 // see the long comment in worker/routes/files.ts.
+//
+// The mirror commits via the same CAS protocol as an autosave: a fresh
+// committed key is claimed, then `files.committed_key` and `size_bytes` are
+// swapped with CAS on version and size_bytes. No committed object is ever
+// overwritten in place, and a concurrent autosave or rename cannot be
+// clobbered.
+export interface MirroredRename {
+  sizeBytes: number;
+  version: number;
+  committedKey: string | null;
+}
+
+async function parseBlobOrNull(obj: R2ObjectBody | null): Promise<FileBlob | null> {
+  if (!obj) return null;
+  try {
+    return JSON.parse(await obj.text()) as FileBlob;
+  } catch {
+    return null;
+  }
+}
+
 export async function mirrorRenameIntoExcalidrawBlob(
   env: Env,
   row: FileRow,
   nextName: string,
-): Promise<number> {
-  if (row.kind !== "excalidraw") return row.size_bytes;
-  const obj = await env.R2.get(r2FileKey(row.id));
-  if (!obj) return row.size_bytes;
-  let parsed: FileBlob | null = null;
-  try {
-    parsed = JSON.parse(await obj.text()) as FileBlob;
-  } catch {
-    parsed = null;
-  }
-  if (!parsed) return row.size_bytes;
-  const excalidraw = parsed as ExcalidrawFileBlob;
-  const nextBlob: FileBlob = {
-    ...excalidraw,
-    appState: { ...(excalidraw.appState ?? {}), name: nextName },
+): Promise<MirroredRename> {
+  const unchanged: MirroredRename = {
+    sizeBytes: row.size_bytes,
+    version: row.version,
+    committedKey: row.committed_key,
   };
-  const encoded = new TextEncoder().encode(JSON.stringify(nextBlob));
-  await assertMemberDocumentSize(env, row.owner, encoded.byteLength, row.size_bytes);
-  await withQuota(
+  if (row.kind !== "excalidraw") return unchanged;
+  const first = await parseBlobOrNull(await readCommittedBlob(env, row));
+  if (!first) return unchanged;
+  const firstEncoded = new TextEncoder().encode(
+    JSON.stringify({
+      ...(first as ExcalidrawFileBlob),
+      appState: { ...((first as ExcalidrawFileBlob).appState ?? {}), name: nextName },
+    } satisfies FileBlob),
+  );
+  await assertMemberDocumentSize(env, row.owner, firstEncoded.byteLength, row.size_bytes);
+  const reservedGrowth = growthBytes(firstEncoded.byteLength, row.size_bytes);
+  return await withQuota(
     env,
     row.owner,
-    { bytes: Math.max(0, encoded.byteLength - row.size_bytes) },
+    { bytes: reservedGrowth },
     async () => {
-      const metadata = { httpMetadata: { contentType: "application/json" } };
-      await env.R2.put(r2FileKey(row.id), encoded, metadata);
-      // Committed reads prefer the version-scoped key when one exists, so the
-      // mirrored name must land there too without bumping the row version.
-      await env.R2.put(committedBlobKey(row.id, row.version), encoded, metadata);
-      if (encoded.byteLength !== row.size_bytes) {
-        await filesRepo.updateMeta(env, row.owner, row.id, { size_bytes: encoded.byteLength });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const current = await filesRepo.findById(env, row.owner, row.id);
+        if (!current) throw new FileBlobConflictError();
+        const parsed = await parseBlobOrNull(await readCommittedBlob(env, current));
+        if (!parsed) {
+          return {
+            sizeBytes: current.size_bytes,
+            version: current.version,
+            committedKey: current.committed_key,
+          };
+        }
+        const excalidraw = parsed as ExcalidrawFileBlob;
+        const encoded = new TextEncoder().encode(
+          JSON.stringify({
+            ...excalidraw,
+            appState: { ...(excalidraw.appState ?? {}), name: nextName },
+          } satisfies FileBlob),
+        );
+        await assertMemberDocumentSize(env, row.owner, encoded.byteLength, current.size_bytes);
+        if (growthBytes(encoded.byteLength, current.size_bytes) > reservedGrowth) {
+          throw new QuotaError(413, "storage quota exceeded");
+        }
+        const live = r2FileKey(current.id);
+        const previousLive = await env.R2.head(live);
+        const key = stagedCommittedBlobKey(current.id);
+        const claim = await env.R2.put(key, encoded, {
+          httpMetadata: { contentType: "application/json" },
+          onlyIf: { etagDoesNotMatch: "*" },
+        });
+        if (claim === null) throw new FileBlobConflictError();
+        let updated: boolean;
+        try {
+          updated = await filesRepo.updateMetaIfUnchanged(
+            env,
+            row.owner,
+            current.id,
+            { version: current.version, size_bytes: current.size_bytes },
+            encoded.byteLength === current.size_bytes
+              ? { committed_key: key }
+              : { committed_key: key, size_bytes: encoded.byteLength },
+          );
+        } catch (error) {
+          await env.R2.delete(key).catch(() => {});
+          throw error;
+        }
+        if (!updated) {
+          await env.R2.delete(key).catch(() => {});
+          continue;
+        }
+        // Best-effort canonical mirror for legacy readers.
+        await env.R2.put(live, encoded, {
+          httpMetadata: { contentType: "application/json" },
+          ...(previousLive?.etag
+            ? { onlyIf: { etagMatches: previousLive.etag } }
+            : { onlyIf: { etagDoesNotMatch: "*" } }),
+        }).catch(() => {});
+        await deleteCommittedBlobs(env, current.id, [key]);
+        return { sizeBytes: encoded.byteLength, version: current.version, committedKey: key };
       }
+      throw new FileBlobConflictError();
     },
     [row.id],
   );
-  return encoded.byteLength;
 }

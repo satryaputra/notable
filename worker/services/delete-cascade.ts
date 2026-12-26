@@ -13,7 +13,13 @@ import { eq } from "drizzle-orm";
 import { getDb, t } from "../db/client";
 import { chunk, inIds } from "../db/filters";
 import * as filesRepo from "../db/repos/files";
-import { r2FileKey, r2ThumbKey } from "../lib/responses";
+import {
+  deleteCommittedBlobs,
+  deleteKeysWithPrefix,
+  r2FileKey,
+  r2ThumbKey,
+  thumbRecoveryPrefix,
+} from "../lib/responses";
 import type { Env, FileKind } from "../types";
 import { deleteAllNoteAttachments } from "./note-attachments";
 import { storageTableReady } from "./quota";
@@ -24,8 +30,10 @@ const R2_DELETE_BATCH = 1000;
 
 /**
  * Best-effort removal of every R2 object owned by the given files: the
- * blob (`scenes/{id}.json`), the thumbnail, note attachment prefixes and
- * — for static sites — the whole `static-sites/{id}/` prefix. When
+ * blob (`scenes/{id}.json`), committed staging blobs (`committed/{id}/`),
+ * thumbnail recovery snapshots (`write-recover/thumbs/{id}/`), the thumbnail,
+ * note attachment prefixes and — for static sites — the whole
+ * `static-sites/{id}/` prefix. When
  * `kind` is unknown the prefixes are listed anyway (a no-op for
  * non-sites/non-notes) so callers can't under-clean.
  *
@@ -44,6 +52,10 @@ export async function deleteFileObjects(
     env.R2.delete(batch).catch(() => Promise.allSettled(batch.map((k) => env.R2.delete(k)))),
   );
   for (const f of files) {
+    // Sweep every committed staging object and thumbnail recovery snapshot,
+    // including orphans left by failed cleanup on earlier saves.
+    tasks.push(deleteCommittedBlobs(env, f.id));
+    tasks.push(deleteKeysWithPrefix(env, thumbRecoveryPrefix(f.id)));
     if (f.kind === undefined || f.kind === "static-site") {
       tasks.push(deleteAllStaticSiteAssets(env, f.id));
     }

@@ -45,12 +45,14 @@ import type { AppEnv } from "../middleware/types";
 import {
   createFile,
   createUploadedFile,
+  FileBlobConflictError,
   MAX_FILE_BYTES,
   MAX_THUMB_BYTES,
   MAX_UPLOAD_BYTES,
   mirrorRenameIntoExcalidrawBlob,
   normalizeImportedExcalidraw,
   putFileBlob,
+  versionMismatchResponse,
 } from "../services/file-blob";
 import {
   getNoteAttachment,
@@ -544,16 +546,33 @@ r.patch("/:id", async (c) => {
   // add a drawio mirror here without first deciding whether the
   // `<diagram>` attr or any host-app metadata should track renames.
   let nextSizeBytes = row.size_bytes;
+  let nextVersion = row.version;
   if (body.name !== undefined && nextName !== row.name) {
-    nextSizeBytes = await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
+    try {
+      const mirrored = await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
+      nextSizeBytes = mirrored.sizeBytes;
+      nextVersion = mirrored.version;
+    } catch (error) {
+      if (error instanceof FileBlobConflictError) {
+        const latest = await filesRepo.findById(c.env, owner, id);
+        return await versionMismatchResponse(c.env, latest ?? row);
+      }
+      throw error;
+    }
   }
 
   const ts = now();
-  await filesRepo.updateMeta(c.env, owner, id, {
-    name: nextName,
-    folder_id: nextFolder,
-    updated_at: ts,
-  });
+  const renamed = await filesRepo.updateMetaIfUnchanged(
+    c.env,
+    owner,
+    id,
+    { version: nextVersion, size_bytes: nextSizeBytes },
+    { name: nextName, folder_id: nextFolder, updated_at: ts },
+  );
+  if (!renamed) {
+    const latest = await filesRepo.findById(c.env, owner, id);
+    return await versionMismatchResponse(c.env, latest ?? row);
+  }
   if (body.folderId !== undefined && body.folderId !== row.folder_id) {
     try {
       await applyMoveInheritance(c.env, owner, [{ type: "file", id }]);
@@ -663,6 +682,7 @@ async function writeThumbWithRollback(
       ).bind(ts, id, owner),
       setFileThumbBytesStatement(env, id, body.byteLength),
     ]);
+    if (hasRecoverCopy) await env.R2.delete(recoverKey).catch(() => {});
   } catch (error) {
     try {
       if (hasRecoverCopy) {

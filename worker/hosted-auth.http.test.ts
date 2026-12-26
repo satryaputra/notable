@@ -1098,8 +1098,9 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
       body: { confirm: true },
     });
     expect(ownerDeletion.status).toBe(202);
-    expect((await request(worker, "/api/me", { host, token: sessionToken("user_alice") })).status)
-      .toBe(401);
+    expect(
+      (await request(worker, "/api/me", { host, token: sessionToken("user_alice") })).status,
+    ).toBe(401);
 
     const protectedOwner = await request(worker, `/api/admin/users/${ids.owner}/deletion`, {
       method: "POST",

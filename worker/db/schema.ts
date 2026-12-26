@@ -329,6 +329,11 @@ export const files = sqliteTable(
       .default("excalidraw"),
     version: integer("version").notNull().default(1),
     size_bytes: integer("size_bytes").notNull().default(0),
+    // Authoritative R2 object for a committed autosave/rename (migration
+    // 0020): `committed/<id>/<nonce>.json`. NULL means a legacy row or a
+    // kind whose manifest lives only at the canonical `scenes/<id>.json`
+    // (uploads and static sites).
+    committed_key: text("committed_key"),
     // Content-Type of a generic uploaded file (`kind = 'file'`); NULL otherwise.
     mime: text("mime"),
     has_thumb: integer("has_thumb", { mode: "boolean" }).notNull().default(false),

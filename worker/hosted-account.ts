@@ -1,7 +1,7 @@
 import { getDb, t } from "./db/client";
 import * as identitiesRepo from "./db/repos/hosted-identities";
 import { resolveDeploymentConfig } from "./deployment";
-import { r2FileKey, r2ThumbKey } from "./lib/responses";
+import { committedBlobPrefix, r2FileKey, r2ThumbKey, thumbRecoveryPrefix } from "./lib/responses";
 import { now } from "./lib/util";
 import { r2NoteAttachmentPrefix } from "./services/note-attachments";
 import { r2StaticSitePrefix } from "./services/static-site";
@@ -182,6 +182,8 @@ async function deleteAccountObjectsBatch(
     keys.add(r2ThumbKey(file.id));
     const prefixes = [
       `write-recover/${file.id}/`,
+      thumbRecoveryPrefix(file.id),
+      committedBlobPrefix(file.id),
       ...(file.kind === "notes" ? [r2NoteAttachmentPrefix(file.id)] : []),
       ...(file.kind === "static-site" ? [r2StaticSitePrefix(file.id)] : []),
     ];
