@@ -20,6 +20,7 @@ import { getDb, t } from "../db/client";
 import { inIds } from "../db/filters";
 import * as foldersRepo from "../db/repos/folders";
 import { MAX_DEPTH } from "../db/repos/folders";
+import { newId } from "../lib/crypto";
 import { checkFolderMove, dedupeByAncestor, type ItemRef, MAX_BULK_ITEMS } from "../lib/items";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { now } from "../lib/util";
@@ -27,10 +28,15 @@ import { requireSession } from "../middleware/auth";
 import type { AppEnv } from "../middleware/types";
 import { DuplicateError, duplicateItems } from "../services/duplicate";
 import { PublicationError } from "../services/publication";
+import { publicationStatement } from "../services/publication-batch";
 import {
+  allocateOwnerSlug,
   applyMoveInheritance,
   assertMoveEligible,
   assertRestoreEligible,
+  hostedMode,
+  listMoveShareConflicts,
+  loadLiveSubtree,
   moveWouldWidenAccess,
   restoreWouldWidenAccess,
 } from "../services/publication-inherit";
@@ -39,6 +45,558 @@ import type { Env, FileRow, FolderRow, MovePreviousPublic } from "../types";
 
 const r = new Hono<AppEnv>();
 type SqliteBatchItem = BatchItem<"sqlite">;
+
+interface MoveScopeRow {
+  type: ItemRef["type"];
+  id: string;
+  parentId: string | null;
+  name: string;
+  updatedAt: number;
+}
+
+interface MoveChainRow {
+  id: string;
+  parentId: string | null;
+  publicationId: string | null;
+  source: string | null;
+  publicationUpdatedAt: number | null;
+  allowDownload: number | null;
+}
+
+interface MovePublicationRow {
+  type: ItemRef["type"];
+  id: string;
+  publicationId: string;
+  slug: string;
+  source: "direct" | "inherited";
+  allowDownload: number;
+  updatedAt: number;
+}
+
+interface MoveShareRow {
+  type: ItemRef["type"];
+  id: string;
+  token: string;
+  permission: "read" | "write";
+  allowDownload: number;
+  label: string | null;
+  createdAt: number;
+  expiresAt: number | null;
+}
+
+interface MoveSnapshot {
+  target: string | null;
+  roots: ItemRef[];
+  scope: MoveScopeRow[];
+  chain: MoveChainRow[];
+  publications: MovePublicationRow[];
+  shares: MoveShareRow[];
+  confirmation: string;
+}
+
+interface MoveInheritedPlan {
+  type: ItemRef["type"];
+  id: string;
+  allowDownload: number;
+  newPublication?: {
+    publicationId: string;
+    slug: string;
+    reclaim: boolean;
+  };
+}
+
+function stableMoveSnapshot(snapshot: Omit<MoveSnapshot, "confirmation">): string {
+  return JSON.stringify(snapshot);
+}
+
+async function moveConfirmation(snapshot: Omit<MoveSnapshot, "confirmation">): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(stableMoveSnapshot(snapshot)),
+  );
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function readMoveSnapshot(
+  env: Env,
+  owner: string,
+  refs: ItemRef[],
+  target: string | null,
+): Promise<MoveSnapshot> {
+  const roots = JSON.stringify(refs);
+  const ts = now();
+  const [scopeRows, chainRows] = await Promise.all([
+    env.DB.prepare(
+      `WITH RECURSIVE roots(type, id) AS (
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id')
+         FROM json_each(?)
+       ),
+       tree(id) AS (
+         SELECT f.id FROM folders f JOIN roots r ON r.type = 'folder' AND r.id = f.id
+         WHERE f.owner = ? AND f.deleted_at IS NULL
+         UNION
+         SELECT f.id FROM folders f JOIN tree t ON f.parent_id = t.id
+         WHERE f.owner = ? AND f.deleted_at IS NULL
+       ),
+       scope(type, id, parent_id, name, updated_at) AS (
+         SELECT 'folder', f.id, f.parent_id, f.name, f.updated_at
+         FROM folders f
+         WHERE f.owner = ? AND f.deleted_at IS NULL
+           AND (f.id IN (SELECT id FROM tree)
+             OR f.id IN (SELECT id FROM roots WHERE type = 'folder'))
+         UNION ALL
+         SELECT 'file', f.id, f.folder_id, f.name, f.updated_at
+         FROM files f
+         WHERE f.owner = ? AND f.deleted_at IS NULL
+           AND (f.id IN (SELECT id FROM roots WHERE type = 'file')
+             OR f.folder_id IN (SELECT id FROM tree))
+       )
+       SELECT type, id, parent_id AS parentId, name, updated_at AS updatedAt
+       FROM scope ORDER BY type, id`,
+    )
+      .bind(roots, owner, owner, owner, owner)
+      .all<MoveScopeRow>(),
+    env.DB.prepare(
+      `WITH RECURSIVE chain(id, parent_id) AS (
+         SELECT id, parent_id FROM folders
+         WHERE owner = ? AND id = ? AND deleted_at IS NULL
+         UNION
+         SELECT f.id, f.parent_id FROM folders f JOIN chain c ON f.id = c.parent_id
+         WHERE f.owner = ? AND f.deleted_at IS NULL
+       )
+       SELECT c.id, c.parent_id AS parentId, p.id AS publicationId, p.source,
+              p.updated_at AS publicationUpdatedAt, p.allow_download AS allowDownload
+       FROM chain c LEFT JOIN hosted_publications p
+         ON p.owner = ? AND p.target_type = 'folder' AND p.target_id = c.id
+       ORDER BY c.id`,
+    )
+      .bind(owner, target, owner, owner)
+      .all<MoveChainRow>(),
+  ]);
+  const scope = scopeRows.results ?? [];
+  const scopeKeys = JSON.stringify(scope.map(({ type, id }) => ({ type, id })));
+  const [publicationRows, shareRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT p.target_type AS type, p.target_id AS id, p.id AS publicationId,
+              p.slug, p.source, p.allow_download AS allowDownload,
+              p.updated_at AS updatedAt
+       FROM hosted_publications p
+       WHERE p.owner = ? AND p.target_type || ':' || p.target_id IN (
+         SELECT json_extract(value, '$.type') || ':' || json_extract(value, '$.id')
+         FROM json_each(?)
+       )
+       ORDER BY p.target_type, p.target_id`,
+    )
+      .bind(owner, scopeKeys)
+      .all<MovePublicationRow>(),
+    env.DB.prepare(
+      `SELECT s.target_type AS type, s.target_id AS id, s.token, s.permission,
+              s.allow_download AS allowDownload, s.label, s.created_at AS createdAt,
+              s.expires_at AS expiresAt
+       FROM shares s
+       WHERE s.owner = ? AND s.revoked_at IS NULL
+         AND (s.expires_at IS NULL OR s.expires_at > ?)
+         AND s.target_type || ':' || s.target_id IN (
+           SELECT json_extract(value, '$.type') || ':' || json_extract(value, '$.id')
+           FROM json_each(?)
+         )
+       ORDER BY s.target_type, s.target_id, s.token`,
+    )
+      .bind(owner, ts, scopeKeys)
+      .all<MoveShareRow>(),
+  ]);
+  const state = {
+    target,
+    roots: [...refs].sort((a, b) => `${a.type}:${a.id}`.localeCompare(`${b.type}:${b.id}`)),
+    scope,
+    chain: chainRows.results ?? [],
+    publications: publicationRows.results ?? [],
+    shares: shareRows.results ?? [],
+  };
+  return { ...state, confirmation: await moveConfirmation(state) };
+}
+
+async function planMoveInheritance(
+  env: Env,
+  owner: string,
+  refs: ItemRef[],
+  target: string | null,
+  snapshot: MoveSnapshot,
+): Promise<MoveInheritedPlan[]> {
+  const scopeByKey = new Map(
+    snapshot.scope.map((row) => [`${row.type}:${row.id}`, row] as const),
+  );
+  const rootKeys = new Set(refs.map((ref) => `${ref.type}:${ref.id}`));
+  const publications = new Map(
+    snapshot.publications.map((row) => [`${row.type}:${row.id}`, row] as const),
+  );
+  const chainById = new Map(snapshot.chain.map((row) => [row.id, row] as const));
+  const desired: MoveInheritedPlan[] = [];
+  for (const item of snapshot.scope) {
+    if (publications.get(`${item.type}:${item.id}`)?.source === "direct") continue;
+    let parentId = rootKeys.has(`${item.type}:${item.id}`) ? target : item.parentId;
+    let grant: MoveChainRow | MovePublicationRow | undefined;
+    const seen = new Set<string>();
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parentPublication = publications.get(`folder:${parentId}`);
+      if (parentPublication?.source === "direct") {
+        grant = parentPublication;
+        break;
+      }
+      const parent = scopeByKey.get(`folder:${parentId}`) ?? chainById.get(parentId);
+      if (!parent) break;
+      if ("source" in parent && parent.source === "direct") {
+        grant = parent;
+        break;
+      }
+      parentId = parent.parentId;
+    }
+    if (grant) {
+      desired.push({
+        type: item.type,
+        id: item.id,
+        allowDownload: grant.allowDownload ?? 1,
+      });
+    }
+  }
+
+  const missing = desired.filter((item) => !publications.has(`${item.type}:${item.id}`));
+  if (!missing.length) return desired;
+
+  const [liveRows, retiredRows] = await Promise.all([
+    env.DB.prepare("SELECT slug FROM hosted_publications WHERE owner = ?")
+      .bind(owner)
+      .all<{ slug: string }>(),
+    env.DB.prepare(
+      `SELECT slug, target_type AS type, target_id AS id FROM hosted_retired_slugs
+       WHERE owner = ? ORDER BY retired_at DESC`,
+    )
+      .bind(owner)
+      .all<{ slug: string; type: ItemRef["type"]; id: string }>(),
+  ]);
+  const liveSlugs = new Set((liveRows.results ?? []).map((row) => row.slug));
+  const taken = new Set([
+    ...liveSlugs,
+    ...(retiredRows.results ?? []).map((row) => row.slug),
+  ]);
+  for (const item of missing) {
+    const scopeItem = scopeByKey.get(`${item.type}:${item.id}`);
+    if (!scopeItem) continue;
+    const retired = (retiredRows.results ?? []).find(
+      (row) => row.type === item.type && row.id === item.id && !liveSlugs.has(row.slug),
+    );
+    const slug =
+      retired?.slug ??
+      (await allocateOwnerSlug(
+        scopeItem.name,
+        item.type === "folder" ? "folder" : "note",
+        null,
+        taken,
+      ));
+    taken.add(slug);
+    item.newPublication = {
+      publicationId: newId(),
+      slug,
+      reclaim: retired !== undefined,
+    };
+  }
+  return desired;
+}
+
+async function moveItemsBatch(
+  env: Env,
+  owner: string,
+  refs: ItemRef[],
+  target: string | null,
+  confirmed: boolean,
+  snapshot: MoveSnapshot,
+  inheritedPlan: MoveInheritedPlan[],
+  revokeShares: boolean,
+  hosted: boolean,
+): Promise<boolean> {
+  const guardKey = `move:${newId()}`;
+  const ts = now();
+  const roots = JSON.stringify(refs);
+  const expectedScope = JSON.stringify(snapshot.scope);
+  const expectedChain = JSON.stringify(snapshot.chain);
+  const expectedPublications = JSON.stringify(snapshot.publications);
+  const expectedShares = JSON.stringify(snapshot.shares);
+  const desired = JSON.stringify(inheritedPlan);
+  const statement = (query: string, values: Record<string, string | number | null>) =>
+    publicationStatement(env, query, values);
+  const statements = [
+    statement(
+      `WITH RECURSIVE roots(type, id) AS (
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id')
+         FROM json_each(:roots)
+       ),
+       tree(id) AS (
+         SELECT f.id FROM folders f JOIN roots r ON r.type = 'folder' AND r.id = f.id
+         WHERE f.owner = :owner AND f.deleted_at IS NULL
+         UNION
+         SELECT f.id FROM folders f JOIN tree t ON f.parent_id = t.id
+         WHERE f.owner = :owner AND f.deleted_at IS NULL
+       ),
+       scope(type, id, parent_id, name, updated_at) AS (
+         SELECT 'folder', f.id, f.parent_id, f.name, f.updated_at
+         FROM folders f
+         WHERE f.owner = :owner AND f.deleted_at IS NULL AND f.id IN (SELECT id FROM tree)
+         UNION ALL
+         SELECT 'file', f.id, f.folder_id, f.name, f.updated_at
+         FROM files f
+         WHERE f.owner = :owner AND f.deleted_at IS NULL
+           AND (f.id IN (SELECT id FROM roots WHERE type = 'file')
+             OR f.folder_id IN (SELECT id FROM tree))
+       ),
+       chain(id, parent_id) AS (
+         SELECT id, parent_id FROM folders
+         WHERE owner = :owner AND id = :target AND deleted_at IS NULL
+         UNION
+         SELECT f.id, f.parent_id FROM folders f JOIN chain c ON f.id = c.parent_id
+         WHERE f.owner = :owner AND f.deleted_at IS NULL
+       ),
+       publications(type, id, publication_id, slug, source, allow_download, updated_at) AS (
+         SELECT p.target_type, p.target_id, p.id, p.slug, p.source, p.allow_download, p.updated_at
+         FROM hosted_publications p JOIN scope s
+           ON p.target_type = s.type AND p.target_id = s.id
+         WHERE p.owner = :owner
+       ),
+       destination_publications(id, source, publication_id, updated_at, allow_download) AS (
+         SELECT p.target_id, p.source, p.id, p.updated_at, p.allow_download
+         FROM hosted_publications p JOIN chain c ON p.target_id = c.id
+         WHERE p.owner = :owner AND p.target_type = 'folder'
+       ),
+       active_shares(type, id, token, permission, allow_download, label, created_at, expires_at) AS (
+         SELECT s.target_type, s.target_id, s.token, s.permission, s.allow_download,
+                s.label, s.created_at, s.expires_at
+         FROM shares s JOIN scope x ON x.type = s.target_type AND x.id = s.target_id
+         WHERE s.owner = :owner AND s.revoked_at IS NULL
+           AND (s.expires_at IS NULL OR s.expires_at > :ts)
+       )
+       INSERT INTO hosted_rate_limits (key, window_start, count)
+       SELECT :guard, :ts, 1
+       WHERE (:target IS NULL OR EXISTS (
+         SELECT 1 FROM folders WHERE owner = :owner AND id = :target AND deleted_at IS NULL
+       ))
+       AND (:hosted = 0 OR :confirmed = 1 OR NOT EXISTS (
+         SELECT 1 FROM destination_publications WHERE source = 'direct'
+       ))
+       AND NOT EXISTS (
+         SELECT type, id, parent_id, name, updated_at FROM scope
+         EXCEPT
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.parentId'), json_extract(value, '$.name'),
+                json_extract(value, '$.updatedAt') FROM json_each(:expectedScope)
+       )
+       AND NOT EXISTS (
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.parentId'), json_extract(value, '$.name'),
+                json_extract(value, '$.updatedAt') FROM json_each(:expectedScope)
+         EXCEPT
+         SELECT type, id, parent_id, name, updated_at FROM scope
+       )
+       AND NOT EXISTS (
+         SELECT c.id, c.parent_id, p.id, p.source, p.updated_at, p.allow_download
+         FROM chain c LEFT JOIN hosted_publications p
+           ON p.owner = :owner AND p.target_type = 'folder' AND p.target_id = c.id
+         EXCEPT
+         SELECT json_extract(value, '$.id'), json_extract(value, '$.parentId'),
+                json_extract(value, '$.publicationId'), json_extract(value, '$.source'),
+                json_extract(value, '$.publicationUpdatedAt'), json_extract(value, '$.allowDownload')
+         FROM json_each(:expectedChain)
+       )
+       AND NOT EXISTS (
+         SELECT json_extract(value, '$.id'), json_extract(value, '$.parentId'),
+                json_extract(value, '$.publicationId'), json_extract(value, '$.source'),
+                json_extract(value, '$.publicationUpdatedAt'), json_extract(value, '$.allowDownload')
+         FROM json_each(:expectedChain)
+         EXCEPT
+         SELECT c.id, c.parent_id, p.id, p.source, p.updated_at, p.allow_download
+         FROM chain c LEFT JOIN hosted_publications p
+           ON p.owner = :owner AND p.target_type = 'folder' AND p.target_id = c.id
+       )
+       AND NOT EXISTS (
+         SELECT type, id, publication_id, slug, source, allow_download, updated_at FROM publications
+         EXCEPT
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.publicationId'), json_extract(value, '$.slug'),
+                json_extract(value, '$.source'), json_extract(value, '$.allowDownload'),
+                json_extract(value, '$.updatedAt') FROM json_each(:expectedPublications)
+       )
+       AND NOT EXISTS (
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.publicationId'), json_extract(value, '$.slug'),
+                json_extract(value, '$.source'), json_extract(value, '$.allowDownload'),
+                json_extract(value, '$.updatedAt') FROM json_each(:expectedPublications)
+         EXCEPT
+         SELECT type, id, publication_id, slug, source, allow_download, updated_at FROM publications
+       )
+       AND NOT EXISTS (
+         SELECT type, id, token, permission, allow_download, label, created_at, expires_at
+         FROM active_shares
+         EXCEPT
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.token'), json_extract(value, '$.permission'),
+                json_extract(value, '$.allowDownload'), json_extract(value, '$.label'),
+                json_extract(value, '$.createdAt'), json_extract(value, '$.expiresAt')
+         FROM json_each(:expectedShares)
+       )
+       AND NOT EXISTS (
+         SELECT json_extract(value, '$.type'), json_extract(value, '$.id'),
+                json_extract(value, '$.token'), json_extract(value, '$.permission'),
+                json_extract(value, '$.allowDownload'), json_extract(value, '$.label'),
+                json_extract(value, '$.createdAt'), json_extract(value, '$.expiresAt')
+         FROM json_each(:expectedShares)
+         EXCEPT
+         SELECT type, id, token, permission, allow_download, label, created_at, expires_at
+         FROM active_shares
+       )`,
+      {
+        roots,
+        owner,
+        target,
+        guard: guardKey,
+        ts,
+        confirmed: confirmed ? 1 : 0,
+        hosted: hosted ? 1 : 0,
+        expectedScope,
+        expectedChain,
+        expectedPublications,
+        expectedShares,
+      },
+    ),
+    statement(
+      `UPDATE files SET folder_id = :target, updated_at = :ts
+       WHERE owner = :owner AND deleted_at IS NULL
+         AND id IN (
+           SELECT json_extract(value, '$.id') FROM json_each(:roots)
+           WHERE json_extract(value, '$.type') = 'file'
+         )
+         AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)`,
+      { target, ts, owner, roots, guard: guardKey },
+    ),
+    statement(
+      `UPDATE folders SET parent_id = :target, updated_at = :ts
+       WHERE owner = :owner AND deleted_at IS NULL
+         AND id IN (
+           SELECT json_extract(value, '$.id') FROM json_each(:roots)
+           WHERE json_extract(value, '$.type') = 'folder'
+         )
+         AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)`,
+      { target, ts, owner, roots, guard: guardKey },
+    ),
+    statement(
+      `INSERT INTO hosted_retired_slugs (owner, slug, target_type, target_id, retired_at)
+       SELECT p.owner, p.slug, p.target_type, p.target_id, :ts
+       FROM hosted_publications p
+       WHERE p.owner = :owner AND p.source = 'inherited'
+         AND :hosted = 1
+         AND p.target_type || ':' || p.target_id IN (
+           SELECT json_extract(value, '$.type') || ':' || json_extract(value, '$.id')
+           FROM json_each(:scope)
+         )
+         AND p.target_type || ':' || p.target_id NOT IN (
+           SELECT json_extract(value, '$.type') || ':' || json_extract(value, '$.id')
+           FROM json_each(:desired)
+         )
+         AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)
+       ON CONFLICT(owner, slug) DO UPDATE SET retired_at = excluded.retired_at`,
+      {
+        owner,
+        ts,
+        hosted: hosted ? 1 : 0,
+        scope: JSON.stringify(snapshot.scope.map(({ type, id }) => ({ type, id }))),
+        desired,
+        guard: guardKey,
+      },
+    ),
+    statement(
+      `DELETE FROM hosted_publications
+       WHERE owner = :owner AND source = 'inherited'
+         AND :hosted = 1
+         AND target_type || ':' || target_id IN (
+           SELECT json_extract(value, '$.type') || ':' || json_extract(value, '$.id')
+           FROM json_each(:scope)
+         )
+         AND target_type || ':' || target_id NOT IN (
+           SELECT json_extract(value, '$.type') || ':' || json_extract(value, '$.id')
+           FROM json_each(:desired)
+         )
+         AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)`,
+      {
+        owner,
+        hosted: hosted ? 1 : 0,
+        scope: JSON.stringify(snapshot.scope.map(({ type, id }) => ({ type, id }))),
+        desired,
+        guard: guardKey,
+      },
+    ),
+    statement(
+      `DELETE FROM hosted_retired_slugs
+       WHERE owner = :owner AND :hosted = 1 AND EXISTS (
+         SELECT 1 FROM json_each(:desired) j
+         WHERE json_extract(j.value, '$.newPublication.reclaim') = 1
+           AND hosted_retired_slugs.slug = json_extract(j.value, '$.newPublication.slug')
+           AND hosted_retired_slugs.target_type = json_extract(j.value, '$.type')
+           AND hosted_retired_slugs.target_id = json_extract(j.value, '$.id')
+       )
+       AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)`,
+      { owner, desired, guard: guardKey, hosted: hosted ? 1 : 0 },
+    ),
+    statement(
+      `INSERT INTO hosted_publications (
+         id, owner, target_type, target_id, slug, allow_download, source,
+         public_pin, public_position, created_at, updated_at
+       )
+       SELECT json_extract(j.value, '$.newPublication.publicationId'), :owner,
+              json_extract(j.value, '$.type'), json_extract(j.value, '$.id'),
+              json_extract(j.value, '$.newPublication.slug'),
+              json_extract(j.value, '$.allowDownload'), 'inherited', NULL, NULL, :ts, :ts
+       FROM json_each(:desired) j
+       WHERE json_extract(j.value, '$.newPublication.publicationId') IS NOT NULL
+         AND :hosted = 1
+         AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)`,
+      { owner, desired, ts, guard: guardKey, hosted: hosted ? 1 : 0 },
+    ),
+    statement(
+      `UPDATE hosted_publications
+       SET allow_download = (
+             SELECT json_extract(j.value, '$.allowDownload') FROM json_each(:desired) j
+             WHERE json_extract(j.value, '$.type') = hosted_publications.target_type
+               AND json_extract(j.value, '$.id') = hosted_publications.target_id
+           ),
+           updated_at = :ts
+       WHERE owner = :owner AND source = 'inherited'
+         AND :hosted = 1
+         AND EXISTS (
+           SELECT 1 FROM json_each(:desired) j
+           WHERE json_extract(j.value, '$.type') = hosted_publications.target_type
+             AND json_extract(j.value, '$.id') = hosted_publications.target_id
+             AND json_extract(j.value, '$.allowDownload') <> hosted_publications.allow_download
+         )
+         AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)`,
+      { owner, desired, ts, guard: guardKey, hosted: hosted ? 1 : 0 },
+    ),
+    ...(revokeShares
+      ? [
+          statement(
+            `UPDATE shares SET revoked_at = :ts
+             WHERE owner = :owner AND revoked_at IS NULL
+               AND (expires_at IS NULL OR expires_at > :ts)
+               AND token IN (
+                 SELECT json_extract(value, '$.token') FROM json_each(:shares)
+               )
+               AND EXISTS (SELECT 1 FROM hosted_rate_limits WHERE key = :guard)`,
+            { owner, ts, shares: expectedShares, guard: guardKey },
+          ),
+        ]
+      : []),
+    statement("DELETE FROM hosted_rate_limits WHERE key = :guard", { guard: guardKey }),
+  ];
+  const results = await env.DB.batch(statements);
+  return (results[0]?.meta.changes ?? 0) === 1;
+}
 
 r.use("*", requireSession);
 
@@ -149,6 +707,80 @@ async function checkTarget(env: Env, owner: string, target: string | null): Prom
 const moveBody = itemsBody.extend({
   targetFolderId: folderTarget,
   confirm: z.boolean().optional(),
+  confirmConflicts: z.boolean().optional(),
+  confirmedConflictIds: z.array(z.string().min(1).max(72)).optional(),
+  confirmation: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+});
+
+r.post("/move/preview", async (c) => {
+  const owner = c.get("session").userId;
+  const body = await parseBody(c.req.raw, itemsBody.extend({ targetFolderId: folderTarget }));
+  if (body instanceof Response) return body;
+  if (!(await checkTarget(c.env, owner, body.targetFolderId))) {
+    return errorResponse(404, "target folder not found");
+  }
+
+  const resolved = await resolveRefs(c.env, owner, body.items, "live");
+  if (resolved instanceof Response) return resolved;
+  const parentOf = await foldersRepo.liveParentMap(c.env, owner);
+  const refs = await dedupe(c.env, owner, body.items, resolved, parentOf);
+  const snapshot = await readMoveSnapshot(c.env, owner, refs, body.targetFolderId);
+  for (const ref of refs) {
+    if (ref.type !== "folder") continue;
+    const problem = checkFolderMove(parentOf, ref.id, body.targetFolderId, MAX_DEPTH);
+    if (problem === "cycle") {
+      return errorResponse(409, "cannot move a folder into itself or its own subfolder");
+    }
+    if (problem === "depth") return errorResponse(400, `max nesting depth is ${MAX_DEPTH}`);
+  }
+
+  try {
+    await assertMoveEligible(c.env, owner, refs, body.targetFolderId);
+  } catch (error) {
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
+
+  const items = refs.map((ref) => ({
+    ...ref,
+    name:
+      ref.type === "file"
+        ? (resolved.files.get(ref.id)?.name ?? "File")
+        : (resolved.folders.get(ref.id)?.name ?? "Folder"),
+  }));
+  const descendants: Array<{ type: "file" | "folder"; id: string; name: string }> = [];
+  for (const ref of refs.filter((item) => item.type === "folder")) {
+    const subtree = await loadLiveSubtree(c.env, owner, ref.id);
+    descendants.push(
+      ...subtree.folders
+        .filter((folder) => folder.id !== ref.id)
+        .map((folder) => ({ type: "folder" as const, id: folder.id, name: folder.name })),
+      ...subtree.files.map((file) => ({ type: "file" as const, id: file.id, name: file.name })),
+    );
+  }
+  const destinationIsPublic =
+    hostedMode(c.env) && snapshot.chain.some((row) => row.source === "direct");
+  const accessWillIncrease = await moveWouldWidenAccess(
+    c.env,
+    owner,
+    refs,
+    body.targetFolderId,
+  );
+  const conflicts = destinationIsPublic
+    ? await listMoveShareConflicts(c.env, owner, refs)
+    : [];
+  return jsonResponse({
+    destinationAccess: destinationIsPublic ? "public" : "private",
+    requiresConfirmation: destinationIsPublic,
+    accessWillIncrease,
+    searchIndexingRisk: destinationIsPublic,
+    items,
+    descendants,
+    descendantFiles: descendants.filter((item) => item.type === "file").length,
+    descendantFolders: descendants.filter((item) => item.type === "folder").length,
+    conflicts,
+    confirmation: snapshot.confirmation,
+  });
 });
 
 r.post("/move", async (c) => {
@@ -177,17 +809,58 @@ r.post("/move", async (c) => {
     if (problem === "depth") return errorResponse(400, `max nesting depth is ${MAX_DEPTH}`);
   }
 
-  try {
-    await assertMoveEligible(c.env, owner, refs, target);
-  } catch (error) {
-    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
-    throw error;
+  const snapshot = await readMoveSnapshot(c.env, owner, refs, target);
+  const currentParents = new Map<string, string | null>();
+  for (const folder of snapshot.scope.filter((item) => item.type === "folder")) {
+    currentParents.set(folder.id, folder.parentId);
   }
-
-  if ((await moveWouldWidenAccess(c.env, owner, refs, target)) && body.confirm !== true) {
+  for (const folder of snapshot.chain) currentParents.set(folder.id, folder.parentId);
+  for (const ref of refs) {
+    if (ref.type !== "folder") continue;
+    const problem = checkFolderMove(currentParents, ref.id, target, MAX_DEPTH);
+    if (problem === "cycle") {
+      return errorResponse(409, "cannot move a folder into itself or its own subfolder");
+    }
+    if (problem === "depth") return errorResponse(400, `max nesting depth is ${MAX_DEPTH}`);
+  }
+  const isHosted = hostedMode(c.env);
+  const destinationIsPublic =
+    isHosted && snapshot.chain.some((row) => row.source === "direct");
+  if (destinationIsPublic) {
+    try {
+      await assertMoveEligible(c.env, owner, refs, target);
+    } catch (error) {
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+  }
+  if (destinationIsPublic && body.confirm !== true) {
     return errorResponse(
       409,
-      "Confirm that moving these items will make them public through the destination folder.",
+      "Confirm moving these items into a folder that grants public access.",
+    );
+  }
+  const conflicts = destinationIsPublic ? await listMoveShareConflicts(c.env, owner, refs) : [];
+  const currentConflictIds = conflicts
+    .map((conflict) => `${conflict.targetType}:${conflict.targetId}`)
+    .sort();
+  const confirmedConflictIds = [...(body.confirmedConflictIds ?? [])].sort();
+  if (
+    conflicts.length > 0 &&
+    (body.confirmConflicts !== true ||
+      currentConflictIds.length !== confirmedConflictIds.length ||
+      currentConflictIds.some((id, index) => id !== confirmedConflictIds[index]))
+  ) {
+    return errorResponse(409, "Confirm which existing Share links will be revoked by this move.");
+  }
+
+  if (
+    (destinationIsPublic && body.confirmation === undefined) ||
+    (body.confirmation !== undefined && body.confirmation !== snapshot.confirmation)
+  ) {
+    return errorResponse(
+      409,
+      "The reviewed move changed; preview the current destination and affected items again.",
     );
   }
 
@@ -195,75 +868,26 @@ r.post("/move", async (c) => {
     type: ref.type,
     id: ref.id,
     parentId:
-      ref.type === "file"
-        ? (resolved.files.get(ref.id)?.folder_id ?? null)
-        : (resolved.folders.get(ref.id)?.parent_id ?? null),
+      snapshot.scope.find((item) => item.type === ref.type && item.id === ref.id)?.parentId ?? null,
   }));
 
-  const fileIds = refs.filter((x) => x.type === "file").map((x) => x.id);
-  const folderIds = refs.filter((x) => x.type === "folder").map((x) => x.id);
-  const ts = now();
-  const db = getDb(c.env);
-  await db.batch([
-    db
-      .update(t.files)
-      .set({ folder_id: target, updated_at: ts })
-      .where(and(eq(t.files.owner, owner), isNull(t.files.deleted_at), inIds(t.files.id, fileIds))),
-    db
-      .update(t.folders)
-      .set({ parent_id: target, updated_at: ts })
-      .where(
-        and(
-          eq(t.folders.owner, owner),
-          isNull(t.folders.deleted_at),
-          inIds(t.folders.id, folderIds),
-        ),
-      ),
-  ]);
-  try {
-    await applyMoveInheritance(c.env, owner, refs);
-  } catch (error) {
-    const rollbackAt = now();
-    const rollback: SqliteBatchItem[] = refs.map((ref) => {
-      const previousParent = previous.find((item) => item.id === ref.id)?.parentId ?? null;
-      if (ref.type === "file") {
-        return db
-          .update(t.files)
-          .set({ folder_id: previousParent, updated_at: rollbackAt })
-          .where(
-            and(
-              eq(t.files.owner, owner),
-              eq(t.files.id, ref.id),
-              target === null ? isNull(t.files.folder_id) : eq(t.files.folder_id, target),
-              isNull(t.files.deleted_at),
-            ),
-          );
-      }
-      return db
-        .update(t.folders)
-        .set({ parent_id: previousParent, updated_at: rollbackAt })
-        .where(
-          and(
-            eq(t.folders.owner, owner),
-            eq(t.folders.id, ref.id),
-            target === null ? isNull(t.folders.parent_id) : eq(t.folders.parent_id, target),
-            isNull(t.folders.deleted_at),
-          ),
-        );
-    });
-    try {
-      if (rollback.length > 0) {
-        await db.batch(rollback as [SqliteBatchItem, ...SqliteBatchItem[]]);
-      }
-      await applyMoveInheritance(c.env, owner, refs);
-    } catch (rollbackError) {
-      throw new AggregateError(
-        [error, rollbackError],
-        "Move publication failed and could not be rolled back.",
-      );
-    }
-    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
-    throw error;
+  const inheritedPlan = isHosted
+    ? await planMoveInheritance(c.env, owner, refs, target, snapshot)
+    : [];
+  if (
+    !(await moveItemsBatch(
+      c.env,
+      owner,
+      refs,
+      target,
+      body.confirm === true,
+      snapshot,
+      inheritedPlan,
+      destinationIsPublic,
+      isHosted,
+    ))
+  ) {
+    return errorResponse(409, "The destination or affected items changed; review the move again.");
   }
   return jsonResponse({ previous });
 });

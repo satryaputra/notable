@@ -190,6 +190,135 @@ async function main() {
   }
 }
 
+async function safeMoveJourney(page, base, check) {
+  const destinationResponse = await page.request.post(`${base}/api/folders`, {
+    data: { name: "Safe move destination" },
+  });
+  const destination = await destinationResponse.json();
+  if (!destinationResponse.ok() || !destination.id) {
+    check("safe move fixture creates destination", false, `status ${destinationResponse.status()}`);
+    return;
+  }
+  const published = await page.request.put(
+    `${base}/api/folders/${destination.id}/publication`,
+    { data: { confirm: true, allowDownload: true } },
+  );
+  const created = await page.request.post(`${base}/api/files`, {
+    data: { name: "Linked move draft", kind: "notes" },
+  });
+  const file = await created.json();
+  if (!published.ok() || !created.ok() || !file.id) {
+    check("safe move fixture creates public destination and Note", false);
+    return;
+  }
+  await page.request.put(`${base}/api/files/${file.id}`, {
+    headers: { "content-type": "application/json" },
+    data: JSON.stringify({
+      kind: "notes",
+      format: "markdown-v1",
+      source: "# Linked move draft\n\nSafe move fixture.",
+    }),
+  });
+  const shared = await page.request.post(`${base}/api/files/${file.id}/shares`, {
+    data: { allowDownload: true },
+  });
+  const share = await shared.json();
+  if (!shared.ok() || !share.token) {
+    check("safe move fixture creates a direct Share link", false);
+    return;
+  }
+
+  await page.goto(`${base}/files`);
+  const source = page.locator(`[data-item-key="file:${file.id}"]`);
+  await source.waitFor();
+  const shareBadge = source.locator('[data-visibility-badge="share"]');
+  check(
+    "All files identifies a Share with an accessible explanation",
+    (await shareBadge.getAttribute("aria-label")) === "Share; anyone with the link can view",
+  );
+
+  const openMoveDialog = async () => {
+    await source.getByRole("button", { name: "More actions for Linked move draft" }).click();
+    await page.getByRole("menuitem", { name: /Move to/ }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    await dialog
+      .getByRole("listbox", { name: "Destination folder" })
+      .getByRole("option")
+      .filter({ hasText: "Safe move destination" })
+      .click();
+    await dialog.getByRole("button", { name: "Move here" }).click();
+    return page.getByRole("alertdialog");
+  };
+
+  const canceled = await openMoveDialog();
+  await canceled.waitFor();
+  check(
+    "move confirmation lists the affected item, conflicting link and indexing risk",
+    (await canceled.innerText()).includes("Linked move draft") &&
+      (await canceled.innerText()).includes("Share links will be revoked") &&
+      (await canceled.innerText()).includes("search engines"),
+  );
+  await canceled.getByRole("button", { name: "Cancel" }).click();
+  await canceled.waitFor({ state: "hidden" });
+  const unchanged = await page.request.get(`${base}/api/files/${file.id}/meta`);
+  const unchangedMeta = await unchanged.json();
+  const workingLink = await page.request.get(`${base}/api/share/${share.token}`);
+  check(
+    "canceling the move leaves the parent and Share link unchanged",
+    unchangedMeta.folderId === null && workingLink.ok(),
+  );
+
+  const confirmed = await openMoveDialog();
+  await confirmed.getByRole("button", { name: "Move and revoke links" }).click();
+  await confirmed.waitFor({ state: "hidden" });
+  const moved = await page.request.get(`${base}/api/files/${file.id}/meta`);
+  const movedMeta = await moved.json();
+  const revokedLink = await page.request.get(`${base}/api/share/${share.token}`);
+  await page.locator(`[data-item-key="file:${file.id}"] [data-visibility-badge="public"]`).waitFor();
+  const publicBadge = page.locator(
+    `[data-item-key="file:${file.id}"] [data-visibility-badge="public"]`,
+  );
+  check(
+    "confirmed move revokes the conflicting link and shows inherited Public access",
+    movedMeta.folderId === destination.id &&
+      revokedLink.status() === 404 &&
+      (await publicBadge.getAttribute("aria-label"))?.includes("Safe move destination"),
+  );
+
+  const dragCreated = await page.request.post(`${base}/api/files`, {
+    data: { name: "Drag move draft", kind: "notes" },
+  });
+  const dragFile = await dragCreated.json();
+  await page.request.put(`${base}/api/files/${dragFile.id}`, {
+    headers: { "content-type": "application/json" },
+    data: JSON.stringify({
+      kind: "notes",
+      format: "markdown-v1",
+      source: "# Drag move draft\n\nDrag fixture.",
+    }),
+  });
+  const dragSource = page.locator(`[data-item-key="file:${dragFile.id}"]`);
+  const dragTarget = page.locator(`[data-item-key="folder:${destination.id}"]`);
+  await dragSource.dragTo(dragTarget);
+  const dragConfirmation = page.getByRole("alertdialog");
+  await dragConfirmation.waitFor();
+  await dragConfirmation.getByRole("button", { name: "Cancel" }).click();
+  await dragConfirmation.waitFor({ state: "hidden" });
+  const stillPrivate = await page.request.get(`${base}/api/files/${dragFile.id}/meta`);
+  check("canceling a drag preview leaves its item at the original parent", (await stillPrivate.json()).folderId === null);
+
+  await dragSource.dragTo(dragTarget);
+  const acceptedDrag = page.getByRole("alertdialog");
+  await acceptedDrag.getByRole("button", { name: "Move and publish" }).click();
+  await acceptedDrag.waitFor({ state: "hidden" });
+  const dragResult = await page.request.get(`${base}/api/files/${dragFile.id}/meta`);
+  check(
+    "dragging private work into a Public folder requires and honors confirmation",
+    (await dragResult.json()).folderId === destination.id,
+  );
+}
+
 async function browserJourney(base, opts) {
   const { check, shotsDir, redactor, lifecycle, clerkFixture } = opts;
   const { chromium } = await import("playwright");
@@ -233,6 +362,7 @@ async function browserJourney(base, opts) {
       access.ok() && accessJson.access === "public" && accessJson.publication?.source === "direct",
     );
     await creatorPage.keyboard.press("Escape");
+    await safeMoveJourney(creatorPage, base, check);
 
     await context.close();
     clerkFixture.setCurrentUser("user_alice");
