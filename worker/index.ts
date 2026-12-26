@@ -47,6 +47,7 @@ import trashRoutes from "./routes/trash";
 import usernameRoutes from "./routes/usernames";
 import { QuotaError, reconcileHostedStorage } from "./services/quota";
 import { purgeExpired } from "./services/trash";
+import { runHostedAccountDeletionCleanup } from "./hosted-account";
 
 const app = new Hono<AppEnv>();
 
@@ -261,6 +262,11 @@ export default {
     );
     ctx.waitUntil(
       reconcileHostedStorage(env).catch((e) => console.error("reconcileHostedStorage failed", e)),
+    );
+    ctx.waitUntil(
+      runHostedAccountDeletionCleanup(env).catch((e) =>
+        console.error("runHostedAccountDeletionCleanup failed", e),
+      ),
     );
   },
 };

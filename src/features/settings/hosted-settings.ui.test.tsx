@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
 import { SidebarUserMenu } from "@/components/shell/SidebarUserMenu";
 import { AdminSection } from "@/features/admin/AdminSection";
+import { HostedAccountRecoveryPage } from "@/features/auth/HostedAccountRecoveryPage";
 import { ThemeProvider } from "@/lib/theme";
 import { ProfileSection } from "./sections/ProfileSection";
 
@@ -16,6 +17,11 @@ const clerkAuth = {
   userId: "user_alice" as string | null,
 };
 let clerkProviderMounted = false;
+const confirmDialogMock = vi.hoisted(() => vi.fn(async () => true));
+
+vi.mock("@/features/dialogs/dialogStore", () => ({
+  confirmDialog: confirmDialogMock,
+}));
 
 vi.mock("@clerk/react", () => ({
   ClerkProvider: ({ children }: { children: ReactNode }) => {
@@ -113,6 +119,17 @@ async function waitForText(text: string) {
   throw new Error(`missing text: ${text}\n${document.body.textContent}`);
 }
 
+async function waitForFetch(path: string) {
+  const started = Date.now();
+  while (Date.now() - started < 4000) {
+    if (fetchMock.mock.calls.some(([input]) => String(input) === path)) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+  throw new Error(`missing fetch: ${path}`);
+}
+
 function hostedConfig() {
   return json({
     mode: "hosted",
@@ -139,6 +156,15 @@ describe("hosted Settings identity", () => {
     fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/api/config")) return hostedConfig();
+      if (url.endsWith("/api/me/deletion")) {
+        return json({
+          requestedAt: 1,
+          recoveryDeadline: Date.UTC(2026, 0, 31),
+        }, 202);
+      }
+      if (url.endsWith("/api/me/deletion/recover")) {
+        return json({ ok: true, suspended: true });
+      }
       return json({ error: "unexpected" }, 500);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -183,6 +209,54 @@ describe("hosted Settings identity", () => {
     expect(container.textContent).not.toContain("alice-notes");
     const avatar = container.querySelector('img[alt="GitHub avatar"]') as HTMLImageElement | null;
     expect(avatar?.src).toBe("https://avatars.githubusercontent.test/u/2002");
+  });
+
+  it("requires confirmation before requesting hosted self-deletion and offers recovery", async () => {
+    await render(<ProfileSection user={hostedAlice} />);
+    await waitForText("Delete account");
+    const requestButton = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Delete account"),
+    );
+    await act(async () => {
+      requestButton?.click();
+    });
+    expect(container.textContent).toContain("Confirm permanent account deletion request?");
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/api/me/deletion"))).toBe(
+      false,
+    );
+
+    const confirmButton = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Confirm deletion"),
+    );
+    await act(async () => {
+      confirmButton?.click();
+    });
+    await waitForFetch("/api/me/deletion");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/me/deletion",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ confirm: true }),
+      }),
+    );
+    expect(container.querySelector('a[href="/account-recovery"]')?.textContent).toContain(
+      "Recover account",
+    );
+  });
+
+  it("uses the signed-in identity to recover without clearing an independent suspension", async () => {
+    await render(<HostedAccountRecoveryPage />);
+    await waitForText("Recover account");
+    const recoverButton = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Recover account"),
+    );
+    await act(async () => {
+      recoverButton?.click();
+    });
+    await waitForFetch("/api/me/deletion/recover");
+    expect(container.textContent).toContain(
+      "Deletion was canceled, but this account is still suspended. Contact the Owner.",
+    );
   });
 });
 
@@ -233,9 +307,17 @@ describe("hosted admin hides invites and promotion", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    confirmDialogMock.mockClear();
+    fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/api/config")) return hostedConfig();
+      if (url.endsWith("/api/admin/users/user-alice-hosted/deletion")) {
+        expect(init?.method).toBe("POST");
+        return json({
+          requestedAt: 1,
+          recoveryDeadline: Date.UTC(2026, 0, 31),
+        }, 202);
+      }
       if (url.includes("/api/admin/users")) {
         return json({
           users: [
@@ -316,6 +398,11 @@ describe("hosted admin hides invites and promotion", () => {
     expect(
       [...container.querySelectorAll("span")].filter((span) => span.textContent === "Owner"),
     ).toHaveLength(1);
+    const ownerActions = container.querySelector(
+      '[aria-label="Actions for satryaputra"]',
+    ) as HTMLButtonElement | null;
+    expect(ownerActions).toBeInstanceOf(HTMLButtonElement);
+    expect(ownerActions?.disabled).toBe(true);
     const avatar = container.querySelector(
       'img[alt="GitHub avatar for alice-notes"]',
     ) as HTMLImageElement | null;
@@ -330,8 +417,28 @@ describe("hosted admin hides invites and promotion", () => {
     expect(
       [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent?.trim()),
     ).toContain("Suspend");
+    const managedDelete = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
+      item.textContent?.includes("Delete account"),
+    );
+    expect(managedDelete).toBeTruthy();
+    await act(async () => {
+      (managedDelete as HTMLElement | undefined)?.click();
+    });
+    await waitForFetch("/api/admin/users/user-alice-hosted/deletion");
+    expect(confirmDialogMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Schedule deletion for alice-notes?",
+        confirmLabel: "Request deletion",
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/admin/users/user-alice-hosted/deletion",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ confirm: true }),
+      }),
+    );
     expect(document.body.textContent).not.toContain("Make admin");
-    expect(document.body.textContent).not.toContain("Delete…");
 
     await act(async () => {
       (actions as HTMLButtonElement | null)?.click();

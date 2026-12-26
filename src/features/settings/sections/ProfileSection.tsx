@@ -2,6 +2,7 @@
 // Hosted members see their GitHub avatar and permanent Notable username.
 
 import { type FormEvent, useId, useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { useChangePassword } from "@/data/auth";
 import { usePublicConfig } from "@/data/config";
 import type { MeResponse, User } from "@/lib/api/client";
+import { auth } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
 import { userDisplayName, userInitials } from "@/lib/user";
 import { SettingsCard } from "../SettingsCard";
@@ -37,6 +39,10 @@ export function ProfileSection({ user }: { user: User | MeResponse }) {
     confirm: "",
   });
   const [errors, setErrors] = useState<Partial<Record<Field | "form", string>>>({});
+  const [confirmDeletion, setConfirmDeletion] = useState(false);
+  const [deletionDeadline, setDeletionDeadline] = useState<number | null>(null);
+  const [deletionError, setDeletionError] = useState<string | null>(null);
+  const [deletionPending, setDeletionPending] = useState(false);
   const ids = { current: useId(), next: useId(), confirm: useId() };
 
   async function submit(e: FormEvent) {
@@ -58,6 +64,20 @@ export function ProfileSection({ user }: { user: User | MeResponse }) {
       setValues({ current: "", next: "", confirm: "" });
     } catch (err) {
       setErrors({ form: errorMessage(err, "could not change password") });
+    }
+  }
+
+  async function requestDeletion() {
+    setDeletionPending(true);
+    setDeletionError(null);
+    try {
+      const result = await auth.requestDeletion();
+      setDeletionDeadline(result.recoveryDeadline);
+      setConfirmDeletion(false);
+    } catch (error) {
+      setDeletionError(errorMessage(error, "could not request account deletion"));
+    } finally {
+      setDeletionPending(false);
     }
   }
 
@@ -125,9 +145,70 @@ export function ProfileSection({ user }: { user: User | MeResponse }) {
       </div>
 
       {hosted ? (
-        <p className="border-t border-border pt-4 text-[13px] text-muted-foreground">
-          This workspace signs in with GitHub. Password changes are not available.
-        </p>
+        <div className="border-t border-border pt-4">
+          <p className="text-[13px] text-muted-foreground">
+            This workspace signs in with GitHub. Password changes are not available.
+          </p>
+          {!user.isAdmin ? (
+            <div className="mt-4 border-t border-border pt-4">
+              <h3 className="text-[13px] font-semibold">Delete account</h3>
+              {deletionDeadline !== null ? (
+                <div className="mt-2 text-[13px] text-muted-foreground">
+                  <p>
+                    Deletion is pending. Sign in with the same GitHub identity and recover by{" "}
+                    {new Date(deletionDeadline).toLocaleDateString()}.
+                  </p>
+                  <Link className="mt-2 inline-block text-primary underline" to="/account-recovery">
+                    Recover account
+                  </Link>
+                </div>
+              ) : (
+                <>
+                  <p className="mt-1 text-[13px] text-muted-foreground">
+                    Your workspace and public links will be hidden immediately. You can recover
+                    with the same verified GitHub identity for 30 days; after cleanup starts,
+                    recovery is no longer possible.
+                  </p>
+                  {confirmDeletion ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-[13px]">Confirm permanent account deletion request?</span>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        disabled={deletionPending}
+                        onClick={() => void requestDeletion()}
+                      >
+                        {deletionPending ? "Requesting…" : "Confirm deletion"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={deletionPending}
+                        onClick={() => setConfirmDeletion(false)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      className="mt-3"
+                      onClick={() => setConfirmDeletion(true)}
+                    >
+                      Delete account…
+                    </Button>
+                  )}
+                  {deletionError ? (
+                    <p role="alert" className="mt-2 text-xs text-destructive">
+                      {deletionError}
+                    </p>
+                  ) : null}
+                </>
+              )}
+            </div>
+          ) : null}
+        </div>
       ) : selfHosted ? (
         <form
           onSubmit={submit}

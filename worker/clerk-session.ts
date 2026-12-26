@@ -17,6 +17,7 @@ import * as usersRepo from "./db/repos/users";
 import { resolveDeploymentConfig } from "./deployment";
 import { isGithubProvider } from "./hosted-identity";
 import { registerHostedMember } from "./hosted-onboarding";
+import { hostedAccountDeletion } from "./hosted-account";
 import {
   consumeHostedRateLimit,
   HOSTED_REGISTRATION_LIMIT,
@@ -146,9 +147,17 @@ async function loadVerifiedGithubAccountOverHttp(
 
 export type HostedAuthFailure = "unauthenticated" | "unlinked" | "forbidden" | "throttled";
 
+export interface HostedSessionOptions {
+  /** Only account recovery may authenticate a deletion-pending identity. */
+  allowPendingDeletion?: boolean;
+  /** Recovery must not clear suspension, but the owner may recover the account. */
+  allowSuspended?: boolean;
+}
+
 export async function validateHostedSession(
   req: Request,
   env: Env,
+  options: HostedSessionOptions = {},
 ): Promise<{ ok: true; session: Session } | { ok: false; reason: HostedAuthFailure }> {
   const deployment = resolveDeploymentConfig(env);
   if (!deployment.ok || deployment.config.mode !== "hosted" || !deployment.config.hostedOrigin) {
@@ -219,7 +228,13 @@ export async function validateHostedSession(
   }
 
   const row = await usersRepo.findById(env, identity.user_id);
-  if (!row || row.disabled) return { ok: false, reason: "unauthenticated" };
+  if (!row || (row.disabled && !options.allowSuspended)) {
+    return { ok: false, reason: "unauthenticated" };
+  }
+  const deletion = await hostedAccountDeletion(env, row.id);
+  if (deletion && !options.allowPendingDeletion) {
+    return { ok: false, reason: "unauthenticated" };
+  }
   const isOwner = githubId === deployment.config.ownerGithubId;
 
   if ((identity.github_login ?? null) !== (githubLogin ?? null)) {

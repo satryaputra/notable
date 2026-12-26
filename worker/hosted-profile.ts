@@ -75,6 +75,7 @@ export interface PublicProfileOwner {
 
 const APP_PATHS = new Set([
   "account",
+  "account-recovery",
   "admin",
   "api",
   "assets",

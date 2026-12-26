@@ -29,6 +29,7 @@ import {
   useAdminUsers,
   useCreateInvite,
   useInvites,
+  useRequestHostedUserDeletion,
   useRevokeInvite,
   useUpdateAdminUser,
 } from "@/data/admin";
@@ -96,6 +97,7 @@ function SubHeading({ title, hint }: { title: string; hint?: string }) {
 function UsersList({ selfId }: { selfId: string }) {
   const users = useAdminUsers();
   const update = useUpdateAdminUser();
+  const requestHostedDeletion = useRequestHostedUserDeletion();
   const config = usePublicConfig();
   const hosted =
     config.data?.mode === "hosted" ||
@@ -118,6 +120,25 @@ function UsersList({ selfId }: { selfId: string }) {
       toast.success(`${verb} ${hosted ? (u.username ?? u.githubLogin ?? u.email) : u.email}`);
     } catch (e) {
       toast.error(errorMessage(e, "update failed"));
+    }
+  }
+
+  async function deleteHosted(u: AdminUser) {
+    const name = u.username ?? u.githubLogin ?? u.email;
+    const ok = await confirmDialog({
+      title: `Schedule deletion for ${name}?`,
+      description:
+        "Access and public links stop immediately. This account can be recovered by the same verified GitHub identity for 30 days; cleanup then permanently removes its content and reserves its username.",
+      confirmLabel: "Request deletion",
+    });
+    if (!ok) return;
+    try {
+      const result = await requestHostedDeletion.mutateAsync(u.id);
+      toast.success(`Deletion requested for ${name}.`, {
+        description: `Recovery is available through ${new Date(result.recoveryDeadline).toLocaleDateString()}.`,
+      });
+    } catch (e) {
+      toast.error(errorMessage(e, "could not request account deletion"));
     }
   }
 
@@ -285,6 +306,18 @@ function UsersList({ selfId }: { selfId: string }) {
                           <DropdownMenuItem variant="destructive" onClick={() => setToDelete(u)}>
                             <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                             Delete…
+                          </DropdownMenuItem>
+                        </>
+                      ) : null}
+                      {hosted && !self ? (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() => void deleteHosted(u)}
+                          >
+                            <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                            Delete account…
                           </DropdownMenuItem>
                         </>
                       ) : null}

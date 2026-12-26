@@ -45,6 +45,14 @@ export function useDeleteAdminUser() {
   });
 }
 
+export function useRequestHostedUserDeletion() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => admin.requestHostedUserDeletion(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.admin.users() }),
+  });
+}
+
 // ─── Invites (admin side) ─────────────────────────────────────────────
 export function useInvites() {
   return useQuery<Invite[], ApiError>({

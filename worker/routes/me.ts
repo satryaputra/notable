@@ -6,14 +6,66 @@ import * as usersRepo from "../db/repos/users";
 import { resolveDeploymentConfig } from "../deployment";
 import { workspaceFileCapabilities } from "../hosted-file-policy";
 import { hostedOnboardingState } from "../hosted-onboarding";
+import {
+  recoverHostedAccount,
+  requestHostedAccountDeletion,
+} from "../hosted-account";
 import { errorResponse, jsonResponse } from "../lib/responses";
-import { requireSession } from "../middleware/auth";
+import { requireHostedRecoverySession, requireSession } from "../middleware/auth";
 import { parseJson } from "../middleware/body";
 import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 import { QuotaError, workspaceUsage } from "../services/quota";
 
 const r = new Hono<AppEnv>();
+
+r.post("/deletion", requireSession, async (c) => {
+  const body = await parseJson<{ confirm?: boolean }>(c);
+  if (body instanceof Response) return body;
+  if (body.confirm !== true) return errorResponse(400, "account deletion confirmation required");
+  const session = c.get("session");
+  try {
+    const deletion = await requestHostedAccountDeletion(c.env, session.userId);
+    return jsonResponse(deletion, { status: 202 });
+  } catch (error) {
+    if (error instanceof Error && error.message === "owner_protected") {
+      return errorResponse(403, "the hosted Owner account cannot be deleted");
+    }
+    if (error instanceof Error && error.message === "user_not_found") {
+      return errorResponse(404, "user not found");
+    }
+    if (error instanceof Error && error.message === "hosted_mode_required") {
+      return errorResponse(403, "hosted account deletion is unavailable");
+    }
+    if (error instanceof Error && error.message === "owner_identity_unconfigured") {
+      return errorResponse(503, "hosted Owner identity is not configured");
+    }
+    if (error instanceof Error && error.message === "cleanup_started") {
+      return errorResponse(409, "permanent account cleanup has started");
+    }
+    throw error;
+  }
+});
+
+r.post("/deletion/recover", requireHostedRecoverySession, async (c) => {
+  const session = c.get("session");
+  try {
+    await recoverHostedAccount(c.env, session.userId);
+    const user = await usersRepo.findById(c.env, session.userId);
+    return jsonResponse({ ok: true, suspended: user?.disabled ?? true });
+  } catch (error) {
+    if (error instanceof Error && error.message === "deletion_not_pending") {
+      return errorResponse(409, "no pending account deletion");
+    }
+    if (
+      error instanceof Error &&
+      (error.message === "cleanup_started" || error.message === "recovery_expired")
+    ) {
+      return errorResponse(409, "account recovery window has ended");
+    }
+    throw error;
+  }
+});
 
 r.get("/", requireSession, async (c) => {
   const session = c.get("session");

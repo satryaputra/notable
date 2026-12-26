@@ -20,6 +20,7 @@ export function currentWorkspaceHomePath(): string {
 
 const HOSTED_APP_PATHS = new Set([
   "account",
+  "account-recovery",
   "admin",
   "dashboard",
   "f",

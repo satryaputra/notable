@@ -22,7 +22,7 @@ import {
 } from "@/lib/hosted-navigation";
 import { AppRoutes } from "./routes";
 
-const PUBLIC_PATHS = ["/login", "/onboarding"] as const;
+const PUBLIC_PATHS = ["/login", "/onboarding", "/account-recovery"] as const;
 const PUBLIC_PREFIXES = ["/share/", "/invite/", "/login/"] as const;
 
 function isPublicPath(pathname: string, mode: DeploymentMode | undefined): boolean {

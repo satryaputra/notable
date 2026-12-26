@@ -887,6 +887,147 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
     ).toBe(200);
   });
 
+  // Proposed #25 HTTP contract: confirmed self-delete/recovery use
+  // POST /api/me/deletion and POST /api/me/deletion/recover; Owner-managed
+  // deletion uses POST /api/admin/users/:id/deletion. The immediate admin
+  // DELETE endpoint remains forbidden as asserted above.
+  it("requests and recovers deletion only for the verified member while preserving suspension", async () => {
+    if (!worker) throw new Error("worker missing");
+    const aliceToken = sessionToken("user_alice");
+    const bobToken = sessionToken("user_bob");
+    const ownerToken = sessionToken("user_owner");
+
+    const created = await request(worker, "/api/files", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: { name: "Account deletion note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const saved = await request(worker, `/api/files/${fileId}`, {
+      method: "PUT",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: {
+        kind: "notes",
+        format: "markdown-v1",
+        source: "# Account deletion note\n\nThis should disappear while deletion is pending.",
+      },
+    });
+    expect(saved.status).toBe(200);
+    const published = await request(worker, `/api/files/${fileId}/publication`, {
+      method: "PUT",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: {},
+    });
+    expect(published.status).toBe(200);
+    expect((await request(worker, "/alice-notes/account-deletion-note", { host })).status).toBe(
+      200,
+    );
+
+    const unconfirmed = await request(worker, "/api/me/deletion", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+    });
+    expect(unconfirmed.status).toBe(400);
+
+    const deletion = await request(worker, "/api/me/deletion", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(deletion.status).toBe(202);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(401);
+    expect((await request(worker, "/alice-notes/account-deletion-note", { host })).status).toBe(
+      404,
+    );
+
+    const bobRecovery = await request(worker, "/api/me/deletion/recover", {
+      method: "POST",
+      host,
+      token: bobToken,
+      headers: { origin },
+    });
+    expect(bobRecovery.status).toBe(409);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(401);
+
+    const suspended = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { disabled: true },
+    });
+    expect(suspended.status).toBe(200);
+    const recovered = await request(worker, "/api/me/deletion/recover", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+    });
+    expect(recovered.status).toBe(200);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(401);
+
+    const restored = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { disabled: false },
+    });
+    expect(restored.status).toBe(200);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(200);
+    expect((await request(worker, "/alice-notes/account-deletion-note", { host })).status).toBe(
+      200,
+    );
+  });
+
+  it("allows confirmed Owner-managed deletion but protects the Owner and forbids member management", async () => {
+    if (!worker) throw new Error("worker missing");
+    const ownerToken = sessionToken("user_owner");
+    const bobToken = sessionToken("user_bob");
+
+    const memberManaged = await request(worker, `/api/admin/users/${ids.bob}/deletion`, {
+      method: "POST",
+      host,
+      token: bobToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(memberManaged.status).toBe(403);
+    expect((await request(worker, "/api/me", { host, token: bobToken })).status).toBe(200);
+
+    const ownerDeletion = await request(worker, `/api/admin/users/${ids.alice}/deletion`, {
+      method: "POST",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(ownerDeletion.status).toBe(202);
+    expect((await request(worker, "/api/me", { host, token: sessionToken("user_alice") })).status)
+      .toBe(401);
+
+    const protectedOwner = await request(worker, `/api/admin/users/${ids.owner}/deletion`, {
+      method: "POST",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(protectedOwner.status).toBe(400);
+    expect((await request(worker, "/api/me", { host, token: ownerToken })).status).toBe(200);
+  });
+
   it("rejects unlinked GitHub identities while registration is closed", async () => {
     if (!worker) throw new Error("worker missing");
     const before = userCount();

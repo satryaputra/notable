@@ -3,7 +3,7 @@ import { useSignIn } from "@clerk/react/legacy";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
 import { usePublicConfig } from "@/data/config";
@@ -138,6 +138,12 @@ export function HostedLoginPage() {
             {signOutFailed ? "Retry sign out" : "Use a different GitHub account"}
           </Button>
         ) : null}
+        <Link
+          to="/account-recovery"
+          className="text-center text-sm text-primary underline underline-offset-4"
+        >
+          Recover an account pending deletion
+        </Link>
       </div>
     </AuthShell>
   );

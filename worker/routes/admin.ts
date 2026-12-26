@@ -16,6 +16,7 @@ import { parseJson, parseJsonOrEmpty } from "../middleware/body";
 import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 import { deleteUserCascade } from "../services/delete-cascade";
+import { requestHostedAccountDeletion } from "../hosted-account";
 import type { UserRow } from "../types";
 import { rowToAdminUserPublic, rowToHostedAdminUserPublic, rowToInvitePublic } from "../types";
 
@@ -94,6 +95,34 @@ r.patch("/users/:id", async (c) => {
   const updated = await usersRepo.findByIdAdmin(c.env, targetId);
   if (!updated) return errorResponse(404, "user not found");
   return jsonResponse(rowToAdminUserPublic(updated));
+});
+
+r.post("/users/:id/deletion", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") {
+    return errorResponse(404, "not found");
+  }
+  const body = await parseJson<{ confirm?: boolean }>(c);
+  if (body instanceof Response) return body;
+  if (body.confirm !== true) return errorResponse(400, "account deletion confirmation required");
+  try {
+    const deletion = await requestHostedAccountDeletion(
+      c.env,
+      c.req.param("id"),
+    );
+    return jsonResponse(deletion, { status: 202 });
+  } catch (error) {
+    if (error instanceof Error && error.message === "owner_protected") {
+      return errorResponse(400, "the hosted Owner account cannot be deleted");
+    }
+    if (error instanceof Error && error.message === "user_not_found") {
+      return errorResponse(404, "user not found");
+    }
+    if (error instanceof Error && error.message === "cleanup_started") {
+      return errorResponse(409, "permanent account cleanup has started");
+    }
+    throw error;
+  }
 });
 
 r.delete("/users/:id", async (c) => {

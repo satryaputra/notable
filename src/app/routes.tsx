@@ -15,6 +15,7 @@ import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import { AppShell } from "@/components/shell/AppShell";
 import { usePublicConfig, useWorkspaceHomePath } from "@/data/config";
 import { HostedOnboardingPage } from "@/features/auth/HostedOnboardingPage";
+import { HostedAccountRecoveryPage } from "@/features/auth/HostedAccountRecoveryPage";
 import { HostedSsoCallbackPage } from "@/features/auth/HostedSsoCallbackPage";
 import { InviteAcceptPage } from "@/features/auth/InviteAcceptPage";
 import { LoginPage } from "@/features/auth/LoginPage";
@@ -55,6 +56,7 @@ export function AppRoutes() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/login/sso-callback" element={<HostedSsoCallbackPage />} />
       <Route path="/onboarding" element={<HostedOnboardingPage />} />
+      <Route path="/account-recovery" element={<HostedAccountRecoveryPage />} />
       <Route path="/invite/:token" element={<InviteAcceptPage />} />
 
       <Route element={<AppShell />}>

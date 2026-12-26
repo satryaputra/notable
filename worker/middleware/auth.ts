@@ -49,6 +49,20 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
+export const requireHostedRecoverySession: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") {
+    return errorResponse(403, "hosted account recovery is unavailable");
+  }
+  const hosted = await validateHostedSession(c.req.raw, c.env, {
+    allowPendingDeletion: true,
+    allowSuspended: true,
+  });
+  if (!hosted.ok) return errorResponse(401, "not authenticated");
+  c.set("session", hosted.session);
+  await next();
+};
+
 export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
   const session = c.get("session");
   if (!session) return errorResponse(401, "not authenticated");

@@ -176,6 +176,39 @@ export const hostedRetiredSlugs = sqliteTable(
   ],
 );
 
+export const hostedAccountDeletions = sqliteTable(
+  "hosted_account_deletions",
+  {
+    user_id: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    request_id: text("request_id").notNull().default(sql`(lower(hex(randomblob(16))))`),
+    requested_at: integer("requested_at").notNull(),
+    recovery_deadline: integer("recovery_deadline").notNull(),
+    cleanup_started_at: integer("cleanup_started_at"),
+    attempts: integer("attempts").notNull().default(0),
+    objects_cursor: text("objects_cursor"),
+    phase: text("phase", {
+      enum: ["pending", "objects_deleted", "clerk_deleted"],
+    })
+      .notNull()
+      .default("pending"),
+  },
+  (t) => [
+    index("hosted_account_deletions_deadline").on(t.recovery_deadline, t.cleanup_started_at),
+    index("hosted_account_deletions_fair_queue").on(
+      t.cleanup_started_at,
+      t.attempts,
+      t.recovery_deadline,
+      t.user_id,
+    ),
+    check(
+      "hosted_account_deletions_phase",
+      sql`${t.phase} IN ('pending', 'objects_deleted', 'clerk_deleted')`,
+    ),
+  ],
+);
+
 // ─── hosted_quota_usage ───────────────────────────────────────────────
 // Per-member revision protects measurements against concurrent writes.
 export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {
