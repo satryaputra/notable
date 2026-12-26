@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
+import { legacyNotesBlob, legacyPasswordHash, seedLegacyWorkspace } from "./test/legacy-seed";
 
 // Upgrade rehearsal for self-hosted data created before migration 0005:
 // existing users/files and legacy share links (including write grants,
@@ -12,8 +13,10 @@ import { type Unstable_DevWorker, unstable_dev } from "wrangler";
 // continue to read with the same settings, without ever restoring write
 // access. All data lives in disposable temp D1/R2 state.
 //
-// The migration is rehearsed against a copy of migrations 0000-0004, then
-// 0005 is applied and the Worker is restarted against the upgraded state.
+// Historical rows are seeded directly against a copy of migrations 0000-0004
+// (the current Worker cannot write to that old schema), then 0005 is applied
+// to verify the real share-permission migration, followed by the remaining
+// migrations before the current Worker reads the upgraded state.
 
 const ROOT = process.cwd();
 const WRANGLER_BIN = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -34,8 +37,10 @@ let tempConfig = "";
 let migrationsDir = "";
 let worker: Unstable_DevWorker | null = null;
 let cookie = "";
+let ownerId = "";
 let fileId = "";
 let folderId = "";
+let nestedFolderId = "";
 let nestedFileId = "";
 let content = "";
 let now = 0;
@@ -206,21 +211,6 @@ function applyMigrations() {
   ]);
 }
 
-function insertShare(row: {
-  token: string;
-  targetType: "file" | "folder";
-  targetId: string;
-  allowDownload: boolean;
-  expiresAt: number | null;
-  revokedAt: number | null;
-  label: string;
-  permission?: "read" | "write";
-}) {
-  sqlRows(
-    `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ('${row.token}', (SELECT id FROM users LIMIT 1), '${row.targetType}', '${row.targetId}', '${row.permission ?? "write"}', ${row.allowDownload ? 1 : 0}, '${row.label}', ${now - 120_000}, ${row.expiresAt ?? "NULL"}, ${row.revokedAt ?? "NULL"}, NULL)`,
-  );
-}
-
 beforeAll(async () => {
   tempRoot = mkdtempSync(path.join(tmpdir(), "notable-upgrade-test-"));
   persistDir = path.join(tempRoot, "state");
@@ -267,131 +257,140 @@ beforeAll(async () => {
     ].join("\n"),
   );
 
-  // Rehearse the pre-0005 self-hosted schema first.
+  // Rehearse the pre-0005 self-hosted schema with faithful historical rows.
+  // Seeding uses only columns from migrations 0000-0004; the current Worker
+  // starts only once the full migration chain has been applied.
   applyMigrations();
-  worker = await startWorker();
-
-  const login = await request(worker, "/api/auth/login", {
-    method: "POST",
-    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-  });
-  expect(login.status).toBe(200);
-  const setCookie = login.headers["set-cookie"];
-  const first = Array.isArray(setCookie) ? setCookie[0] : setCookie;
-  cookie = (first ?? "").split(";")[0];
-
-  const createdFolder = await request(worker, "/api/folders", {
-    method: "POST",
-    cookie,
-    body: { name: "Existing Project" },
-  });
-  expect(createdFolder.status).toBe(200);
-  folderId = (createdFolder.json as { id: string }).id;
-
-  const createdFile = await request(worker, "/api/files", {
-    method: "POST",
-    cookie,
-    body: { name: "Existing Note", kind: "notes", folderId },
-  });
-  expect(createdFile.status).toBe(200);
-  fileId = (createdFile.json as { id: string }).id;
+  ownerId = "upgrade-legacy-owner";
+  folderId = "upgrade-existing-folder";
+  nestedFolderId = "upgrade-nested-folder";
+  fileId = "upgrade-existing-note";
+  nestedFileId = "upgrade-nested-note";
   content = "# Existing note\n\nContent written before migration 0005.";
-  const saved = await request(worker, `/api/files/${fileId}`, {
-    method: "PUT",
-    cookie,
-    body: { kind: "notes", format: "markdown-v1", source: content },
-  });
-  expect(saved.status).toBe(200);
-
-  const nested = await request(worker, "/api/folders", {
-    method: "POST",
-    cookie,
-    body: { name: "Nested", parentId: folderId },
-  });
-  expect(nested.status).toBe(200);
-  const nestedId = (nested.json as { id: string }).id;
-  const createdNestedFile = await request(worker, "/api/files", {
-    method: "POST",
-    cookie,
-    body: { name: "Nested Note", kind: "notes", folderId: nestedId },
-  });
-  expect(createdNestedFile.status).toBe(200);
-  nestedFileId = (createdNestedFile.json as { id: string }).id;
+  const nestedContent = "# Nested note\n\nChild written before migration 0005.";
 
   now = Date.now();
   expires.active = now + 7 * DAY;
   expires.expired = now - 60_000;
   expires.revoked = now + 7 * DAY;
 
-  // New-style read links created through the owner API before the upgrade.
-  const readFile = await request(worker, `/api/files/${fileId}/shares`, {
-    method: "POST",
-    cookie,
-    body: { allowDownload: true, expiresAt: expires.active, label: "read-file" },
-  });
-  expect(readFile.status).toBe(200);
-  tokens.readFile = (readFile.json as { token: string }).token;
-  // Seed the second read grant independently. After #17, a repeated Share
-  // action reuses the active token, so the upgrade rehearsal must not rely
-  // on POST creating a second link on the same file.
-  tokens.noDownloadFile = "upgrade_no_download_token";
-  insertShare({
-    token: tokens.noDownloadFile,
-    targetType: "file",
-    targetId: fileId,
-    allowDownload: false,
-    expiresAt: expires.active,
-    revokedAt: null,
-    label: "no-download",
-    permission: "read",
-  });
-  // Keep the two independently seeded read links alongside five legacy write grants.
-
-  insertShare({
-    token: tokens.legacyWriteFile,
-    targetType: "file",
-    targetId: fileId,
-    allowDownload: true,
-    expiresAt: expires.active,
-    revokedAt: null,
-    label: "legacy-write-file",
-  });
-  insertShare({
-    token: tokens.legacyWriteFolder,
-    targetType: "folder",
-    targetId: folderId,
-    allowDownload: true,
-    expiresAt: expires.active,
-    revokedAt: null,
-    label: "legacy-write-folder",
-  });
-  insertShare({
-    token: tokens.legacyWriteNoDownload,
-    targetType: "file",
-    targetId: fileId,
-    allowDownload: false,
-    expiresAt: expires.active,
-    revokedAt: null,
-    label: "legacy-write-no-download",
-  });
-  insertShare({
-    token: tokens.expired,
-    targetType: "file",
-    targetId: fileId,
-    allowDownload: true,
-    expiresAt: expires.expired,
-    revokedAt: null,
-    label: "legacy-expired",
-  });
-  insertShare({
-    token: tokens.revoked,
-    targetType: "file",
-    targetId: fileId,
-    allowDownload: true,
-    expiresAt: expires.revoked,
-    revokedAt: now - 30_000,
-    label: "legacy-revoked",
-  });
+  // Two independently seeded read links (a repeated Share action after #17
+  // reuses an active token) alongside five legacy write grants.
+  seedLegacyWorkspace(
+    sqlRows,
+    {
+      users: [
+        {
+          id: ownerId,
+          email: ADMIN_EMAIL,
+          passwordHash: legacyPasswordHash(ADMIN_PASSWORD),
+          isAdmin: true,
+        },
+      ],
+      folders: [
+        { id: folderId, owner: ownerId, parentId: null, name: "Existing Project" },
+        { id: nestedFolderId, owner: ownerId, parentId: folderId, name: "Nested" },
+      ],
+      files: [
+        {
+          id: fileId,
+          owner: ownerId,
+          folderId,
+          name: "Existing Note",
+          kind: "notes",
+          sizeBytes: Buffer.byteLength(legacyNotesBlob(content)),
+        },
+        {
+          id: nestedFileId,
+          owner: ownerId,
+          folderId: nestedFolderId,
+          name: "Nested Note",
+          kind: "notes",
+          sizeBytes: Buffer.byteLength(legacyNotesBlob(nestedContent)),
+        },
+      ],
+      shares: [
+        {
+          token: tokens.readFile,
+          owner: ownerId,
+          targetType: "file",
+          targetId: fileId,
+          permission: "read",
+          allowDownload: true,
+          label: "read-file",
+          expiresAt: expires.active,
+          revokedAt: null,
+        },
+        {
+          token: tokens.noDownloadFile,
+          owner: ownerId,
+          targetType: "file",
+          targetId: fileId,
+          permission: "read",
+          allowDownload: false,
+          label: "no-download",
+          expiresAt: expires.active,
+          revokedAt: null,
+        },
+        {
+          token: tokens.legacyWriteFile,
+          owner: ownerId,
+          targetType: "file",
+          targetId: fileId,
+          permission: "write",
+          allowDownload: true,
+          label: "legacy-write-file",
+          expiresAt: expires.active,
+          revokedAt: null,
+        },
+        {
+          token: tokens.legacyWriteFolder,
+          owner: ownerId,
+          targetType: "folder",
+          targetId: folderId,
+          permission: "write",
+          allowDownload: true,
+          label: "legacy-write-folder",
+          expiresAt: expires.active,
+          revokedAt: null,
+        },
+        {
+          token: tokens.legacyWriteNoDownload,
+          owner: ownerId,
+          targetType: "file",
+          targetId: fileId,
+          permission: "write",
+          allowDownload: false,
+          label: "legacy-write-no-download",
+          expiresAt: expires.active,
+          revokedAt: null,
+        },
+        {
+          token: tokens.expired,
+          owner: ownerId,
+          targetType: "file",
+          targetId: fileId,
+          permission: "write",
+          allowDownload: true,
+          label: "legacy-expired",
+          expiresAt: expires.expired,
+          revokedAt: null,
+        },
+        {
+          token: tokens.revoked,
+          owner: ownerId,
+          targetType: "file",
+          targetId: fileId,
+          permission: "write",
+          allowDownload: true,
+          label: "legacy-revoked",
+          expiresAt: expires.revoked,
+          revokedAt: now - 30_000,
+        },
+      ],
+    },
+    now,
+  );
 
   const beforePermissions = sqlRows<{ permission: string; count: number }>(
     "SELECT permission, COUNT(*) AS count FROM shares GROUP BY permission ORDER BY permission",
@@ -400,9 +399,6 @@ beforeAll(async () => {
     { permission: "read", count: 2 },
     { permission: "write", count: 5 },
   ]);
-
-  await worker.stop();
-  worker = null;
 
   // Apply only the new 0005 data migration on the same bindings/state.
   copyMigrations(5);
@@ -416,12 +412,34 @@ beforeAll(async () => {
   const users = sqlRows<{ id: string; email: string }>("SELECT id, email FROM users");
   expect(users).toHaveLength(1);
   expect(users[0]?.email).toBe(ADMIN_EMAIL);
-  expect(users[0]?.id).toBeTruthy();
+  expect(users[0]?.id).toBe(ownerId);
   const files = sqlRows<{ id: string; name: string }>("SELECT id, name FROM files ORDER BY name");
   expect(files.map((f) => f.name)).toEqual(["Existing Note", "Nested Note"]);
 
-  // Restart the new Worker against the upgraded schema and read old URLs.
+  // The current Worker reads every column in its schema, so finish the
+  // additive migrations (including 0020 `files.committed_key`) before boot.
+  copyMigrations(Number.MAX_SAFE_INTEGER);
+  applyMigrations();
+
   worker = await startWorker();
+  const login = await request(worker, "/api/auth/login", {
+    method: "POST",
+    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+  });
+  expect(login.status).toBe(200);
+  const setCookie = login.headers["set-cookie"];
+  const first = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+  cookie = (first ?? "").split(";")[0];
+
+  // Restore the historical canonical R2 blobs through the upgraded Worker.
+  for (const [id, source] of [[fileId, content], [nestedFileId, nestedContent]]) {
+    const saved = await request(worker, `/api/files/${id}`, {
+      method: "PUT",
+      cookie,
+      body: { kind: "notes", format: "markdown-v1", source },
+    });
+    expect(saved.status).toBe(200);
+  }
 }, 180_000);
 
 afterAll(async () => {
