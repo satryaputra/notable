@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setHostedMemberFileRestrictions } from "@/lib/fileCapabilities";
+import {
+  DRAWIO_COMPRESSED_XML,
+  DRAWIO_XML,
+  INVALID_DRAWIO_XML,
+  MARKDOWN_BINARY,
+  MARKDOWN_HTML,
+} from "@/lib/hosted-content-fixtures";
 import { createForJob, prepareJob, writeContent } from "./pipeline";
 import type { PlannedJob } from "./types";
 
@@ -82,33 +89,36 @@ describe("upload pipeline import validation", () => {
     });
   });
 
-  it("lets hosted members import draw.io through the import endpoint in one write", async () => {
+  it("lets hosted members import plain and compressed draw.io in one write", async () => {
     setHostedMemberFileRestrictions(true);
-    const prepared = await prepareJob(
-      job("drawio", "Net.drawio", '<mxfile host="Notable"></mxfile>'),
-    );
-    const created = await createForJob(prepared, "Net", "folder-1");
-    expect(importDocument).toHaveBeenCalledTimes(1);
-    expect(create).not.toHaveBeenCalled();
-    expect(created.written).toBe(true);
-    expect(importDocument.mock.calls[0]?.[1]).toMatchObject({
-      name: "Net",
-      folderId: "folder-1",
-      kind: "drawio",
-    });
+    for (const xml of [DRAWIO_XML, DRAWIO_COMPRESSED_XML]) {
+      importDocument.mockClear();
+      const prepared = await prepareJob(job("drawio", "Net.drawio", xml));
+      const created = await createForJob(prepared, "Net", "folder-1");
+      expect(importDocument).toHaveBeenCalledTimes(1);
+      expect(create).not.toHaveBeenCalled();
+      expect(created.written).toBe(true);
+      expect(importDocument.mock.calls[0]?.[1]).toMatchObject({
+        name: "Net",
+        folderId: "folder-1",
+        kind: "drawio",
+      });
+    }
   });
 
   it("rejects malformed hosted member Markdown and draw.io before any write", async () => {
     setHostedMemberFileRestrictions(true);
-    await expect(
-      prepareJob(job("notes", "site.md", "<!doctype html><html></html>")),
-    ).rejects.toThrow(/HTML|Markdown/i);
-    await expect(
-      prepareJob(job("notes", "binary.md", new Uint8Array([0, 1, 2, 3]))),
-    ).rejects.toThrow(/Markdown/i);
-    await expect(
-      prepareJob(job("drawio", "fake.drawio", "<rss><mxfile></mxfile></rss>")),
-    ).rejects.toThrow(/draw\.io/i);
+    await expect(prepareJob(job("notes", "site.md", MARKDOWN_HTML))).rejects.toThrow(
+      /HTML|Markdown/i,
+    );
+    await expect(prepareJob(job("notes", "binary.md", MARKDOWN_BINARY))).rejects.toThrow(
+      /Markdown/i,
+    );
+    for (const [label, xml] of INVALID_DRAWIO_XML) {
+      await expect(prepareJob(job("drawio", `${label}.drawio`, xml)), label).rejects.toThrow(
+        /draw\.io|Empty/i,
+      );
+    }
     expect(create).not.toHaveBeenCalled();
     expect(importDocument).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
@@ -121,6 +131,9 @@ describe("upload pipeline import validation", () => {
     ).rejects.toThrow(/HTML|Markdown/i);
     await expect(
       prepareJob(job("drawio", "Net.drawio", "<note><mxGraphModel/></note>")),
+    ).rejects.toThrow(/draw\.io/i);
+    await expect(
+      prepareJob(job("drawio", "Net.drawio", DRAWIO_COMPRESSED_XML.slice(0, -40))),
     ).rejects.toThrow(/draw\.io/i);
     expect(save).not.toHaveBeenCalled();
   });

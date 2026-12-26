@@ -6,6 +6,7 @@
 // self-hosted users. The same checks run on create, save, import,
 // attachment upload, copies and nested duplication.
 
+import { isDrawioDocument } from "../src/lib/drawio-xml";
 import { resolveDeploymentConfig } from "./deployment";
 import { errorResponse } from "./lib/responses";
 import { memberQuotaApplies } from "./services/quota";
@@ -66,6 +67,10 @@ export async function memberAttachmentCapBytes(env: Env): Promise<number> {
   return deployment.config.limits.maxAttachmentMb * MB;
 }
 
+function readU16BE(bytes: Uint8Array, offset: number): number {
+  return ((bytes[offset] ?? 0) << 8) | (bytes[offset + 1] ?? 0);
+}
+
 function readU32BE(bytes: Uint8Array, offset: number): number {
   return (
     (((bytes[offset] ?? 0) << 24) |
@@ -86,9 +91,26 @@ function readU32LE(bytes: Uint8Array, offset: number): number {
   );
 }
 
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let crc = n;
+  for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  return crc >>> 0;
+});
+
+function crc32(bytes: Uint8Array, start: number, end: number): number {
+  let crc = 0xffffffff;
+  for (let i = start; i < end; i++) {
+    crc = (CRC_TABLE[(crc ^ (bytes[i] ?? 0)) & 0xff] ?? 0) ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Walk every PNG chunk to an `IEND` terminator, verifying chunk lengths,
+ *  CRCs, the `IHDR` header and at least one `IDAT` payload. Signature-only or
+ *  mid-chunk truncations cannot pass. */
 function isCompletePng(bytes: Uint8Array): boolean {
-  if (bytes.length < 33) return false;
   if (
+    bytes.length < 8 + 25 + 12 ||
     bytes[0] !== 0x89 ||
     bytes[1] !== 0x50 ||
     bytes[2] !== 0x4e ||
@@ -100,26 +122,103 @@ function isCompletePng(bytes: Uint8Array): boolean {
   ) {
     return false;
   }
-  return (
-    readU32BE(bytes, 8) === 13 &&
-    bytes[12] === 0x49 &&
-    bytes[13] === 0x48 &&
-    bytes[14] === 0x44 &&
-    bytes[15] === 0x52
-  );
-}
-
-function isCompleteJpeg(bytes: Uint8Array): boolean {
-  if (bytes.length < 12) return false;
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return false;
-  for (let i = 3; i < bytes.length - 1; i++) {
-    if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) return true;
+  let at = 8;
+  let sawIhdr = false;
+  let sawIdat = false;
+  while (at < bytes.length) {
+    if (at + 12 > bytes.length) return false;
+    const length = readU32BE(bytes, at);
+    const typeAt = at + 4;
+    const dataEnd = typeAt + 4 + length;
+    if (length > bytes.length - at - 12) return false;
+    const type = String.fromCharCode(
+      bytes[typeAt] ?? 0,
+      bytes[typeAt + 1] ?? 0,
+      bytes[typeAt + 2] ?? 0,
+      bytes[typeAt + 3] ?? 0,
+    );
+    if (!/^[A-Za-z]{4}$/.test(type)) return false;
+    if (readU32BE(bytes, dataEnd) !== crc32(bytes, typeAt, dataEnd)) return false;
+    if (!sawIhdr) {
+      if (type !== "IHDR" || length !== 13) return false;
+      if (readU32BE(bytes, typeAt + 4) === 0 || readU32BE(bytes, typeAt + 8) === 0) return false;
+      sawIhdr = true;
+    } else if (type === "IHDR") {
+      return false;
+    }
+    if (type === "IDAT") sawIdat = true;
+    if (type === "IEND") {
+      return length === 0 && sawIhdr && sawIdat && dataEnd + 4 === bytes.length;
+    }
+    at = dataEnd + 4;
   }
   return false;
 }
 
+const JPEG_SOF = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
+
+/** Parse JPEG marker segments through entropy-coded scan data to a final EOI.
+ *  A byte pattern `FF D9` inside truncated scan data is not mistaken for the
+ *  end of the file. */
+function isCompleteJpeg(bytes: Uint8Array): boolean {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  let at = 2;
+  let sawSof = false;
+  let sawSos = false;
+
+  while (at < bytes.length) {
+    if (bytes[at] !== 0xff) return false;
+    let markerAt = at + 1;
+    while (markerAt < bytes.length && bytes[markerAt] === 0xff) markerAt++;
+    if (markerAt >= bytes.length) return false;
+    const marker = bytes[markerAt] ?? 0;
+    at = markerAt + 1;
+    if (marker === 0xd9) return sawSof && sawSos && at === bytes.length;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (marker === 0x00) return false;
+    if (at + 2 > bytes.length) return false;
+    const length = readU16BE(bytes, at);
+    if (length < 2 || at + length > bytes.length) return false;
+    if (JPEG_SOF.has(marker)) {
+      if (length < 8) return false;
+      if (readU16BE(bytes, at + 3) === 0 || readU16BE(bytes, at + 5) === 0) return false;
+      sawSof = true;
+    }
+    if (marker === 0xda) {
+      if (length < 6) return false;
+      sawSos = true;
+      at += length;
+      let scan = at;
+      while (scan < bytes.length) {
+        if (bytes[scan] !== 0xff) {
+          scan++;
+          continue;
+        }
+        let next = scan + 1;
+        while (next < bytes.length && bytes[next] === 0xff) next++;
+        if (next >= bytes.length) return false;
+        const following = bytes[next] ?? 0;
+        if (following === 0x00 || (following >= 0xd0 && following <= 0xd7)) {
+          scan = next + 1;
+          continue;
+        }
+        at = next - 1;
+        break;
+      }
+      if (scan >= bytes.length) return false;
+      continue;
+    }
+    at += length;
+  }
+  return false;
+}
+
+/** Verify the RIFF size matches the byte length, the first chunk is a valid
+ *  VP8/VP8L/VP8X image chunk, and every chunk fits inside the RIFF payload. */
 function isCompleteWebp(bytes: Uint8Array): boolean {
-  if (bytes.length < 20) return false;
+  if (bytes.length < 30) return false;
   if (
     bytes[0] !== 0x52 ||
     bytes[1] !== 0x49 ||
@@ -132,10 +231,46 @@ function isCompleteWebp(bytes: Uint8Array): boolean {
   ) {
     return false;
   }
-  const chunk = String.fromCharCode(bytes[12] ?? 0, bytes[13] ?? 0, bytes[14] ?? 0, bytes[15] ?? 0);
-  if (chunk !== "VP8 " && chunk !== "VP8L" && chunk !== "VP8X") return false;
-  const chunkSize = readU32LE(bytes, 16);
-  return chunkSize > 0 && 20 + chunkSize <= bytes.length;
+  const riffEnd = 8 + readU32LE(bytes, 4);
+  if (riffEnd !== bytes.length) return false;
+  let at = 12;
+  let first = true;
+  let sawImage = false;
+  while (at < riffEnd) {
+    if (at + 8 > riffEnd) return false;
+    const chunk = String.fromCharCode(
+      bytes[at] ?? 0,
+      bytes[at + 1] ?? 0,
+      bytes[at + 2] ?? 0,
+      bytes[at + 3] ?? 0,
+    );
+    const size = readU32LE(bytes, at + 4);
+    const dataAt = at + 8;
+    const paddedEnd = dataAt + size + (size & 1);
+    if (paddedEnd > riffEnd) return false;
+    if (first && chunk !== "VP8 " && chunk !== "VP8L" && chunk !== "VP8X") return false;
+    if (chunk === "VP8X") {
+      if (!first || size !== 10) return false;
+    } else if (chunk === "VP8 " || chunk === "VP8L") {
+      if (sawImage) return false;
+      if (chunk === "VP8 ") {
+        if (
+          size < 10 ||
+          bytes[dataAt + 3] !== 0x9d ||
+          bytes[dataAt + 4] !== 0x01 ||
+          bytes[dataAt + 5] !== 0x2a
+        ) {
+          return false;
+        }
+      } else if (size < 5 || bytes[dataAt] !== 0x2f) {
+        return false;
+      }
+      sawImage = true;
+    }
+    first = false;
+    at = paddedEnd;
+  }
+  return sawImage;
 }
 
 export function sniffSupportedImage(
@@ -318,32 +453,7 @@ export function validateImportedMarkdown(bytes: Uint8Array): string | null {
   return validateMemberMarkdownSource(text);
 }
 
-export function isDrawioDocument(xml: string): boolean {
-  let rest = xml.replace(/^\uFEFF/, "");
-  for (;;) {
-    rest = rest.trimStart();
-    if (rest.startsWith("<?")) {
-      const end = rest.indexOf("?>");
-      if (end === -1) return false;
-      rest = rest.slice(end + 2);
-      continue;
-    }
-    if (rest.startsWith("<!--")) {
-      const end = rest.indexOf("-->");
-      if (end === -1) return false;
-      rest = rest.slice(end + 3);
-      continue;
-    }
-    if (/^<!DOCTYPE\b/i.test(rest)) {
-      const end = rest.indexOf(">");
-      if (end === -1) return false;
-      rest = rest.slice(end + 1);
-      continue;
-    }
-    break;
-  }
-  return /^<mxfile(?:\s|>|\/)/.test(rest) || /^<mxGraphModel(?:\s|>|\/)/.test(rest);
-}
+export { isDrawioDocument };
 
 export function validateImportedDrawio(xml: string): string | null {
   if (!xml.trim()) return "empty diagram";

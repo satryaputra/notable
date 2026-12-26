@@ -322,9 +322,29 @@ const PNG_1X1 = Buffer.from(
   "base64",
 );
 
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** A real PNG padded to an exact byte size with an ancillary chunk before IEND. */
 function pngBytes(size: number): Buffer {
   if (size <= PNG_1X1.byteLength) return PNG_1X1.subarray(0, size);
-  return Buffer.concat([PNG_1X1, Buffer.alloc(size - PNG_1X1.byteLength)]);
+  const padLength = size - PNG_1X1.byteLength - 12;
+  if (padLength < 0) throw new Error(`cannot build a valid PNG of ${size} bytes`);
+  const type = Buffer.from("padt", "ascii");
+  const data = Buffer.alloc(padLength);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(padLength, 0);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([type, data])), 0);
+  const pad = Buffer.concat([length, type, data, crc]);
+  const iend = PNG_1X1.subarray(PNG_1X1.byteLength - 12);
+  return Buffer.concat([PNG_1X1.subarray(0, PNG_1X1.byteLength - 12), pad, iend]);
 }
 
 function seedUser(id: string, email: string, admin: boolean, persist = persistDir): void {
