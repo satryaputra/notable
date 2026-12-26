@@ -211,7 +211,7 @@ async function prepareAttachments(
   for (const attachment of attachments) {
     await assertMemberAttachmentSize(env, recipient, attachment.sizeBytes);
     const obj = await env.R2.get(r2NoteAttachmentKey(sourceNoteId, attachment.id));
-    if (!obj) continue;
+    if (!obj) throw new PublicDuplicateError(409, "Source attachment changed during duplication");
     const bytes = new Uint8Array(await obj.arrayBuffer());
     try {
       await assertMemberSupportedImage(env, recipient, bytes, attachment.mime);
@@ -264,7 +264,7 @@ function guardedInsertStatements(
        JOIN users su ON su.id = src.owner
        LEFT JOIN hosted_account_deletions sd ON sd.user_id = su.id
        WHERE src.id = ? AND src.owner = ? AND src.deleted_at IS NULL
-         AND src.kind IN ('notes', 'excalidraw', 'drawio')
+         AND src.version = ? AND src.kind IN ('notes', 'excalidraw', 'drawio')
          AND su.disabled = 0 AND sd.user_id IS NULL
          AND (p.source = 'direct' OR EXISTS (
            WITH RECURSIVE ancestors(id, parent_id) AS (
@@ -306,6 +306,7 @@ function guardedInsertStatements(
     source.slug,
     source.file.id,
     source.owner,
+    source.file.version,
     recipient,
     recipient,
     row.name,

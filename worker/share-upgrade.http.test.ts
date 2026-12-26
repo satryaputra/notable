@@ -432,7 +432,10 @@ beforeAll(async () => {
   cookie = (first ?? "").split(";")[0];
 
   // Restore the historical canonical R2 blobs through the upgraded Worker.
-  for (const [id, source] of [[fileId, content], [nestedFileId, nestedContent]]) {
+  for (const [id, source] of [
+    [fileId, content],
+    [nestedFileId, nestedContent],
+  ]) {
     const saved = await request(worker, `/api/files/${id}`, {
       method: "PUT",
       cookie,

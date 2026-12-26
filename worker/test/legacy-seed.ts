@@ -14,7 +14,7 @@ import { pbkdf2Sync, randomBytes } from "node:crypto";
 export function legacyPasswordHash(password: string): string {
   const salt = randomBytes(16);
   const derived = pbkdf2Sync(password, salt, 100_000, 32, "sha256");
-  return `pbkdf2$sha256$100000$${salt.toString("base64url")}$${derived.toString("base64url")}`;
+  return `pbkdf2$sha256$100000$${Buffer.from(salt).toString("base64url")}$${Buffer.from(derived).toString("base64url")}`;
 }
 
 /** Canonical pre-0020 notes blob (`scenes/<id>.json`). */

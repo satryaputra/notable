@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createSign, generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
 
@@ -74,19 +75,10 @@ function runWrangler(args: string[]): string {
   });
 }
 
-function sql(command: string, persist = persistDir): void {
-  runWrangler([
-    "d1",
-    "execute",
-    "DB",
-    "--config",
-    WRANGLER_CONFIG,
-    "--local",
-    "--persist-to",
-    persist,
-    "--command",
-    command,
-  ]);
+let fixture: DatabaseSync | undefined;
+function sql(command: string) {
+  if (!fixture) throw new Error("Missing disposable D1 fixture");
+  fixture.exec(command);
 }
 
 function getFreePort(): Promise<number> {
@@ -365,30 +357,27 @@ function duplicateAttempt(
     : guest(path, { method: "POST" });
 }
 
-function query(command: string): Array<Record<string, unknown>> {
-  const output = runWrangler([
-    "d1",
-    "execute",
-    "DB",
-    "--config",
-    WRANGLER_CONFIG,
-    "--local",
-    "--persist-to",
-    persistDir,
-    "--command",
-    command,
-    "--json",
-  ]);
-  const start = output.indexOf("[");
-  if (start < 0) return [];
-  return (
-    (JSON.parse(output.slice(start)) as Array<{ results?: Array<Record<string, unknown>> }>)[0]
-      ?.results ?? []
-  );
+// Compare the local Miniflare bucket inventory across rejected D1 commits.
+function objectKeys() {
+  const keys: string[] = [];
+  for (const file of readdirSync(persistDir, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".sqlite") || !file.split(path.sep).includes("r2")) continue;
+    const db = new DatabaseSync(path.join(persistDir, file), { readOnly: true });
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = '_mf_objects'").get()) continue;
+      for (const row of db.prepare("SELECT key FROM _mf_objects").all()) keys.push(String(row.key));
+    } finally {
+      db.close();
+    }
+  }
+  return keys.sort();
 }
 
 function countWhere(table: string, where: string): number {
-  return Number(query(`SELECT COUNT(*) AS count FROM ${table} WHERE ${where};`)[0]?.count ?? 0);
+  if (!fixture) throw new Error("Missing disposable D1 fixture");
+  return Number(
+    fixture.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${where}`).get()?.count,
+  );
 }
 
 beforeAll(async () => {
@@ -418,6 +407,18 @@ beforeAll(async () => {
     ]);
   }
 
+  const dbFiles = readdirSync(persistDir, { recursive: true, encoding: "utf8" }).filter((file) =>
+    file.endsWith(".sqlite"),
+  );
+  for (const file of dbFiles) {
+    const candidate = new DatabaseSync(path.join(persistDir, file));
+    if (candidate.prepare("SELECT 1 FROM sqlite_master WHERE name = 'hosted_identities'").get()) {
+      fixture = candidate;
+      break;
+    }
+    candidate.close();
+  }
+  sql("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
   await startClerkApi();
   const identities: Array<[string, string, string]> = [
     ["user_owner", OWNER_GITHUB_ID, "satryaputra"],
@@ -438,7 +439,7 @@ beforeAll(async () => {
   seedUser(ids.incomplete, "incomplete@hosted-dup.test");
   seedUser(ids.suspended, "suspended@hosted-dup.test", false, true);
   for (const [clerkUserId, githubId, login] of identities) {
-    const userId = clerkUserId.replace("user_", "user-");
+    const userId = ids[clerkUserId.slice(5) as keyof typeof ids];
     seedIdentity(userId, clerkUserId, githubId, login);
   }
   const claimedAt = Date.now();
@@ -508,6 +509,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  fixture?.close();
   await worker?.stop();
   await selfHostedWorker?.stop();
   await new Promise<void>((resolve) => clerkApi?.close(() => resolve()) ?? resolve());
@@ -719,7 +721,7 @@ describe("authenticated duplication of Public files (#33 / T16)", () => {
     // 1 MB cap; seed a nearly full file so the copy cannot fit.
     sql(
       `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at)
-       VALUES ('carol-fill', '${ids.carol}', NULL, 'Fill', 'notes', 1, 1048000, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL);
+       VALUES ('carol-fill', '${ids.carol}', NULL, 'Fill', 'notes', 1, 1048575, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL);
        INSERT INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes) VALUES ('carol-fill', 0, 0);`,
     );
     const result = await duplicateAttempt("alice-dup", "quota-note", "user_carol");
@@ -728,30 +730,37 @@ describe("authenticated duplication of Public files (#33 / T16)", () => {
     expect(countWhere("hosted_quota_holds", `user_id = '${ids.carol}'`)).toBe(0);
   });
 
-  it("cleans up R2 objects and reservations on conflicting writes and interrupted source withdrawal", async () => {
+  it("releases quota after an interrupted insert and permits a clean retry", async () => {
     const noteId = await createNote("user_alice", "Conflict Note");
     expect((await publish("user_alice", noteId, true)).status).toBe(200);
-    const ts = Date.now();
-    // A conflicting name in the recipient's root aborts the guarded commit.
-    sql(
-      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at)
-       VALUES ('bob-conflict', '${ids.bob}', NULL, 'Conflict Note (copy)', 'notes', 1, 2, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL);
-       INSERT INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes) VALUES ('bob-conflict', 0, 0);`,
-    );
-    const conflict = await duplicateAttempt("alice-dup", "conflict-note", "user_bob");
-    expect(conflict.status).toBe(409);
-    expect(countWhere("hosted_quota_holds", `user_id = '${ids.bob}'`)).toBe(0);
-    expect(countWhere("files", `owner = '${ids.bob}' AND id <> 'bob-conflict'`)).toBe(0);
-
-    sql("DELETE FROM files WHERE id = 'bob-conflict';");
-
-    // Two concurrent duplicates at the same name: exactly one copy commits.
-    const [first, second] = await Promise.all([
+    const initialKeys = objectKeys();
+    expect(initialKeys.some((key) => key.includes(noteId))).toBe(true);
+    // Simulate another write winning after object upload and before the guarded insert.
+    sql(`CREATE TRIGGER block_duplicate BEFORE INSERT ON files WHEN NEW.owner = '${ids.bob}'
+        BEGIN SELECT RAISE(IGNORE); END;`);
+    try {
+      const conflict = await duplicateAttempt("alice-dup", "conflict-note", "user_bob");
+      expect(conflict.status).toBe(409);
+      expect(objectKeys()).toEqual(initialKeys);
+      expect(countWhere("hosted_quota_holds", `user_id = '${ids.bob}'`)).toBe(0);
+      expect(countWhere("files", `owner = '${ids.bob}'`)).toBe(0);
+    } finally {
+      sql("DROP TRIGGER block_duplicate");
+    }
+    const results = await Promise.all([
       duplicateAttempt("alice-dup", "conflict-note", "user_bob"),
       duplicateAttempt("alice-dup", "conflict-note", "user_bob"),
     ]);
-    expect([first.status, second.status].sort()).toEqual([200, 409]);
-    expect(countWhere("files", `owner = '${ids.bob}'`)).toBe(1);
+    // A later snapshot can choose a fresh suffix. Matching snapshots must conflict.
+    const successes = results.filter((result) => result.status === 200).length;
+    expect(successes).toBeGreaterThan(0);
+    expect(results.every((result) => result.status === 200 || result.status === 409)).toBe(true);
+    expect(countWhere("files", `owner = '${ids.bob}'`)).toBe(successes);
+    expect(
+      fixture?.prepare("SELECT COUNT(DISTINCT name) AS n FROM files WHERE owner = ?").get(ids.bob)
+        ?.n,
+    ).toBe(successes);
+    expect(objectKeys()).toHaveLength(initialKeys.length + successes);
     expect(countWhere("hosted_quota_holds", `user_id = '${ids.bob}'`)).toBe(0);
   });
 

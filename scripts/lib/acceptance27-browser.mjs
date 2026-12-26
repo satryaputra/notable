@@ -375,6 +375,35 @@ export async function creatorJourney(base, fx, fixture, opts) {
     await guest.goto(`${base}${publicPath}`);
     await guest.getByRole("heading", { name: noteTitle, exact: true }).first().waitFor();
     await guest.getByRole("link", { name: "Sign in", exact: true }).waitFor();
+    const action = { name: "Duplicate to my workspace", exact: true };
+    check(
+      "anonymous reader cannot duplicate",
+      (await guest.getByRole("button", action).count()) === 0,
+    );
+    const reader = await creatorContext.newPage();
+    await reader.goto(`${base}${publicPath}`);
+    const duplicate = reader.getByRole("button", action);
+    await duplicate.waitFor();
+    for (const width of [1600, 375]) {
+      await reader.setViewportSize({ width, height: 900 });
+      await reader.evaluate(() => document.fonts.ready);
+      await reader.screenshot({ path: path.join(shotsDir, `duplicate-${width}.png`) });
+      check(
+        `reader actions fit at ${width}px`,
+        await reader.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      );
+    }
+    await duplicate.click();
+    await reader.waitForURL((url) => url.pathname.startsWith("/f/"));
+    const copyId = new URL(reader.url()).pathname.split("/")[2];
+    const access = await request(base, `/api/files/${copyId}/shares`, {
+      headers: hostedHeaders("user_alice"),
+    });
+    check(
+      "Duplicate opens a distinct private copy",
+      copyId !== fileId && access.json?.access === "private",
+    );
+    await reader.close();
     const guestSession = await guest.evaluate(async () => {
       const me = await fetch("/api/me", { credentials: "include" });
       return {

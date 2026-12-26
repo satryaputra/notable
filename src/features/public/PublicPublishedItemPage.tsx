@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { NotableLogo } from "@/components/NotableLogo";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,6 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { relTime } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { publicItemUrl } from "@/lib/url";
-import { canDuplicatePublicFile, duplicatePublicFile } from "./publicDuplicate";
 import { PublicCanvasStage } from "./viewers/PublicCanvasStage";
 import type { PublicWhiteboardScene } from "./viewers/PublicWhiteboardViewer";
 
@@ -20,7 +19,6 @@ interface PublicPublishedItem {
   username: string;
   avatarUrl: string;
   name: string;
-  type: "file" | "folder";
   kind: string;
   canonicalPath: string;
   allowDownload: boolean;
@@ -59,8 +57,6 @@ function downloadHref(username: string, kind: string, slug: string): string | nu
 export function PublicPublishedItemPage({ username, slug }: { username: string; slug: string }) {
   const me = useMe();
   const theme = useTheme();
-  const navigate = useNavigate();
-  const [duplicating, setDuplicating] = useState(false);
   const item = useQuery({
     queryKey: ["public-item", username, slug],
     queryFn: async () => {
@@ -120,28 +116,6 @@ export function PublicPublishedItemPage({ username, slug }: { username: string; 
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [item.data, slug, username]);
-
-  const onDuplicate = async () => {
-    setDuplicating(true);
-    try {
-      const result = await duplicatePublicFile(username, slug);
-      toast.success("Duplicated to your workspace");
-      const id = result.files[0]?.id;
-      if (id) navigate(`/f/${id}`);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(
-          error.status === 401
-            ? "Sign in to duplicate this file"
-            : error.message || "Could not duplicate this file",
-        );
-      } else {
-        toast.error("Could not duplicate this file. Please try again.");
-      }
-    } finally {
-      setDuplicating(false);
-    }
-  };
 
   if (item.isPending) {
     return (
@@ -224,18 +198,6 @@ export function PublicPublishedItemPage({ username, slug }: { username: string; 
               }}
             >
               Download
-            </Button>
-          ) : null}
-          {canDuplicatePublicFile(item.data, me.data) ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={duplicating}
-              onClick={() => {
-                void onDuplicate();
-              }}
-            >
-              {duplicating ? "Duplicating…" : "Duplicate to my workspace"}
             </Button>
           ) : null}
           <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">

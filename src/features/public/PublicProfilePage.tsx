@@ -818,7 +818,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
   }
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
-      <div className="mx-auto flex h-20 w-[min(1056px,calc(100%-32px))] items-center justify-between gap-4">
+      <div className="mx-auto flex min-h-20 w-[min(1056px,calc(100%-32px))] flex-wrap items-center justify-between gap-4 py-3">
         <Link to="/" aria-label="Notable home">
           <NotableLogo />
         </Link>
