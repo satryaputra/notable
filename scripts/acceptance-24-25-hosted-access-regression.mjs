@@ -39,7 +39,7 @@ const PNG = Buffer.from(
 );
 
 function notesBlob(source) {
-  return JSON.stringify({ kind: "notes", format: "markdown-v1", source });
+  return { kind: "notes", format: "markdown-v1", source };
 }
 
 function seedHostedUser(sql, { id, email, firstName, lastName, admin }) {

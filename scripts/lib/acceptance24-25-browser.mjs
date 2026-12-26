@@ -186,8 +186,8 @@ function cacheHitsFor(servedFromCache, base, target) {
 }
 
 async function checkPublicHtml(
-  page,
   label,
+  page,
   expectedStatus,
   fx,
   check,
@@ -195,7 +195,7 @@ async function checkPublicHtml(
   noJsServedFromCache,
 ) {
   const resp = await page.goto(fx.publicUrl, { waitUntil: "domcontentloaded" });
-  const status = resp?.status ?? 0;
+  const status = resp?.status() ?? 0;
   statuses.push(status);
   const html = await page.content();
   const cacheControl = resp?.headers()["cache-control"] ?? "";
@@ -269,6 +269,7 @@ export async function hostedLifecycleRegressionJourney(base, fx, fixture, opts) 
 
     // Separate un-intercepted, JS-disabled context warms the SSR public URL.
     noJsContext = await browser.newContext({
+      baseURL: base,
       javaScriptEnabled: false,
       viewport: { width: 1280, height: 800 },
     });
@@ -282,7 +283,8 @@ export async function hostedLifecycleRegressionJourney(base, fx, fixture, opts) 
     });
     noJsCdp.on("Network.requestServedFromCache", ({ requestId }) => {
       const url = noJsRequestUrls.get(requestId);
-      if (url) noJsServedFromCache.add(url);
+      // Static styles and icons may be cached independently of the protected Note.
+      if (url === new URL(fx.publicUrl, base).href) noJsServedFromCache.add(url);
     });
 
     checkActiveProbes("active", await activeProbes(cachePage, fx), fx, check, statuses);
