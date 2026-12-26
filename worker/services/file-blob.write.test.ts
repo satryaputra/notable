@@ -22,7 +22,7 @@ const filesRepoMock = vi.hoisted(() => ({
       _env: unknown,
       _owner: string,
       _id: string,
-      _expected: { version: number; size_bytes: number },
+      _expected: { version: number; size_bytes: number; committed_key: string | null },
       _patch: Partial<FileRow>,
     ) => true,
   ),
@@ -227,7 +227,11 @@ describe("putFileBlob committed-only writes and recovery", () => {
     filesRepoMock.updateMeta.mockResolvedValue(undefined);
     filesRepoMock.updateMetaIfUnchanged.mockImplementation(
       async (_env, _owner, _id, expected, patch) => {
-        if (state.version !== expected.version || state.size_bytes !== expected.size_bytes) {
+        if (
+          state.version !== expected.version ||
+          state.size_bytes !== expected.size_bytes ||
+          state.committed_key !== expected.committed_key
+        ) {
           return false;
         }
         Object.assign(state, patch);
@@ -298,7 +302,7 @@ describe("putFileBlob committed-only writes and recovery", () => {
       env,
       row.owner,
       row.id,
-      { version: row.version, size_bytes: row.size_bytes },
+      { version: row.version, size_bytes: row.size_bytes, committed_key: null },
       expect.objectContaining({
         version: row.version + 1,
         committed_key: state.committed_key,
@@ -383,7 +387,7 @@ describe("putFileBlob committed-only writes and recovery", () => {
     expect(state.version).toBe(notesRow().version + 6);
   });
 
-  it("lets a later save succeed and prune an orphan when staging cleanup fails", async () => {
+  it("lets a later save succeed alongside a stale stage orphan when cleanup fails", async () => {
     const row = notesRow();
     await r2.put(r2FileKey(row.id), notesBody("seed"));
     filesRepoMock.updateMetaIfUnchanged.mockImplementationOnce(async () => {
@@ -402,12 +406,17 @@ describe("putFileBlob committed-only writes and recovery", () => {
     const response = await putFileBlob(env, nextRow, putRequest(nextRow, "second"));
 
     expect(response.status).toBe(200);
-    expect(r2.keysWithPrefix(committedBlobPrefix(row.id))).toHaveLength(1);
-    expect(r2.keysWithPrefix(committedBlobPrefix(row.id))[0]).not.toBe(orphan);
+    // Live saves never sweep the prefix: the orphan stays for purge while the
+    // authoritative committed key is the only one readers use.
+    expect(r2.keysWithPrefix(committedBlobPrefix(row.id)).sort()).toEqual(
+      [orphan, state.committed_key as string].sort(),
+    );
     expect(textAt(r2, r2FileKey(row.id))).toBe(notesBody("second"));
     expect(await (await readCommittedBlob({ R2: r2 as unknown as R2Bucket }, state))?.text()).toBe(
       notesBody("second"),
     );
+    await deleteCommittedBlobs(env, row.id);
+    expect(r2.keysWithPrefix(committedBlobPrefix(row.id))).toEqual([]);
   });
 
   it("serves authoritative bytes when the canonical mirror fails", async () => {
@@ -441,6 +450,90 @@ describe("putFileBlob committed-only writes and recovery", () => {
     expect(r2.keysWithPrefix(committedBlobPrefix(row.id))).toEqual([]);
     expect(r2.keysWithPrefix(thumbRecoveryPrefix(row.id))).toEqual([]);
   });
+
+  it("rejects a stale save when only committed_key changed at the same version and size", async () => {
+    const row = notesRow();
+    const seed = notesBody("seed");
+    await r2.put(r2FileKey(row.id), seed);
+    const concurrent = stagedCommittedBlobKey(row.id, "claim-1");
+    await r2.put(concurrent, notesBody("concurrent"));
+    // Same version and size_bytes as `row`, but a newer committed object was
+    // swapped in after `row` was read.
+    state.committed_key = concurrent;
+    filesRepoMock.findById.mockImplementation(async (_env, _owner, id) =>
+      id === row.id ? { ...row } : null,
+    );
+
+    const response = await putFileBlob(env, row, putRequest(row, "stale overwrite"));
+
+    expect(response.status).toBe(409);
+    expect(textAt(r2, r2FileKey(row.id))).toBe(seed);
+    expect(r2.keysWithPrefix(committedBlobPrefix(row.id))).toEqual([concurrent]);
+    expect(textAt(r2, concurrent)).toBe(notesBody("concurrent"));
+  });
+
+  it("keeps B's committed and canonical blobs when A's cleanup is delayed until after B commits", async () => {
+    const row = notesRow();
+    await r2.put(r2FileKey(row.id), notesBody("seed"));
+    let releaseA!: () => void;
+    const aMayContinue = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let aCommitted!: () => void;
+    const aIsCommitted = new Promise<void>((resolve) => {
+      aCommitted = resolve;
+    });
+    filesRepoMock.updateMetaIfUnchanged.mockImplementationOnce(
+      async (_env, _owner, _id, expected, patch) => {
+        if (
+          state.version !== expected.version ||
+          state.size_bytes !== expected.size_bytes ||
+          state.committed_key !== expected.committed_key
+        ) {
+          return false;
+        }
+        Object.assign(state, patch);
+        aCommitted();
+        await aMayContinue;
+        return true;
+      },
+    );
+
+    // A commits D1, then pauses before mirroring/cleanup. B stages and
+    // commits while A is still in flight.
+    const saveA = putFileBlob(env, row, putRequest(row, "A"));
+    await aIsCommitted;
+    const rowB = { ...state };
+    const responseB = await putFileBlob(env, rowB, putRequest(rowB, "B"));
+    const keyB = state.committed_key;
+    releaseA();
+    const responseA = await saveA;
+
+    expect(responseA.status).toBe(200);
+    expect(responseB.status).toBe(200);
+    expect(state.committed_key).toBe(keyB);
+    expect(r2.keysWithPrefix(committedBlobPrefix(row.id))).toEqual([keyB]);
+    expect(textAt(r2, keyB as string)).toBe(notesBody("B"));
+    expect(textAt(r2, r2FileKey(row.id))).toBe(notesBody("B"));
+    expect(await (await readCommittedBlob(env, state))?.text()).toBe(notesBody("B"));
+  });
+
+  it("leaves stale stage orphans to purge rather than sweeping in-flight blobs", async () => {
+    const row = notesRow();
+    const stale = committedBlobKeyFor(row.id, "orphan-1");
+    await r2.put(r2FileKey(row.id), notesBody("seed"));
+    await r2.put(stale, notesBody("orphan"));
+
+    const response = await putFileBlob(env, row, putRequest(row, "saved"));
+
+    expect(response.status).toBe(200);
+    expect(r2.keysWithPrefix(committedBlobPrefix(row.id)).sort()).toEqual(
+      [stale, state.committed_key as string].sort(),
+    );
+    // Purge is the only prefix sweep; it removes the stale orphan safely.
+    await deleteCommittedBlobs(env, row.id);
+    expect(r2.keysWithPrefix(committedBlobPrefix(row.id))).toEqual([]);
+  });
 });
 
 describe("mirrorRenameIntoExcalidrawBlob", () => {
@@ -459,7 +552,11 @@ describe("mirrorRenameIntoExcalidrawBlob", () => {
     );
     filesRepoMock.updateMetaIfUnchanged.mockImplementation(
       async (_env, _owner, _id, expected, patch) => {
-        if (state.version !== expected.version || state.size_bytes !== expected.size_bytes) {
+        if (
+          state.version !== expected.version ||
+          state.size_bytes !== expected.size_bytes ||
+          state.committed_key !== expected.committed_key
+        ) {
           return false;
         }
         Object.assign(state, patch);
@@ -500,6 +597,76 @@ describe("mirrorRenameIntoExcalidrawBlob", () => {
       FileBlobConflictError,
     );
     expect(r2.keysWithPrefix(committedBlobPrefix(state.id))).toEqual([committed]);
+  });
+
+  it("rejects a rename when only committed_key changed at the same version and size", async () => {
+    const seed = excalidrawBody("Old name");
+    const committed = stagedCommittedBlobKey(state.id, "claim-1");
+    await r2.put(r2FileKey(state.id), seed);
+    await r2.put(committed, seed);
+    state.committed_key = committed;
+
+    // The route measured `state` before the concurrent committed swap, so its
+    // expected committed_key is null even though version and size still match.
+    filesRepoMock.findById.mockImplementation(async () => ({ ...state, committed_key: null }));
+    await expect(mirrorRenameIntoExcalidrawBlob(env, state, "New name")).rejects.toBeInstanceOf(
+      FileBlobConflictError,
+    );
+    expect(state.committed_key).toBe(committed);
+    expect(r2.keysWithPrefix(committedBlobPrefix(state.id))).toEqual([committed]);
+  });
+
+  it("keeps a concurrent autosave's blob when the rename cleanup is delayed", async () => {
+    const seed = excalidrawBody("Old name");
+    await r2.put(r2FileKey(state.id), seed);
+    let releaseRename!: () => void;
+    const renameMayContinue = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+    let renameCommitted!: () => void;
+    const renameIsCommitted = new Promise<void>((resolve) => {
+      renameCommitted = resolve;
+    });
+    filesRepoMock.updateMetaIfUnchanged.mockImplementationOnce(
+      async (_env, _owner, _id, expected, patch) => {
+        if (
+          state.version !== expected.version ||
+          state.size_bytes !== expected.size_bytes ||
+          state.committed_key !== expected.committed_key
+        ) {
+          return false;
+        }
+        Object.assign(state, patch);
+        renameCommitted();
+        await renameMayContinue;
+        return true;
+      },
+    );
+
+    // Rename commits D1 then pauses before mirroring/cleanup; a full autosave
+    // runs and commits in between.
+    const rename = mirrorRenameIntoExcalidrawBlob(env, state, "New name");
+    await renameIsCommitted;
+    const autosaveRow = { ...state };
+    const autosaveBody = excalidrawBody("Autosaved name");
+    const autosave = await putFileBlob(
+      env,
+      autosaveRow,
+      new Request(`https://notable.test/api/files/${autosaveRow.id}`, {
+        method: "PUT",
+        body: autosaveBody,
+      }),
+    );
+    const keyAutosave = state.committed_key;
+    releaseRename();
+    await rename;
+
+    expect(autosave.status).toBe(200);
+    expect(state.committed_key).toBe(keyAutosave);
+    expect(r2.keysWithPrefix(committedBlobPrefix(state.id))).toEqual([keyAutosave]);
+    expect(textAt(r2, keyAutosave as string)).toBe(autosaveBody);
+    expect(textAt(r2, r2FileKey(state.id))).toBe(autosaveBody);
+    expect(await (await readCommittedBlob(env, state))?.text()).toBe(autosaveBody);
   });
 });
 

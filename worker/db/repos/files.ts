@@ -151,13 +151,16 @@ export async function updateMeta(
 }
 
 // Compare-and-swap metadata commit: a replacement save only commits if the
-// row still has the exact version and size_bytes the reservation was based on.
-// Returns false when a concurrent write changed either value.
+// row still has the exact version, size_bytes and committed_key the reservation
+// was based on. Including committed_key (with NULL handled explicitly) stops a
+// same-size blob swap from clobbering a newer committed object, and guarantees
+// the caller's predecessor key is the exact one superseded by this commit.
+// Returns false when a concurrent write changed any of the three values.
 export async function updateMetaIfUnchanged(
   env: Env,
   owner: string,
   id: string,
-  expected: { version: number; size_bytes: number },
+  expected: { version: number; size_bytes: number; committed_key: string | null },
   patch: Partial<FileRow>,
 ): Promise<boolean> {
   const db = getDb(env);
@@ -170,6 +173,9 @@ export async function updateMetaIfUnchanged(
         eq(t.files.owner, owner),
         eq(t.files.version, expected.version),
         eq(t.files.size_bytes, expected.size_bytes),
+        expected.committed_key === null
+          ? isNull(t.files.committed_key)
+          : eq(t.files.committed_key, expected.committed_key),
         notTrashed(t.files),
       ),
     )

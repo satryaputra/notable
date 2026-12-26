@@ -326,21 +326,22 @@ export function committedBlobPrefix(id: string): string {
 export function thumbRecoveryPrefix(id: string): string {
   return `write-recover/thumbs/${id}/`;
 }
-// Authoritative blob read for a row. Committed saves use `committed_key`;
-// legacy rows, uploads and static-site manifests fall back to the canonical
-// `scenes/{id}.json` object.
+// Authoritative blob read for a row. A row with `committed_key` reads ONLY
+// that exact object — a missing key must never fall back to a stale canonical
+// mirror. Legacy rows without a pointer (uploads, static-site manifests,
+// pre-migration saves) still read the canonical `scenes/{id}.json` object.
 export async function readCommittedBlob(
   env: { R2: R2Bucket },
   row: { id: string; committed_key?: string | null },
 ): Promise<R2ObjectBody | null> {
-  return (
-    (row.committed_key ? await env.R2.get(row.committed_key) : null) ??
-    (await env.R2.get(r2FileKey(row.id)))
-  );
+  if (row.committed_key) return await env.R2.get(row.committed_key);
+  return await env.R2.get(r2FileKey(row.id));
 }
 // Delete every object under an R2 prefix in bounded batches. Used for
 // complete cleanup of committed blobs and thumbnail recovery snapshots on
-// purge and account deletion.
+// purge and account deletion — never on live saves, where a prefix sweep
+// could delete another in-flight save's staged or committed blob.
+// List, delete and pagination failures propagate so the caller can retry.
 export async function deleteKeysWithPrefix(
   env: { R2: R2Bucket },
   prefix: string,
@@ -350,26 +351,21 @@ export async function deleteKeysWithPrefix(
   const deleted: string[] = [];
   let cursor: string | undefined;
   do {
-    let page: Awaited<ReturnType<R2Bucket["list"]>>;
-    try {
-      page = await env.R2.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
-    } catch {
-      break;
-    }
+    const page = await env.R2.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
     const keys = page.objects
       .map((obj: { key: string }) => obj.key)
       .filter((key) => !keepSet.has(key));
     for (let i = 0; i < keys.length; i += 1000) {
       const batch = keys.slice(i, i + 1000);
-      try {
-        await env.R2.delete(batch);
-        deleted.push(...batch);
-      } catch {
-        await Promise.allSettled(batch.map((key) => env.R2.delete(key)));
-      }
+      await env.R2.delete(batch);
+      deleted.push(...batch);
     }
-    cursor = page.truncated ? page.cursor : undefined;
-    if (page.truncated && !cursor) break;
+    if (page.truncated) {
+      if (!page.cursor) throw new Error(`R2 listing did not return a cursor for ${prefix}`);
+      cursor = page.cursor;
+    } else {
+      cursor = undefined;
+    }
   } while (cursor);
   return deleted;
 }

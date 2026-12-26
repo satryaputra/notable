@@ -15,7 +15,6 @@ import {
 } from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
 import {
-  deleteCommittedBlobs,
   errorResponse,
   jsonResponse,
   r2FileKey,
@@ -249,12 +248,16 @@ export async function versionMismatchResponse(env: Env, row: FileRow): Promise<R
 //   1. Claim a unique `committed/<id>/<nonce>.json` object before the D1 row
 //      advances, so no reader sees uncommitted bytes and two saves racing on
 //      the same version cannot overwrite each other's staging object.
-//   2. Commit the D1 row with CAS on the measured version and size_bytes,
-//      recording `committed_key` in the same atomic update.
-//   3. Best-effort mirror to the canonical key for legacy readers, then prune
-//      the superseded committed key and any orphaned staging keys.
+//   2. Commit the D1 row with CAS on the measured version, size_bytes and
+//      committed_key, recording the new `committed_key` in the same update.
+//   3. Best-effort mirror to the canonical key for legacy readers, then delete
+//      ONLY the exact predecessor key recorded in the CAS row. Never sweep the
+//      `committed/<id>/` prefix here: a later save can stage and commit while
+//      this save is still mirroring, and a prefix sweep would delete its blob.
 // A failed D1 commit deletes its own staging key; leaving an orphan behind
 // (R2 delete failure) cannot block later saves, which always use a fresh key.
+// Stale stage orphans are swept only on purge/account deletion, where no
+// in-flight blob exists and prefix failures can be retried.
 async function commitFileBlobWrite(
   env: Env,
   row: FileRow,
@@ -273,7 +276,11 @@ async function commitFileBlobWrite(
       env,
       row.owner,
       row.id,
-      { version: row.version, size_bytes: row.size_bytes },
+      {
+        version: row.version,
+        size_bytes: row.size_bytes,
+        committed_key: row.committed_key,
+      },
       patch,
     );
     if (!updated) throw new FileBlobConflictError();
@@ -289,8 +296,9 @@ async function commitFileBlobWrite(
       ? { onlyIf: { etagMatches: previousLive.etag } }
       : { onlyIf: { etagDoesNotMatch: "*" } }),
   }).catch(() => {});
-  // Bounded storage: keep only the single authoritative object for this file.
-  await deleteCommittedBlobs(env, row.id, [patch.committed_key]);
+  if (row.committed_key && row.committed_key !== patch.committed_key) {
+    await env.R2.delete(row.committed_key).catch(() => {});
+  }
 }
 
 // ─── Owner PUT pipeline ─────────────────────────────────────────
@@ -593,9 +601,9 @@ export async function createUploadedFile(
 //
 // The mirror commits via the same CAS protocol as an autosave: a fresh
 // committed key is claimed, then `files.committed_key` and `size_bytes` are
-// swapped with CAS on version and size_bytes. No committed object is ever
-// overwritten in place, and a concurrent autosave or rename cannot be
-// clobbered.
+// swapped with CAS on version, size_bytes and committed_key. Only the exact
+// predecessor key from the CAS row is deleted afterwards, so a concurrent
+// autosave or rename cannot be clobbered by a delayed prefix sweep.
 export interface MirroredRename {
   sizeBytes: number;
   version: number;
@@ -673,7 +681,11 @@ export async function mirrorRenameIntoExcalidrawBlob(
             env,
             row.owner,
             current.id,
-            { version: current.version, size_bytes: current.size_bytes },
+            {
+              version: current.version,
+              size_bytes: current.size_bytes,
+              committed_key: current.committed_key,
+            },
             encoded.byteLength === current.size_bytes
               ? { committed_key: key }
               : { committed_key: key, size_bytes: encoded.byteLength },
@@ -693,7 +705,9 @@ export async function mirrorRenameIntoExcalidrawBlob(
             ? { onlyIf: { etagMatches: previousLive.etag } }
             : { onlyIf: { etagDoesNotMatch: "*" } }),
         }).catch(() => {});
-        await deleteCommittedBlobs(env, current.id, [key]);
+        if (current.committed_key && current.committed_key !== key) {
+          await env.R2.delete(current.committed_key).catch(() => {});
+        }
         return { sizeBytes: encoded.byteLength, version: current.version, committedKey: key };
       }
       throw new FileBlobConflictError();

@@ -547,11 +547,13 @@ r.patch("/:id", async (c) => {
   // `<diagram>` attr or any host-app metadata should track renames.
   let nextSizeBytes = row.size_bytes;
   let nextVersion = row.version;
+  let nextCommittedKey = row.committed_key;
   if (body.name !== undefined && nextName !== row.name) {
     try {
       const mirrored = await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
       nextSizeBytes = mirrored.sizeBytes;
       nextVersion = mirrored.version;
+      nextCommittedKey = mirrored.committedKey;
     } catch (error) {
       if (error instanceof FileBlobConflictError) {
         const latest = await filesRepo.findById(c.env, owner, id);
@@ -566,7 +568,7 @@ r.patch("/:id", async (c) => {
     c.env,
     owner,
     id,
-    { version: nextVersion, size_bytes: nextSizeBytes },
+    { version: nextVersion, size_bytes: nextSizeBytes, committed_key: nextCommittedKey },
     { name: nextName, folder_id: nextFolder, updated_at: ts },
   );
   if (!renamed) {
@@ -602,7 +604,14 @@ r.patch("/:id", async (c) => {
 
   return jsonResponse(
     rowToMeta(
-      { ...row, name: nextName, folder_id: nextFolder, size_bytes: nextSizeBytes, updated_at: ts },
+      {
+        ...row,
+        name: nextName,
+        folder_id: nextFolder,
+        size_bytes: nextSizeBytes,
+        committed_key: nextCommittedKey,
+        updated_at: ts,
+      },
       tags,
     ),
   );
