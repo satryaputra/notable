@@ -302,14 +302,12 @@ export async function hostedOnboardingAndImportJourney(base, fx, fixture, opts) 
       files.drawio,
       files.compressedDrawio,
     ]);
-    await waitForUploadText(resume, "member-note.md");
-    await waitForUploadText(resume, "member-board.excalidraw");
-    await waitForUploadText(resume, "member-diagram.drawio");
-    await waitForUploadText(resume, "compressed-diagram.drawio");
-    await resume
-      .getByRole("region", { name: "Uploads" })
-      .getByRole("progressbar", { name: /compressed-diagram.drawio: Done/ })
-      .waitFor();
+    for (const file of [files.markdown, files.excalidraw, files.drawio, files.compressedDrawio]) {
+      await resume
+        .getByRole("region", { name: "Uploads" })
+        .getByRole("progressbar", { name: `${path.basename(file)}: Done`, exact: true })
+        .waitFor();
+    }
     await resume.goto(`${base}/files`);
     await resume.getByRole("heading", { name: "Files" }).waitFor();
     await resume.getByText("member-note").waitFor();
