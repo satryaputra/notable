@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
 
 // Worker HTTP acceptance for publishing Notes with slugs (T10, T12–T15).
@@ -473,6 +473,12 @@ afterAll(async () => {
 });
 
 describe("hosted Note publication (T10 T12 T13)", () => {
+  beforeEach(() => {
+    // Keep each scenario independent of writes made by earlier tests.
+    // The quota suite exercises throttling within a single scenario.
+    sql(`DELETE FROM hosted_rate_limits WHERE key IN ('write:${ids.alice}', 'write:${ids.bob}')`);
+  }, 60_000);
+
   it("publishes a Private Note to a readable slug and lists it on the profile", async () => {
     const noteId = await createNote("Meeting Notes");
     const published = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
