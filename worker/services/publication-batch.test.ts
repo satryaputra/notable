@@ -32,7 +32,7 @@ describe("file parent-public SQL guards", () => {
     const [statement] = recorded;
     expect(statement?.sql).toContain("FROM files child");
     expect(statement?.sql).toContain("p.source = 'direct'");
-    expect(statement?.sql).toContain("? AS blocked");
+    expect(statement?.sql).toContain(") AS blocked");
     expect(statement?.binds).toEqual(["note-1", "owner-1", "owner-1", "owner-1"]);
   });
 

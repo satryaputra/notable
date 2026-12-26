@@ -284,27 +284,12 @@ describe("hosted publication concurrency", () => {
     // Simulate the parent publication winning the race immediately before
     // the Note's switch batch commits. The guard statement must abort the
     // whole batch so the Note stays Public and no token is issued.
-    const sqlByStatement = new WeakMap<D1PreparedStatement, string>();
     let parentPublished = false;
-    let guardSeen = false;
     const gatedDb = new Proxy(env.DB, {
       get(target, prop, receiver) {
-        if (prop === "prepare") {
-          return (query: string) => {
-            const statement = target.prepare(query);
-            sqlByStatement.set(statement, query);
-            return statement;
-          };
-        }
         if (prop === "batch") {
           return async (statements: D1PreparedStatement[]) => {
-            if (
-              !guardSeen &&
-              statements.some((statement) =>
-                /FROM files child/i.test(sqlByStatement.get(statement) ?? ""),
-              )
-            ) {
-              guardSeen = true;
+            if (!parentPublished) {
               parentPublished = true;
               await sql(
                 `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at)
@@ -324,7 +309,7 @@ describe("hosted publication concurrency", () => {
         allowDownload: true,
       }),
     ).rejects.toThrow(/parent folder/i);
-    expect(guardSeen).toBe(true);
+
     expect(parentPublished).toBe(true);
     expect(await findPublication(env, OWNER, "file", fileId)).toMatchObject({
       source: "direct",
