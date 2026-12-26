@@ -512,12 +512,18 @@ export async function creatorJourney(base, fx, fixture, opts) {
       .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     check("Grid profile keeps the curated order after reload", gridOrder[0]?.endsWith(`/${slug}`));
     await profilePreview.getByRole("button", { name: "List view" }).click();
+    await profilePreview.waitForURL("**?view=list");
+    await profilePreview.reload();
+    await profilePreview.locator("main tbody a").first().waitFor();
     const listOrder = await profilePreview
       .locator("tbody a")
       .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     check(
       "List profile keeps the curated order after reload",
-      listOrder[0]?.endsWith(`/${slug}?view=list`),
+      listOrder[0]?.endsWith(`/${slug}?view=list`) &&
+        listOrder.length === gridOrder.length &&
+        listOrder.every((href, i) => href === `${gridOrder[i]}?view=list`),
+      JSON.stringify({ gridOrder, listOrder }),
     );
     await profilePreview.getByRole("button", { name: "Grid view" }).click();
     await profilePreview.getByRole("link", { name: "Edit profile layout" }).click();
