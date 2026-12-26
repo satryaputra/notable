@@ -38,6 +38,7 @@
 
 import type { QueryClient } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
+import { createElement } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { invalidations } from "@/data/invalidations";
@@ -53,6 +54,7 @@ import {
   folders,
   type ItemRef,
   items as itemsApi,
+  type MovePreview,
   type MovePrevious,
   type Share,
   trash as trashApi,
@@ -136,7 +138,11 @@ function urlFor(ref: ItemRef): string {
 
 function fail(e: unknown, fallback: string) {
   if (e instanceof ApiError && e.status === 409) {
-    toast.error("Can't move a folder into itself or one of its subfolders.");
+    if (e.message.toLowerCase().includes("cannot move a folder into itself")) {
+      toast.error("Can't move a folder into itself or one of its subfolders.");
+    } else {
+      toast.error(e.message || "Move could not be completed; review the destination and try again.");
+    }
     return;
   }
   if (e instanceof ApiError && e.status === 413) {
@@ -349,24 +355,43 @@ async function move(refs: ItemRef[], targetFolderId: string | null) {
   // Resolve the label BEFORE the optimistic patch: it can drop the file from the
   // only cached list that knew its name (→ "Untitled" in the toast).
   const movedLabel = describe(toMove);
-  applyMoveToCache(client, toMove, targetFolderId);
   try {
     let previous: MovePrevious[] = [];
-    try {
-      ({ previous } = await itemsApi.move(toMove, targetFolderId));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (!message.includes("make them public")) throw error;
-      const { confirmDialog } = await import("@/features/dialogs/dialogStore");
-      const ok = await confirmDialog({
-        title: "Publish these items?",
-        description:
-          "Moving into a public folder makes the selected items and their future contents public.",
-        confirmLabel: "Move and publish",
-        destructive: false,
-      });
-      if (!ok) throw error;
-      ({ previous } = await itemsApi.move(toMove, targetFolderId, true));
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const preview = await itemsApi.movePreview(toMove, targetFolderId);
+      const needsConfirmation = preview.requiresConfirmation || preview.conflicts.length > 0;
+      const confirmed = needsConfirmation
+        ? await confirmDialog({
+            title: "Review public access before moving",
+            description: movePreviewDescription(preview),
+            confirmLabel: preview.conflicts.length
+              ? "Move and revoke links"
+              : preview.accessWillIncrease
+                ? "Move and publish"
+                : "Move into public folder",
+            destructive: false,
+          })
+        : true;
+      if (!confirmed) {
+        invalidations.itemsMutated(client);
+        return;
+      }
+
+      applyMoveToCache(client, toMove, targetFolderId);
+      try {
+        ({ previous } = await itemsApi.move(toMove, targetFolderId, {
+          confirm: needsConfirmation,
+          confirmConflicts: preview.conflicts.length > 0,
+          confirmation: preview.confirmation,
+          confirmedConflictIds: preview.conflicts.map(
+            (conflict) => `${conflict.targetType}:${conflict.targetId}`,
+          ),
+        }));
+        break;
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409 || attempt > 0) throw error;
+        invalidations.itemsMutated(client);
+      }
     }
     invalidations.itemsMutated(client);
     pushRecentDestination(targetFolderId);
@@ -389,6 +414,58 @@ async function move(refs: ItemRef[], targetFolderId: string | null) {
     invalidations.itemsMutated(client);
     fail(e, "could not move");
   }
+}
+
+function movePreviewDescription(preview: MovePreview) {
+  const affected = [...preview.items, ...preview.descendants];
+  const itemList = createElement(
+    "ul",
+    { className: "list-disc space-y-1 pl-5" },
+    ...affected.map((item) =>
+      createElement("li", { key: `${item.type}:${item.id}` }, `${item.name} (${item.type})`),
+    ),
+  );
+  const sections = [
+    createElement(
+      "p",
+      { key: "summary" },
+      preview.accessWillIncrease
+        ? "Moving these items will make them publicly available through the destination folder."
+        : "The destination folder grants public access; this move does not increase current visibility.",
+    ),
+    createElement(
+      "p",
+      { key: "descendants" },
+      `Affected descendants: ${preview.descendantFolders} folders and ${preview.descendantFiles} files.`,
+    ),
+    itemList,
+  ];
+  if (preview.conflicts.length) {
+    sections.push(
+      createElement("p", { key: "links" }, "These existing Share links will be revoked:"),
+      createElement(
+        "ul",
+        { key: "conflicts", className: "list-disc space-y-1 pl-5" },
+        ...preview.conflicts.map((conflict) =>
+          createElement(
+            "li",
+            { key: `${conflict.targetType}:${conflict.targetId}` },
+            `${conflict.name} (${conflict.linkCount} ${conflict.linkCount === 1 ? "link" : "links"})`,
+          ),
+        ),
+      ),
+    );
+  }
+  if (preview.searchIndexingRisk) {
+    sections.push(
+      createElement(
+        "p",
+        { key: "indexing" },
+        "Public content may be indexed by search engines.",
+      ),
+    );
+  }
+  return createElement("div", { className: "space-y-3" }, ...sections);
 }
 
 function moveDialog(refs: ItemRef[]) {

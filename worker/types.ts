@@ -195,6 +195,8 @@ export interface FolderMeta {
   id: string;
   parentId: string | null;
   name: string;
+  visibility: "private" | "share" | "public";
+  visibilityGrant: { folderId: string; folderName: string } | null;
   tags: string[];
   fileCount: number; // direct children only
   subfolderCount: number; // direct children only
@@ -226,6 +228,8 @@ export function rowToFolderMeta(
   r: FolderRow,
   extras: {
     tags?: string[];
+    visibility?: "private" | "share" | "public";
+    visibilityGrant?: { folderId: string; folderName: string } | null;
     fileCount?: number;
     subfolderCount?: number;
     previews?: FilePreview[];
@@ -236,6 +240,8 @@ export function rowToFolderMeta(
     id: r.id,
     parentId: r.parent_id,
     name: r.name,
+    visibility: extras.visibility ?? "private",
+    visibilityGrant: extras.visibilityGrant ?? null,
     tags: extras.tags ?? [],
     fileCount: extras.fileCount ?? 0,
     subfolderCount: extras.subfolderCount ?? 0,
@@ -261,6 +267,8 @@ export interface FileMeta {
   id: string;
   folderId: string | null;
   name: string;
+  visibility: "private" | "share" | "public";
+  visibilityGrant: { folderId: string; folderName: string } | null;
   kind: FileKind;
   tags: string[];
   version: number;
@@ -292,12 +300,18 @@ export interface NoteAttachmentPublic {
 export function rowToMeta(
   r: FileRow,
   tags: string[] = [],
-  extras: { activeShareCount?: number } = {},
+  extras: {
+    activeShareCount?: number;
+    visibility?: "private" | "share" | "public";
+    visibilityGrant?: { folderId: string; folderName: string } | null;
+  } = {},
 ): FileMeta {
   return {
     id: r.id,
     folderId: r.folder_id ?? null,
     name: r.name,
+    visibility: extras.visibility ?? "private",
+    visibilityGrant: extras.visibilityGrant ?? null,
     kind: r.kind,
     tags,
     version: r.version,

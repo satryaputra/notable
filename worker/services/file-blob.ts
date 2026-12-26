@@ -482,16 +482,24 @@ export async function createFile(
       throw error;
     }
     await initFileStorageBytes(env, id);
-    const { inheritNewTarget } = await import("./publication-inherit");
+    const { inheritNewTarget, loadEffectiveVisibility } = await import("./publication-inherit");
     try {
       await inheritNewTarget(env, owner, "file", id);
       const tags = opts.tags
         ? await tagsRepo.replaceForEntity(env, owner, "file", id, opts.tags)
         : [];
+      const visibility = await loadEffectiveVisibility(env, owner, [
+        { type: "file", id, parentId: folderId },
+      ]);
+      const effectiveVisibility = visibility.get(`file:${id}`) ?? {
+        visibility: "private" as const,
+        visibilityGrant: null,
+      };
       return {
         id,
         folderId,
         name: safe,
+        ...effectiveVisibility,
         kind,
         tags,
         version: 1,
@@ -568,7 +576,7 @@ export async function createUploadedFile(
       throw e;
     }
     await initFileStorageBytes(env, id);
-    const { inheritNewTarget } = await import("./publication-inherit");
+    const { inheritNewTarget, loadEffectiveVisibility } = await import("./publication-inherit");
     try {
       await inheritNewTarget(env, owner, "file", id);
     } catch (error) {
@@ -584,7 +592,14 @@ export async function createUploadedFile(
       }
       throw error;
     }
-    return rowToMeta(row);
+    const visibility = await loadEffectiveVisibility(env, owner, [
+      { type: "file", id, parentId: folderId },
+    ]);
+    return rowToMeta(
+      row,
+      [],
+      visibility.get(`file:${id}`) ?? { visibility: "private", visibilityGrant: null },
+    );
   });
 }
 

@@ -48,7 +48,7 @@ export interface FolderPublicationPreview {
   publication: PublicationRow | null;
 }
 
-function hostedMode(env: Env): boolean {
+export function hostedMode(env: Env): boolean {
   const deployment = resolveDeploymentConfig(env);
   return deployment.ok && deployment.config.mode === "hosted";
 }
@@ -607,6 +607,181 @@ export async function moveWouldWidenAccess(
     }
   }
   return false;
+}
+
+export interface EffectiveVisibility {
+  visibility: "private" | "share" | "public";
+  visibilityGrant: { folderId: string; folderName: string } | null;
+}
+
+export interface MoveShareConflict extends PublicationConflict {
+  linkCount: number;
+}
+
+export async function listMoveShareConflicts(
+  env: Env,
+  owner: string,
+  items: Array<{ type: ShareTargetType; id: string }>,
+): Promise<MoveShareConflict[]> {
+  const folderNames = new Map<string, string>();
+  const fileNames = new Map<string, string>();
+  const scopeFolders = new Set<string>();
+  const scopeFiles = new Set<string>();
+  for (const item of items) {
+    if (item.type === "file") {
+      const file = await filesRepo.findById(env, owner, item.id);
+      if (file) {
+        scopeFiles.add(file.id);
+        fileNames.set(file.id, file.name);
+      }
+      continue;
+    }
+
+    const root = await foldersRepo.findById(env, owner, item.id);
+    if (root) folderNames.set(root.id, root.name);
+    const subtree = await loadLiveSubtree(env, owner, item.id);
+    for (const folder of subtree.folders) {
+      scopeFolders.add(folder.id);
+      folderNames.set(folder.id, folder.name);
+    }
+    for (const file of subtree.files) {
+      scopeFiles.add(file.id);
+      fileNames.set(file.id, file.name);
+    }
+  }
+  if (scopeFolders.size === 0 && scopeFiles.size === 0) return [];
+
+  const scopeKeys = JSON.stringify([
+    ...[...scopeFolders].map((id) => `folder:${id}`),
+    ...[...scopeFiles].map((id) => `file:${id}`),
+  ]);
+  const rows = await env.DB.prepare(
+    `SELECT target_type, target_id, COUNT(*) AS link_count
+     FROM shares
+     WHERE owner = ? AND revoked_at IS NULL
+       AND (expires_at IS NULL OR expires_at > ?)
+       AND target_type || ':' || target_id IN (
+         SELECT value FROM json_each(?)
+       )
+     GROUP BY target_type, target_id
+     ORDER BY target_type, target_id`,
+  )
+    .bind(owner, Date.now(), scopeKeys)
+    .all<{ target_type: ShareTargetType; target_id: string; link_count: number }>();
+  return (rows.results ?? []).flatMap((row) => {
+    const name =
+      row.target_type === "folder"
+        ? folderNames.get(row.target_id)
+        : fileNames.get(row.target_id);
+    if (!name) return [];
+    return [
+      {
+        targetType: row.target_type,
+        targetId: row.target_id,
+        name,
+        access: "share" as const,
+        linkCount: row.link_count,
+      },
+    ];
+  });
+}
+
+export async function loadEffectiveVisibility(
+  env: Env,
+  owner: string,
+  items: Array<{ type: ShareTargetType; id: string; parentId: string | null }>,
+  folderRows?: FolderRow[],
+): Promise<Map<string, EffectiveVisibility>> {
+  const result = new Map<string, EffectiveVisibility>();
+  const privateState: EffectiveVisibility = { visibility: "private", visibilityGrant: null };
+  if (!hostedMode(env) || items.length === 0) {
+    for (const item of items) result.set(`${item.type}:${item.id}`, privateState);
+    return result;
+  }
+
+  const folders = folderRows ?? (await foldersRepo.listForOwner(env, owner));
+  const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+  const publicationKeys = new Set<string>();
+  const itemKeys = new Set<string>();
+  for (const item of items) {
+    itemKeys.add(`${item.type}:${item.id}`);
+    publicationKeys.add(`${item.type}:${item.id}`);
+    let parentId = item.parentId;
+    const seen = new Set<string>();
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      publicationKeys.add(`folder:${parentId}`);
+      parentId = folderById.get(parentId)?.parent_id ?? null;
+    }
+  }
+  const publicationKeyList = JSON.stringify([...publicationKeys]);
+  const itemKeyList = JSON.stringify([...itemKeys]);
+  const [publications, shares] = await Promise.all([
+    env.DB.prepare(
+      `SELECT target_type, target_id, source
+       FROM hosted_publications
+       WHERE owner = ? AND target_type || ':' || target_id IN (
+         SELECT value FROM json_each(?)
+       )`,
+    )
+      .bind(owner, publicationKeyList)
+      .all<{ target_type: ShareTargetType; target_id: string; source: string }>(),
+    env.DB.prepare(
+      `SELECT target_type, target_id, COUNT(*) AS count
+       FROM shares
+       WHERE owner = ? AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > ?)
+         AND target_type || ':' || target_id IN (
+           SELECT value FROM json_each(?)
+         )
+       GROUP BY target_type, target_id`,
+    )
+      .bind(owner, Date.now(), itemKeyList)
+      .all<{ target_type: ShareTargetType; target_id: string; count: number }>(),
+  ]);
+  const publicationByTarget = new Map(
+    (publications.results ?? []).map((publication) => [
+      `${publication.target_type}:${publication.target_id}`,
+      publication,
+    ]),
+  );
+  const shareCountByTarget = new Map(
+    (shares.results ?? []).map((share) => [
+      `${share.target_type}:${share.target_id}`,
+      share.count,
+    ]),
+  );
+
+  for (const item of items) {
+    const publication = publicationByTarget.get(`${item.type}:${item.id}`);
+    if (publication?.source === "direct") {
+      result.set(`${item.type}:${item.id}`, { visibility: "public", visibilityGrant: null });
+      continue;
+    }
+
+    let parentId = item.parentId;
+    const seen = new Set<string>();
+    let grant: EffectiveVisibility["visibilityGrant"] = null;
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parent = folderById.get(parentId);
+      if (!parent) break;
+      if (publicationByTarget.get(`folder:${parentId}`)?.source === "direct") {
+        grant = { folderId: parent.id, folderName: parent.name };
+        break;
+      }
+      parentId = parent.parent_id;
+    }
+
+    if (grant) {
+      result.set(`${item.type}:${item.id}`, { visibility: "public", visibilityGrant: grant });
+    } else if ((shareCountByTarget.get(`${item.type}:${item.id}`) ?? 0) > 0) {
+      result.set(`${item.type}:${item.id}`, { visibility: "share", visibilityGrant: null });
+    } else {
+      result.set(`${item.type}:${item.id}`, privateState);
+    }
+  }
+  return result;
 }
 
 export async function assertMoveEligible(

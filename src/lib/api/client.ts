@@ -79,6 +79,13 @@ export interface Invite {
  *  blob, and it cannot be edited or write-shared. */
 export type FileKind = "excalidraw" | "drawio" | "notes" | "static-site" | "file";
 
+export type ItemVisibility = "private" | "share" | "public";
+
+export interface VisibilityGrant {
+  folderId: string;
+  folderName: string;
+}
+
 /** Largest accepted generic upload (`files.uploadRaw`), in bytes. */
 export const MAX_FILE_UPLOAD_BYTES = 100 * 1024 * 1024;
 
@@ -87,6 +94,8 @@ export interface FileMeta {
   /** `null` when the file lives at the root level (no parent folder). */
   folderId: string | null;
   name: string;
+  visibility?: ItemVisibility;
+  visibilityGrant?: VisibilityGrant | null;
   kind: FileKind;
   tags: string[];
   version: number;
@@ -122,6 +131,8 @@ export interface FolderMeta {
   id: string;
   parentId: string | null;
   name: string;
+  visibility?: ItemVisibility;
+  visibilityGrant?: VisibilityGrant | null;
   tags: string[];
   fileCount: number;
   subfolderCount: number;
@@ -199,6 +210,25 @@ export type ItemType = "file" | "folder";
 export interface ItemRef {
   type: ItemType;
   id: string;
+}
+
+export interface MovePreview {
+  confirmation: string;
+  destinationAccess: "private" | "public";
+  requiresConfirmation: boolean;
+  accessWillIncrease: boolean;
+  searchIndexingRisk: boolean;
+  items: Array<{ type: ItemType; id: string; name: string }>;
+  descendants: Array<{ type: ItemType; id: string; name: string }>;
+  descendantFiles: number;
+  descendantFolders: number;
+  conflicts: Array<{
+    targetType: ItemType;
+    targetId: string;
+    name: string;
+    access: "share";
+    linkCount: number;
+  }>;
 }
 
 /** A top-level row in the Trash listing. Descendants of a trashed
@@ -1105,12 +1135,28 @@ function parseSharedBy(header: string | null): SharedBy | null {
 // All endpoints accept at most `MAX_BULK_ITEMS` refs and run as one D1
 // batch. Folder operations apply to the whole subtree.
 export const items = {
+  movePreview: (refs: ItemRef[], targetFolderId: string | null) =>
+    postJson<MovePreview>("/api/items/move/preview", {
+      items: refs,
+      targetFolderId,
+    }),
   /** Move into `targetFolderId` (`null` = root). 409 on a folder cycle. */
-  move: (refs: ItemRef[], targetFolderId: string | null, confirm = false) =>
+  move: (
+    refs: ItemRef[],
+    targetFolderId: string | null,
+    confirm:
+      | boolean
+      | {
+          confirm: boolean;
+          confirmConflicts: boolean;
+          confirmedConflictIds: string[];
+          confirmation?: string;
+        } = false,
+  ) =>
     postJson<{ previous: MovePrevious[] }>("/api/items/move", {
       items: refs,
       targetFolderId,
-      confirm,
+      ...(typeof confirm === "boolean" ? { confirm } : confirm),
     }),
   /** Soft delete (moves to Trash). */
   trash: (refs: ItemRef[]) => postJson<{ trashed: ItemRef[] }>("/api/items/trash", { items: refs }),

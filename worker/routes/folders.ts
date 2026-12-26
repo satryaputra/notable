@@ -19,9 +19,9 @@ import type { AppEnv } from "../middleware/types";
 import { PublicationError } from "../services/publication";
 import {
   applyMoveInheritance,
-  assertMoveEligible,
+  hostedMode,
   inheritNewTarget,
-  moveWouldWidenAccess,
+  loadEffectiveVisibility,
 } from "../services/publication-inherit";
 import { withQuota } from "../services/quota";
 import { purgeItems, trashItems } from "../services/trash";
@@ -43,10 +43,21 @@ r.get("/", async (c) => {
     "folder",
     folderRows.map((f) => f.id),
   );
+  const visibilityMap = await loadEffectiveVisibility(
+    c.env,
+    owner,
+    folderRows.map((folder) => ({
+      type: "folder",
+      id: folder.id,
+      parentId: folder.parent_id,
+    })),
+    folderRows,
+  );
 
   const out: FolderMeta[] = folderRows.map((f) =>
     rowToFolderMeta(f, {
       tags: aggregates.tagsByFolder.get(f.id) ?? [],
+      ...visibilityMap.get(`folder:${f.id}`),
       fileCount: aggregates.fileCounts.get(f.id) ?? 0,
       subfolderCount: aggregates.subfolderCounts.get(f.id) ?? 0,
       previews: aggregates.previewsByFolder.get(f.id) ?? [],
@@ -111,7 +122,17 @@ r.post("/", async (c) => {
     const tags = Array.isArray(body.tags)
       ? await tagsRepo.replaceForEntity(c.env, owner, "folder", id, body.tags)
       : [];
-    return jsonResponse(rowToFolderMeta(row, { tags, fileCount: 0, subfolderCount: 0 }));
+    const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
+      { type: "folder", id, parentId },
+    ]);
+    return jsonResponse(
+      rowToFolderMeta(row, {
+        tags,
+        ...visibilityMap.get(`folder:${id}`),
+        fileCount: 0,
+        subfolderCount: 0,
+      }),
+    );
   } catch (error) {
     try {
       await trashItems(c.env, owner, [{ type: "folder", id }]);
@@ -162,6 +183,12 @@ r.patch("/:id", async (c) => {
   }
 
   if (body.parentId !== undefined && body.parentId !== folder.parent_id) {
+    if (hostedMode(c.env)) {
+      return errorResponse(
+        409,
+        "Use the safe move preview and commit endpoints to move hosted content.",
+      );
+    }
     const newParent = body.parentId;
     if (newParent === id) return errorResponse(400, "cannot nest a folder under itself");
     if (newParent !== null) {
@@ -179,21 +206,6 @@ r.patch("/:id", async (c) => {
       }
     }
     nextParent = newParent;
-    try {
-      await assertMoveEligible(c.env, owner, [{ type: "folder", id }], newParent);
-    } catch (error) {
-      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
-      throw error;
-    }
-    if (
-      (await moveWouldWidenAccess(c.env, owner, [{ type: "folder", id }], newParent)) &&
-      body.confirm !== true
-    ) {
-      return errorResponse(
-        409,
-        "Confirm that moving this folder will make it public through the destination folder.",
-      );
-    }
   }
 
   const ts = now();
@@ -239,9 +251,13 @@ r.patch("/:id", async (c) => {
     updated_at: ts,
     ...meta,
   };
+  const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
+    { type: "folder", id, parentId: nextParent },
+  ]);
   return jsonResponse(
     rowToFolderMeta(updated, {
       tags,
+      ...visibilityMap.get(`folder:${id}`),
       fileCount: counts.fileCount,
       subfolderCount: counts.subfolderCount,
     }),
