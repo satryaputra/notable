@@ -29,6 +29,8 @@ export interface CollectionItem {
   kind: CollectionKind;
   /** Containing folder (`null` = root / loose files). */
   parentId: string | null;
+  visibility?: "private" | "share" | "public";
+  visibilityGrant?: { folderId: string; folderName: string } | null;
   tags: string[];
   starred: boolean;
   shareCount: number;
@@ -67,6 +69,8 @@ export function folderToCollectionItem(f: FolderMeta): CollectionItem {
     name: f.name,
     kind: "folder",
     parentId: f.parentId,
+    visibility: f.visibility ?? "private",
+    visibilityGrant: f.visibilityGrant ?? null,
     tags: f.tags ?? [],
     starred: !!f.starredAt,
     shareCount: f.activeShareCount ?? 0,
@@ -90,6 +94,8 @@ export function fileToCollectionItem(f: FileMeta): CollectionItem {
     name: f.name,
     kind: normalizeKind(f.kind),
     parentId: f.folderId,
+    visibility: f.visibility ?? "private",
+    visibilityGrant: f.visibilityGrant ?? null,
     tags: f.tags ?? [],
     starred: !!f.starredAt,
     shareCount: f.activeShareCount ?? 0,

@@ -11,6 +11,7 @@
 import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { compileBatch, getDb, t } from "../db/client";
 import { resolveDeploymentConfig } from "../deployment";
+import { newId } from "../lib/crypto";
 import type { ItemRef } from "../lib/items";
 import { now } from "../lib/util";
 import type { Env, FileKind, RestoredItemPublic, ShareRow, ShareTargetType } from "../types";
@@ -19,6 +20,7 @@ import {
   newPlannedPublication,
   type PlannedPublication,
   plannedPublicationStatements,
+  publicationStatement,
   syncDownloadStatement,
 } from "./publication-batch";
 import { allocateOwnerSlug } from "./publication-inherit";
@@ -37,7 +39,7 @@ export interface RestoreAccessPlan {
   statements: D1PreparedStatement[];
 }
 
-interface FileLite {
+export interface FileLite {
   id: string;
   name: string;
   folder_id: string | null;
@@ -46,7 +48,7 @@ interface FileLite {
   kind: FileKind;
 }
 
-interface Snapshot {
+export interface Snapshot {
   publications: PublicationRow[];
   retired: Array<{ slug: string; target_type: ShareTargetType; target_id: string }>;
   shares: ShareRow[];
@@ -115,15 +117,23 @@ export async function planRestoreWithInheritedAccess(
   revokeConflicts: boolean,
 ): Promise<RestoreAccessPlan> {
   const restore = await planRestore(env, owner, refs, parents);
-  const statements: D1PreparedStatement[] = compileBatch(env, restore.statements);
   if (!hostedMode(env) || restore.restored.length === 0) {
-    return { restored: restore.restored, conflicts: [], statements };
+    return {
+      restored: restore.restored,
+      conflicts: [],
+      statements: compileBatch(env, restore.statements),
+    };
   }
 
   const snapshot = await loadSnapshot(env, owner);
   const ts = now();
+  const { guard, cleanup } = accessSnapshotGuard(env, owner, snapshot, ts);
   const { conflicts, plan: accessStatements } = await planAccess(env, owner, restore, snapshot, ts);
-  statements.push(...accessStatements);
+  const statements: D1PreparedStatement[] = [
+    guard,
+    ...compileBatch(env, restore.statements),
+    ...accessStatements,
+  ];
   if (revokeConflicts && conflicts.length > 0) {
     const conflicting = new Set(conflicts.map((c) => `${c.targetType}:${c.targetId}`));
     for (const share of snapshot.shares) {
@@ -136,7 +146,85 @@ export async function planRestoreWithInheritedAccess(
       );
     }
   }
+  statements.push(cleanup);
   return { restored: restore.restored, conflicts, statements };
+}
+
+function exceptPair(current: string, expected: string): string {
+  return `NOT EXISTS (${current} EXCEPT ${expected})
+    AND NOT EXISTS (${expected} EXCEPT ${current})`;
+}
+
+/**
+ * Guard the restore transaction against access changes since the plan's
+ * snapshot. A stale plan fails on the NOT NULL key with a distinctive
+ * `hosted_rate_limits.key` error so no restore statements are applied.
+ */
+export function accessSnapshotGuard(
+  env: Env,
+  owner: string,
+  snapshot: Snapshot,
+  ts: number,
+): { guard: D1PreparedStatement; cleanup: D1PreparedStatement } {
+  const key = `restore:${newId()}`;
+  const expectedPublications = JSON.stringify(
+    snapshot.publications.map((row) => [
+      row.id,
+      row.target_type,
+      row.target_id,
+      row.slug,
+      Number(row.allow_download),
+      row.source,
+    ]),
+  );
+  const expectedRetired = JSON.stringify(
+    snapshot.retired.map((row) => [row.slug, row.target_type, row.target_id]),
+  );
+  const expectedShares = JSON.stringify(
+    snapshot.shares.map((row) => [
+      row.token,
+      row.target_type,
+      row.target_id,
+      row.permission,
+      Number(row.allow_download),
+      row.label,
+      row.created_at,
+      row.expires_at,
+    ]),
+  );
+  const currentPublications = `SELECT id, target_type, target_id, slug, allow_download, source
+    FROM hosted_publications WHERE owner = :owner`;
+  const wantPublications = `SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+      json_extract(value, '$[2]'), json_extract(value, '$[3]'),
+      json_extract(value, '$[4]'), json_extract(value, '$[5]')
+    FROM json_each(:expectedPublications)`;
+  const currentRetired = `SELECT slug, target_type, target_id
+    FROM hosted_retired_slugs WHERE owner = :owner`;
+  const wantRetired = `SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+      json_extract(value, '$[2]') FROM json_each(:expectedRetired)`;
+  const currentShares = `SELECT token, target_type, target_id, permission, allow_download,
+      label, created_at, expires_at FROM shares
+    WHERE owner = :owner AND revoked_at IS NULL
+      AND (expires_at IS NULL OR expires_at > :ts)`;
+  const wantShares = `SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+      json_extract(value, '$[2]'), json_extract(value, '$[3]'),
+      json_extract(value, '$[4]'), json_extract(value, '$[5]'),
+      json_extract(value, '$[6]'), json_extract(value, '$[7]')
+    FROM json_each(:expectedShares)`;
+  const condition = [
+    exceptPair(currentPublications, wantPublications),
+    exceptPair(currentRetired, wantRetired),
+    exceptPair(currentShares, wantShares),
+  ].join("\n    AND ");
+  return {
+    guard: publicationStatement(
+      env,
+      `INSERT INTO hosted_rate_limits (key, window_start, count)
+       SELECT CASE WHEN ${condition} THEN :guard ELSE NULL END, :ts, 1`,
+      { owner, ts, guard: key, expectedPublications, expectedRetired, expectedShares },
+    ),
+    cleanup: env.DB.prepare(`DELETE FROM hosted_rate_limits WHERE key = ?`).bind(key),
+  };
 }
 
 async function planAccess(
@@ -367,6 +455,9 @@ export async function restoreWithInheritedAccess(
       return { status: "restored", restored: planned.restored };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (/NOT NULL constraint failed: hosted_rate_limits\.key/.test(message)) {
+        throw new PublicationError(409, "Access changed; review the restore again.");
+      }
       if (attempt === 7 || !RETRYABLE.test(message)) throw error;
     }
   }

@@ -63,8 +63,8 @@ import {
 import { PublicationError } from "../services/publication";
 import {
   applyMoveInheritance,
-  assertMoveEligible,
-  moveWouldWidenAccess,
+  hostedMode,
+  loadEffectiveVisibility,
 } from "../services/publication-inherit";
 import {
   assertMemberAttachmentSize,
@@ -190,9 +190,17 @@ r.get("/", async (c) => {
     "file",
     rows.map((r) => r.id),
   );
+  const visibilityMap = await loadEffectiveVisibility(
+    c.env,
+    owner,
+    rows.map((row) => ({ type: "file", id: row.id, parentId: row.folder_id ?? null })),
+  );
 
   const out: FileMeta[] = rows.map((row) =>
-    rowToMeta(row, tagMap.get(row.id) ?? [], { activeShareCount: shareMap.get(row.id) ?? 0 }),
+    rowToMeta(row, tagMap.get(row.id) ?? [], {
+      activeShareCount: shareMap.get(row.id) ?? 0,
+      ...visibilityMap.get(`file:${row.id}`),
+    }),
   );
   return jsonResponse({ files: out });
 });
@@ -372,7 +380,15 @@ r.get("/:id/meta", async (c) => {
   if (!row) return errorResponse(404, "file not found");
   const tags = await tagsRepo.listForEntity(c.env, "file", id);
   const shareMap = await sharesRepo.countActiveByTarget(c.env, owner, "file", [id]);
-  return jsonResponse(rowToMeta(row, tags, { activeShareCount: shareMap.get(id) ?? 0 }));
+  const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
+    { type: "file", id, parentId: row.folder_id ?? null },
+  ]);
+  return jsonResponse(
+    rowToMeta(row, tags, {
+      activeShareCount: shareMap.get(id) ?? 0,
+      ...visibilityMap.get(`file:${id}`),
+    }),
+  );
 });
 
 // Raw bytes of an uploaded file, inline, with the stored Content-Type.
@@ -502,6 +518,7 @@ r.patch("/:id", async (c) => {
 
   let nextName = row.name;
   let nextFolder: string | null = row.folder_id;
+  let moving = false;
 
   if (body.name !== undefined) {
     const trimmed = body.name.trim().slice(0, 200);
@@ -509,6 +526,13 @@ r.patch("/:id", async (c) => {
     nextName = trimmed;
   }
   if (body.folderId !== undefined && body.folderId !== row.folder_id) {
+    moving = true;
+    if (hostedMode(c.env)) {
+      return errorResponse(
+        409,
+        "Use the safe move preview and commit endpoints to move hosted content.",
+      );
+    }
     if (body.folderId === null) {
       nextFolder = null;
     } else {
@@ -516,21 +540,6 @@ r.patch("/:id", async (c) => {
         return errorResponse(404, "folder not found");
       }
       nextFolder = body.folderId;
-    }
-    try {
-      await assertMoveEligible(c.env, owner, [{ type: "file", id }], nextFolder);
-    } catch (error) {
-      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
-      throw error;
-    }
-    if (
-      (await moveWouldWidenAccess(c.env, owner, [{ type: "file", id }], nextFolder)) &&
-      body.confirm !== true
-    ) {
-      return errorResponse(
-        409,
-        "Confirm that moving this item will make it public through the destination folder.",
-      );
     }
   }
 
@@ -564,18 +573,22 @@ r.patch("/:id", async (c) => {
   }
 
   const ts = now();
+  // Omit an unchanged folder_id: a rename-only PATCH must never write back
+  // the previously read parent and undo a concurrent safe move.
+  const patch: Partial<FileRow> = { name: nextName, updated_at: ts };
+  if (moving) patch.folder_id = nextFolder;
   const renamed = await filesRepo.updateMetaIfUnchanged(
     c.env,
     owner,
     id,
     { version: nextVersion, size_bytes: nextSizeBytes, committed_key: nextCommittedKey },
-    { name: nextName, folder_id: nextFolder, updated_at: ts },
+    patch,
   );
   if (!renamed) {
     const latest = await filesRepo.findById(c.env, owner, id);
     return await versionMismatchResponse(c.env, latest ?? row);
   }
-  if (body.folderId !== undefined && body.folderId !== row.folder_id) {
+  if (moving) {
     try {
       await applyMoveInheritance(c.env, owner, [{ type: "file", id }]);
     } catch (error) {
@@ -601,20 +614,15 @@ r.patch("/:id", async (c) => {
   const tags = Array.isArray(body.tags)
     ? await tagsRepo.replaceForEntity(c.env, owner, "file", id, body.tags)
     : await tagsRepo.listForEntity(c.env, "file", id);
+  const current = (await filesRepo.findById(c.env, owner, id)) ?? {
+    ...row,
+    ...patch,
+  };
+  const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
+    { type: "file", id, parentId: current.folder_id ?? null },
+  ]);
 
-  return jsonResponse(
-    rowToMeta(
-      {
-        ...row,
-        name: nextName,
-        folder_id: nextFolder,
-        size_bytes: nextSizeBytes,
-        committed_key: nextCommittedKey,
-        updated_at: ts,
-      },
-      tags,
-    ),
-  );
+  return jsonResponse(rowToMeta(current, tags, visibilityMap.get(`file:${id}`)));
 });
 
 // PUT /api/files/:id/tags — replace the tag set.
@@ -840,6 +848,8 @@ async function siteResponse(
     id: row.id,
     folderId: row.folder_id ?? null,
     name: row.name,
+    visibility: "private",
+    visibilityGrant: null,
     kind: row.kind,
     tags,
     version: committed.version,
