@@ -1109,9 +1109,9 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     });
     expect(shared.status).toBe(200);
     expect((await guest("/alice-notes/guarded-child-note")).status).toBe(404);
-    expect(
-      (await guest(`/api/share/${(shared.json as { token: string }).token}`)).status,
-    ).toBe(200);
+    expect((await guest(`/api/share/${(shared.json as { token: string }).token}`)).status).toBe(
+      200,
+    );
   });
 
   it("refuses unsupported legacy BlockNote publication instead of showing an empty article", async () => {

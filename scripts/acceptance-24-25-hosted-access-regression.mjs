@@ -50,7 +50,11 @@ function seedHostedUser(sql, { id, email, firstName, lastName, admin }) {
 }
 
 async function createNote(base, headers, name) {
-  const created = await request(base, "/api/files", { method: "POST", headers, json: { name, kind: "notes" } });
+  const created = await request(base, "/api/files", {
+    method: "POST",
+    headers,
+    json: { name, kind: "notes" },
+  });
   if (created.status !== 200 || typeof created.json?.id !== "string") {
     throw new Error(`note create failed: ${created.status}`);
   }
@@ -191,7 +195,10 @@ async function main() {
     check(
       "committed storage pointer is persisted for both Notes",
       committedRows.length === 2 &&
-        committedRows.every((row) => typeof row.committed_key === "string" && row.committed_key.startsWith("committed/")),
+        committedRows.every(
+          (row) =>
+            typeof row.committed_key === "string" && row.committed_key.startsWith("committed/"),
+        ),
       `rows ${committedRows.length}`,
     );
 
@@ -280,13 +287,15 @@ async function main() {
     const baselineThumb = await request(worker.base, workspaceThumbUrl, { headers: memberHeaders });
     check(
       "[baseline] hosted workspace thumbnail is no-store",
-      baselineThumb.status === 200 && /no-store/i.test(baselineThumb.headers.get("cache-control") ?? ""),
+      baselineThumb.status === 200 &&
+        /no-store/i.test(baselineThumb.headers.get("cache-control") ?? ""),
       `status ${baselineThumb.status}, cache ${baselineThumb.headers.get("cache-control")}`,
     );
     const baselineShare = await request(worker.base, shareUrl);
     check(
       "[baseline] Share link response is no-store",
-      baselineShare.status === 200 && /no-store/i.test(baselineShare.headers.get("cache-control") ?? ""),
+      baselineShare.status === 200 &&
+        /no-store/i.test(baselineShare.headers.get("cache-control") ?? ""),
       `status ${baselineShare.status}, cache ${baselineShare.headers.get("cache-control")}`,
     );
     const baselinePublic = await request(worker.base, publicUrl);
@@ -307,7 +316,11 @@ async function main() {
       hostedHeaders,
     });
   } catch (error) {
-    check("acceptance 24/25 script completed without unexpected errors", false, redactor.error(error));
+    check(
+      "acceptance 24/25 script completed without unexpected errors",
+      false,
+      redactor.error(error),
+    );
   } finally {
     stopWatchdog();
     await lifecycle.run();

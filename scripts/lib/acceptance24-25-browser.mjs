@@ -105,8 +105,16 @@ function isUsableStatus(status) {
 }
 
 function checkActiveProbes(label, results, fx, check, statuses) {
-  const { me, workspaceThumb, share, shareThumb, publicItem, publicThumb, publicAttachment, publicDownload } =
-    results;
+  const {
+    me,
+    workspaceThumb,
+    share,
+    shareThumb,
+    publicItem,
+    publicThumb,
+    publicAttachment,
+    publicDownload,
+  } = results;
   for (const res of Object.values(results)) statuses.push(res.status);
   check(
     `[${label}] member workspace is authenticated`,
@@ -163,9 +171,7 @@ function checkDeniedProbes(label, results, fx, check, statuses) {
       res.status === expected[name] &&
       hasNoPersonalData(res, fx.sentinels) &&
       !/(public|max-age)/i.test(res.cacheControl) &&
-      (name === "share" || name === "shareThumb"
-        ? /no-store/i.test(res.cacheControl)
-        : true);
+      (name === "share" || name === "shareThumb" ? /no-store/i.test(res.cacheControl) : true);
     check(
       `[${label}] ${name} denied with zero personal data`,
       ok,
@@ -179,7 +185,15 @@ function cacheHitsFor(servedFromCache, base, target) {
   return [...servedFromCache].filter((url) => url === absolute).length;
 }
 
-async function checkPublicHtml(page, label, expectedStatus, fx, check, statuses, noJsServedFromCache) {
+async function checkPublicHtml(
+  page,
+  label,
+  expectedStatus,
+  fx,
+  check,
+  statuses,
+  noJsServedFromCache,
+) {
   const resp = await page.goto(fx.publicUrl, { waitUntil: "domcontentloaded" });
   const status = resp?.status ?? 0;
   statuses.push(status);
@@ -296,8 +310,9 @@ export async function hostedLifecycleRegressionJourney(base, fx, fixture, opts) 
       "[owner] hosted admin shows member inventory without invites or promotion",
       (await ownerPage.getByText("Invites").count()) === 0 &&
         (await ownerPage.getByRole("button", { name: /Create & copy link/ }).count()) === 0 &&
-        (await ownerPage.getByRole("button", { name: `Actions for ${fx.owner.username}` }).count()) ===
-          1,
+        (await ownerPage
+          .getByRole("button", { name: `Actions for ${fx.owner.username}` })
+          .count()) === 1,
     );
     await memberActions.click();
     await ownerPage.getByRole("menuitem", { name: "Suspend" }).click();
@@ -336,14 +351,20 @@ export async function hostedLifecycleRegressionJourney(base, fx, fixture, opts) 
       .filter({ hasText: `Schedule deletion for ${fx.member.username}?` });
     await confirm.waitFor();
     await confirm.getByRole("button", { name: "Request deletion" }).click();
-    await ownerPage
-      .getByText(`Deletion requested for ${fx.member.username}.`)
-      .waitFor();
+    await ownerPage.getByText(`Deletion requested for ${fx.member.username}.`).waitFor();
     check("[owner] deletion was requested through confirmation", true);
     await failShot(ownerPage, shotsDir, "owner-admin-deletion");
 
     checkDeniedProbes("owner-deletion", await deniedProbes(cachePage, fx), fx, check, statuses);
-    await checkPublicHtml("owner-deletion", noJsPage, 404, fx, check, statuses, noJsServedFromCache);
+    await checkPublicHtml(
+      "owner-deletion",
+      noJsPage,
+      404,
+      fx,
+      check,
+      statuses,
+      noJsServedFromCache,
+    );
     check(
       "[owner-deletion] warmed thumbnail and Share link were not served from browser cache",
       cacheHitsFor(servedFromCache, base, fx.workspaceThumbUrl) === 0 &&
@@ -383,7 +404,15 @@ export async function hostedLifecycleRegressionJourney(base, fx, fixture, opts) 
     check("[member] confirmed self-service deletion shows recovery window", true);
 
     checkDeniedProbes("member-deletion", await deniedProbes(cachePage, fx), fx, check, statuses);
-    await checkPublicHtml("member-deletion", noJsPage, 404, fx, check, statuses, noJsServedFromCache);
+    await checkPublicHtml(
+      "member-deletion",
+      noJsPage,
+      404,
+      fx,
+      check,
+      statuses,
+      noJsServedFromCache,
+    );
     await memberPage.goto(`${base}/settings`);
     await memberPage.waitForURL((url) => url.pathname === "/login");
     const lockedHtml = await memberPage.content();

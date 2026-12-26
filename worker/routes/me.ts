@@ -4,12 +4,9 @@ import { Hono } from "hono";
 import { changeOwnPassword } from "../auth";
 import * as usersRepo from "../db/repos/users";
 import { resolveDeploymentConfig } from "../deployment";
+import { recoverHostedAccount, requestHostedAccountDeletion } from "../hosted-account";
 import { workspaceFileCapabilities } from "../hosted-file-policy";
 import { hostedOnboardingState } from "../hosted-onboarding";
-import {
-  recoverHostedAccount,
-  requestHostedAccountDeletion,
-} from "../hosted-account";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { requireHostedRecoverySession, requireSession } from "../middleware/auth";
 import { parseJson } from "../middleware/body";

@@ -8,6 +8,7 @@ import * as identitiesRepo from "../db/repos/hosted-identities";
 import * as invitesRepo from "../db/repos/invites";
 import * as usersRepo from "../db/repos/users";
 import { resolveDeploymentConfig } from "../deployment";
+import { requestHostedAccountDeletion } from "../hosted-account";
 import { newToken } from "../lib/crypto";
 import { errorResponse, jsonResponse } from "../lib/responses";
 import { now } from "../lib/util";
@@ -16,7 +17,6 @@ import { parseJson, parseJsonOrEmpty } from "../middleware/body";
 import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 import { deleteUserCascade } from "../services/delete-cascade";
-import { requestHostedAccountDeletion } from "../hosted-account";
 import type { UserRow } from "../types";
 import { rowToAdminUserPublic, rowToHostedAdminUserPublic, rowToInvitePublic } from "../types";
 
@@ -106,10 +106,7 @@ r.post("/users/:id/deletion", async (c) => {
   if (body instanceof Response) return body;
   if (body.confirm !== true) return errorResponse(400, "account deletion confirmation required");
   try {
-    const deletion = await requestHostedAccountDeletion(
-      c.env,
-      c.req.param("id"),
-    );
+    const deletion = await requestHostedAccountDeletion(c.env, c.req.param("id"));
     return jsonResponse(deletion, { status: 202 });
   } catch (error) {
     if (error instanceof Error && error.message === "owner_protected") {

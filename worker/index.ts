@@ -9,6 +9,7 @@
 
 import { Hono } from "hono";
 import { isHostAllowed, isOriginAllowed, resolveDeploymentConfig } from "./deployment";
+import { runHostedAccountDeletionCleanup } from "./hosted-account";
 import {
   hostedPublicPath,
   loadPublicProfile,
@@ -47,7 +48,6 @@ import trashRoutes from "./routes/trash";
 import usernameRoutes from "./routes/usernames";
 import { QuotaError, reconcileHostedStorage } from "./services/quota";
 import { purgeExpired } from "./services/trash";
-import { runHostedAccountDeletionCleanup } from "./hosted-account";
 
 const app = new Hono<AppEnv>();
 

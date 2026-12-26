@@ -15,9 +15,9 @@ import type { Session } from "./auth";
 import * as identitiesRepo from "./db/repos/hosted-identities";
 import * as usersRepo from "./db/repos/users";
 import { resolveDeploymentConfig } from "./deployment";
+import { hostedAccountDeletion } from "./hosted-account";
 import { isGithubProvider } from "./hosted-identity";
 import { registerHostedMember } from "./hosted-onboarding";
-import { hostedAccountDeletion } from "./hosted-account";
 import {
   consumeHostedRateLimit,
   HOSTED_REGISTRATION_LIMIT,

@@ -165,13 +165,15 @@ export function ProfileSection({ user }: { user: User | MeResponse }) {
               ) : (
                 <>
                   <p className="mt-1 text-[13px] text-muted-foreground">
-                    Your workspace and public links will be hidden immediately. You can recover
-                    with the same verified GitHub identity for 30 days; after cleanup starts,
-                    recovery is no longer possible.
+                    Your workspace and public links will be hidden immediately. You can recover with
+                    the same verified GitHub identity for 30 days; after cleanup starts, recovery is
+                    no longer possible.
                   </p>
                   {confirmDeletion ? (
                     <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <span className="text-[13px]">Confirm permanent account deletion request?</span>
+                      <span className="text-[13px]">
+                        Confirm permanent account deletion request?
+                      </span>
                       <Button
                         type="button"
                         variant="destructive"

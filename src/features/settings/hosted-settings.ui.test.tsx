@@ -157,10 +157,13 @@ describe("hosted Settings identity", () => {
       const url = String(input);
       if (url.includes("/api/config")) return hostedConfig();
       if (url.endsWith("/api/me/deletion")) {
-        return json({
-          requestedAt: 1,
-          recoveryDeadline: Date.UTC(2026, 0, 31),
-        }, 202);
+        return json(
+          {
+            requestedAt: 1,
+            recoveryDeadline: Date.UTC(2026, 0, 31),
+          },
+          202,
+        );
       }
       if (url.endsWith("/api/me/deletion/recover")) {
         return json({ ok: true, suspended: true });
@@ -313,10 +316,13 @@ describe("hosted admin hides invites and promotion", () => {
       if (url.includes("/api/config")) return hostedConfig();
       if (url.endsWith("/api/admin/users/user-alice-hosted/deletion")) {
         expect(init?.method).toBe("POST");
-        return json({
-          requestedAt: 1,
-          recoveryDeadline: Date.UTC(2026, 0, 31),
-        }, 202);
+        return json(
+          {
+            requestedAt: 1,
+            recoveryDeadline: Date.UTC(2026, 0, 31),
+          },
+          202,
+        );
       }
       if (url.includes("/api/admin/users")) {
         return json({

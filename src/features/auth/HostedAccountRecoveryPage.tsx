@@ -33,7 +33,9 @@ function HostedAccountRecoveryContent() {
       const result = await auth.recoverDeletion();
       if (result.suspended) {
         setRecovered(true);
-        setMessage("Deletion was canceled, but this account is still suspended. Contact the Owner.");
+        setMessage(
+          "Deletion was canceled, but this account is still suspended. Contact the Owner.",
+        );
         await queryClient.invalidateQueries({ queryKey: keys.me });
         return;
       }
@@ -52,8 +54,16 @@ function HostedAccountRecoveryContent() {
       description="Sign in with the same verified GitHub identity used by this Notable account."
     >
       <div className="flex flex-col gap-4">
-        {message ? <p role="status" className="text-sm text-muted-foreground">{message}</p> : null}
-        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+        {message ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {message}
+          </p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
         {isSignedIn ? (
           <Button
             type="button"
