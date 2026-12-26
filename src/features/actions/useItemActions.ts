@@ -157,20 +157,29 @@ function needsRestoreExposureConfirmation(error: unknown): error is ApiError {
   );
 }
 
+function conflictingShareCount(error: ApiError): number {
+  const payload = error.payload;
+  if (typeof payload !== "object" || payload === null || !("conflicts" in payload)) return 0;
+  return Array.isArray(payload.conflicts) ? payload.conflicts.length : 0;
+}
+
 async function restoreWithExposureConfirmation(refs: ItemRef[]) {
   try {
     return await itemsApi.restore(refs);
   } catch (error) {
     if (!needsRestoreExposureConfirmation(error)) throw error;
+    const conflictCount = conflictingShareCount(error);
     const confirmed = await confirmDialog({
       title: `Make ${plural(refs.length, "item")} public?`,
-      description:
-        "The original folder is now public. Restoring will make these items visible to anyone who can browse that folder.",
-      confirmLabel: "Restore and make public",
+      description: conflictCount
+        ? `The original folder is now public. Restoring will make these items visible to anyone who can browse that folder and withdraw ${plural(conflictCount, "conflicting direct link")}.`
+        : "The original folder is now public. Restoring will make these items visible to anyone who can browse that folder.",
+      confirmLabel: conflictCount ? "Restore and withdraw links" : "Restore and make public",
       destructive: false,
     });
     if (!confirmed) return null;
-    // The server rechecks current eligibility and access before applying this retry.
+    // The server rechecks current eligibility, conflicting grants and
+    // access before applying this retry in one transaction.
     return await itemsApi.restore(refs, true);
   }
 }

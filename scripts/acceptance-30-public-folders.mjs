@@ -125,6 +125,9 @@ async function main() {
       redactor,
     });
     clerkFixture.setOrigin(worker.base);
+    const creatorCookie = `__session=${clerkFixture.sessionToken("user_alice")}`;
+    const creator = (pathname, opts = {}) =>
+      request(worker.base, pathname, { ...opts, cookie: creatorCookie });
 
     const profile = await request(worker.base, "/api/public/alice-notes");
     const items = profile.json?.items ?? [];
@@ -142,6 +145,86 @@ async function main() {
     check("public folder lists the nested folder", folder.text.includes("Week 1"));
     check("public folder does not flatten nested Notes", !folder.text.includes("Monday"));
     check("public folder has no promotional banner", !folder.text.includes("Try free"));
+
+    // Conflicting Share restoration: the parent is published with downloads
+    // disabled while a trashed child still holds a download-enabled link.
+    sql(
+      `INSERT INTO folders (id, owner, parent_id, name, created_at, updated_at, deleted_at, trashed_via, starred_at, icon, color, description, status, pinned_at) VALUES ('folder-restore-30', 'user-alice-30', NULL, 'Restore guides', ${ts}, ${ts}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`,
+    );
+    sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('note-restore-shared-30', 'user-alice-30', 'folder-restore-30', 'Shared leaf', 'notes', 1, 80, NULL, 0, 0, ${ts}, ${ts}, ${ts}, NULL, NULL)`,
+    );
+    sql(
+      `INSERT INTO shares (token, owner, target_type, target_id, permission, allow_download, label, created_at, expires_at, revoked_at, last_accessed_at) VALUES ('tok-restore-30', 'user-alice-30', 'file', 'note-restore-shared-30', 'read', 1, 'Old link', ${ts}, NULL, NULL, NULL)`,
+    );
+    const publishedRestore = await creator("/api/folders/folder-restore-30/publication", {
+      method: "PUT",
+      json: { confirm: true, allowDownload: false },
+    });
+    check("parent publishes with downloads disabled", publishedRestore.status === 200);
+    const restoreRefused = await creator("/api/items/restore", {
+      method: "POST",
+      json: { items: [{ type: "file", id: "note-restore-shared-30" }] },
+    });
+    check(
+      "conflicting Share restoration requires explicit confirmation",
+      restoreRefused.status === 409 &&
+        restoreRefused.json?.code === "PUBLICATION_EXPOSURE_CONFIRMATION_REQUIRED" &&
+        (restoreRefused.json?.conflicts ?? []).length === 1,
+      `status ${restoreRefused.status}`,
+    );
+    check(
+      "canceled restore leaves the child hidden",
+      (await request(worker.base, "/alice-notes/shared-leaf")).status === 404,
+    );
+    const restoreConfirmed = await creator("/api/items/restore", {
+      method: "POST",
+      json: { items: [{ type: "file", id: "note-restore-shared-30" }], confirm: true },
+    });
+    check("confirmed restore resolves the conflict", restoreConfirmed.status === 200);
+    check(
+      "previous Share token is withdrawn",
+      (await request(worker.base, "/api/share/tok-restore-30")).status === 404,
+    );
+    check(
+      "restored child is public with inherited no-download policy",
+      (await request(worker.base, "/alice-notes/shared-leaf")).status === 200 &&
+        (await request(worker.base, "/api/public/alice-notes/notes/shared-leaf/download"))
+          .status === 403,
+    );
+
+    // Two new children with the same title must claim distinct slugs.
+    const twinOne = await creator("/api/files", {
+      method: "POST",
+      json: { name: "Twin note", kind: "notes", folderId: "folder-restore-30" },
+    });
+    const twinTwo = await creator("/api/files", {
+      method: "POST",
+      json: { name: "Twin note", kind: "notes", folderId: "folder-restore-30" },
+    });
+    const restoreFolder = await request(
+      worker.base,
+      "/api/public/alice-notes/items/restore-guides",
+    );
+    const twinSlugs = (restoreFolder.json?.items ?? [])
+      .map((item) => item.slug)
+      .filter((slug) => typeof slug === "string" && slug.startsWith("twin-note"));
+    check(
+      "identically named children receive distinct inherited slugs",
+      twinOne.status === 200 &&
+        twinTwo.status === 200 &&
+        twinSlugs.length === 2 &&
+        new Set(twinSlugs).size === 2,
+      JSON.stringify(twinSlugs),
+    );
+    const twinPages = await Promise.all(
+      twinSlugs.map((slug) => request(worker.base, `/alice-notes/${slug}`)),
+    );
+    check(
+      "both inherited child URLs work",
+      twinSlugs.length === 2 && twinPages.every((page) => page.status === 200),
+      JSON.stringify(twinPages.map((page) => page.status)),
+    );
 
     const nested = await request(worker.base, "/api/public/alice-notes/items/week-1");
     check("nested folder JSON is public", nested.status === 200);

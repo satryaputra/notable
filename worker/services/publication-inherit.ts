@@ -218,7 +218,7 @@ async function insertInheritedPublication(
   const existing = await findPublication(env, owner, targetType, targetId);
   if (existing) return;
   const ts = now();
-  await env.DB.prepare(
+  const result = await env.DB.prepare(
     `INSERT INTO hosted_publications (
        id, owner, target_type, target_id, slug, allow_download, source,
        public_pin, public_position, created_at, updated_at
@@ -257,6 +257,13 @@ async function insertInheritedPublication(
       targetId,
     )
     .run();
+  // The guarded INSERT returns zero changes instead of throwing when a
+  // concurrent writer claimed the slug or the target first. Never treat
+  // that as a successful inherited publication: retry allocation or let
+  // the caller roll back.
+  if ((result.meta?.changes ?? 0) === 0) {
+    throw new PublicationError(409, "Could not allocate a unique inherited publication slug.");
+  }
 }
 
 async function reclaimOwnRetiredSlug(
@@ -432,38 +439,54 @@ export async function inheritNewTarget(
   targetId: string,
 ): Promise<void> {
   if (!hostedMode(env)) return;
-  if (await findPublication(env, owner, targetType, targetId)) return;
-  if (!(await targetCoveredByPublishedFolder(env, owner, targetType, targetId))) return;
-  if (targetType === "file") {
-    const file = await filesRepo.findById(env, owner, targetId);
-    if (!file) return;
-    await assertFileEligible(env, owner, file.kind);
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (await findPublication(env, owner, targetType, targetId)) return;
+    if (!(await targetCoveredByPublishedFolder(env, owner, targetType, targetId))) return;
+    if (targetType === "file") {
+      const file = await filesRepo.findById(env, owner, targetId);
+      if (!file) return;
+      await assertFileEligible(env, owner, file.kind);
+      const taken = await takenSlugs(env, owner);
+      const reclaimed = await reclaimOwnRetiredSlug(env, owner, "file", file.id);
+      const slug = reclaimed ?? (await allocateOwnerSlug(file.name, "note", null, taken));
+      try {
+        await insertInheritedPublication(
+          env,
+          owner,
+          "file",
+          file.id,
+          slug,
+          await inheritAllowDownload(env, owner, file.folder_id),
+        );
+        return;
+      } catch (error) {
+        if (!(error instanceof PublicationError) || error.status !== 409 || attempt === 7) {
+          throw error;
+        }
+      }
+      continue;
+    }
+    const folder = await foldersRepo.findById(env, owner, targetId);
+    if (!folder) return;
     const taken = await takenSlugs(env, owner);
-    const reclaimed = await reclaimOwnRetiredSlug(env, owner, "file", file.id);
-    const slug = reclaimed ?? (await allocateOwnerSlug(file.name, "note", null, taken));
-    await insertInheritedPublication(
-      env,
-      owner,
-      "file",
-      file.id,
-      slug,
-      await inheritAllowDownload(env, owner, file.folder_id),
-    );
-    return;
+    const reclaimed = await reclaimOwnRetiredSlug(env, owner, "folder", folder.id);
+    const slug = reclaimed ?? (await allocateOwnerSlug(folder.name, "folder", null, taken));
+    try {
+      await insertInheritedPublication(
+        env,
+        owner,
+        "folder",
+        folder.id,
+        slug,
+        await inheritAllowDownload(env, owner, folder.parent_id),
+      );
+      return;
+    } catch (error) {
+      if (!(error instanceof PublicationError) || error.status !== 409 || attempt === 7) {
+        throw error;
+      }
+    }
   }
-  const folder = await foldersRepo.findById(env, owner, targetId);
-  if (!folder) return;
-  const taken = await takenSlugs(env, owner);
-  const reclaimed = await reclaimOwnRetiredSlug(env, owner, "folder", folder.id);
-  const slug = reclaimed ?? (await allocateOwnerSlug(folder.name, "folder", null, taken));
-  await insertInheritedPublication(
-    env,
-    owner,
-    "folder",
-    folder.id,
-    slug,
-    await inheritAllowDownload(env, owner, folder.parent_id),
-  );
 }
 
 export async function dropOrphanedInherited(

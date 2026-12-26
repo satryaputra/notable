@@ -34,7 +34,8 @@ import {
   moveWouldWidenAccess,
   restoreWouldWidenAccess,
 } from "../services/publication-inherit";
-import { purgeItems, restoreItems, trashItems } from "../services/trash";
+import { restoreWithInheritedAccess } from "../services/publication-restore";
+import { purgeItems, trashItems } from "../services/trash";
 import type { Env, FileRow, FolderRow, MovePreviousPublic } from "../types";
 
 const r = new Hono<AppEnv>();
@@ -301,38 +302,32 @@ r.post("/restore", async (c) => {
   }
   try {
     await assertRestoreEligible(c.env, owner, refs, resolved.files, parents);
-    if ((await restoreWouldWidenAccess(c.env, owner, refs, parents)) && body.confirm !== true) {
+    const outcome = await restoreWithInheritedAccess(
+      c.env,
+      owner,
+      refs,
+      parents,
+      body.confirm === true,
+      () => restoreWouldWidenAccess(c.env, owner, refs, parents),
+    );
+    if (outcome.status === "confirmation-required") {
+      const hasConflicts = outcome.conflicts.length > 0;
       return jsonResponse(
         {
           code: "PUBLICATION_EXPOSURE_CONFIRMATION_REQUIRED",
-          error:
-            "Confirm that restoring these items will make them public through the destination folder.",
+          error: hasConflicts
+            ? "Confirm that restoring these items will make them public and withdraw conflicting direct links."
+            : "Confirm that restoring these items will make them public through the destination folder.",
+          conflicts: outcome.conflicts,
         },
         { status: 409 },
       );
     }
+    return jsonResponse({ restored: outcome.restored });
   } catch (error) {
     if (error instanceof PublicationError) return errorResponse(error.status, error.message);
     throw error;
   }
-
-  const restored = await restoreItems(c.env, owner, refs, parents);
-  try {
-    await applyMoveInheritance(c.env, owner, refs);
-  } catch (error) {
-    try {
-      await trashItems(c.env, owner, refs);
-      await applyMoveInheritance(c.env, owner, refs);
-    } catch (rollbackError) {
-      throw new AggregateError(
-        [error, rollbackError],
-        "Restored item publication failed and the restore could not be rolled back.",
-      );
-    }
-    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
-    throw error;
-  }
-  return jsonResponse({ restored });
 });
 
 // ─── POST /api/items/purge ───────────────────────────────────────────

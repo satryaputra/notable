@@ -77,6 +77,27 @@ describe("restore publication confirmation", () => {
     expect(restore).toHaveBeenCalledWith([singleRef]);
   });
 
+  it("explains withdrawn direct links when restoring conflicting grants and keeps cancel safe", async () => {
+    restore.mockRejectedValueOnce(
+      new ApiError(409, "conflicting grants", {
+        code: "PUBLICATION_EXPOSURE_CONFIRMATION_REQUIRED",
+        conflicts: [
+          { targetType: "file", targetId: "note-one", name: "Note one", access: "share" },
+          { targetType: "file", targetId: "note-two", name: "Note two", access: "share" },
+        ],
+      }),
+    );
+    const restoring = itemActions.restore(refs);
+    const dialog = await waitForConfirmDialog();
+    expect(dialog.title).toBe("Make 2 items public?");
+    expect(dialog.description).toMatch(/withdraw 2 conflicting direct links/i);
+    expect(dialog.confirmLabel).toBe("Restore and withdraw links");
+    await dialog.onCancel?.();
+    await restoring;
+
+    expect(restore).toHaveBeenCalledTimes(1);
+  });
+
   it("does not turn unrelated conflicts into exposure prompts", async () => {
     restore.mockRejectedValueOnce(new ApiError(409, "another conflict", { code: "OTHER" }));
     await itemActions.restore([singleRef]);
