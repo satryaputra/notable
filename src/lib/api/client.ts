@@ -50,8 +50,11 @@ export interface AdminUser extends User {
   updatedAt: number;
   lastLoginAt: number | null;
   fileCount: number;
-  /** Sum of `size_bytes` of every file the user owns, including trashed. */
+  /** Recorded workspace storage use; hosted totals include attachments and thumbnails. */
   storageBytes: number;
+  githubLogin?: string | null;
+  username?: string | null;
+  publicationCount?: number;
 }
 
 export type InviteStatus = "pending" | "used" | "revoked" | "expired";

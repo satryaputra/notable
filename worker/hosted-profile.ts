@@ -5,8 +5,8 @@
 import * as identitiesRepo from "./db/repos/hosted-identities";
 import * as reservedNamesRepo from "./db/repos/hosted-reserved-names";
 import * as usernamesRepo from "./db/repos/hosted-usernames";
-import * as usersRepo from "./db/repos/users";
 import { resolveDeploymentConfig } from "./deployment";
+import { hostedAccountIsActive } from "./hosted-account";
 import {
   renderMarkdownToHtml,
   rewriteMarkdownAttachmentUrls,
@@ -173,8 +173,7 @@ export async function resolvePublicProfileOwner(
   }
 
   if (!userId || !resolvedName) return null;
-  const user = await usersRepo.findById(env, userId);
-  if (!user || user.disabled) return null;
+  if (!(await hostedAccountIsActive(env, userId))) return null;
   const claimed = await hostedUsernameForUser(env, userId);
   if (!claimed || claimed !== resolvedName) return null;
   const identity = await identitiesRepo.findByUserId(env, userId);

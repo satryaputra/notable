@@ -1,6 +1,7 @@
 // Share repository: pure data access for `shares`.
 
 import { and, count, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { hostedAccountIsActive } from "../../hosted-account";
 import { now } from "../../lib/util";
 import type { Env, SharePublic, ShareRow, ShareTargetType } from "../../types";
 import { asReadOnlyShare, isShareActive, rowToSharePublic } from "../../types";
@@ -22,6 +23,7 @@ export async function findActive(env: Env, token: string): Promise<ShareRow | nu
   const row = await findByToken(env, token);
   if (!row) return null;
   if (!isShareActive(row, Date.now())) return null;
+  if (!(await hostedAccountIsActive(env, row.owner))) return null;
   if (!(await targetIsLive(env, row))) return null;
   return asReadOnlyShare(row);
 }

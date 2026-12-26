@@ -17,10 +17,8 @@ const r = new Hono<AppEnv>();
 
 r.get("/", requireSession, async (c) => {
   const session = c.get("session");
-  // Re-read the user row so the SPA always sees up-to-date first/last
-  // names and admin flags after a profile change. validateSession
-  // already touched this row once for authz; the second read is a
-  // single primary-key lookup.
+  // Re-read the row for current profile names. Session authorization
+  // already reloaded the account and resolved its deployment-specific role.
   const row = await usersRepo.findById(c.env, session.userId);
   if (!row) return errorResponse(401, "not authenticated");
   const deployment = resolveDeploymentConfig(c.env);
@@ -51,7 +49,7 @@ r.get("/", requireSession, async (c) => {
     email: row.email,
     firstName: row.first_name,
     lastName: row.last_name,
-    isAdmin: row.is_admin,
+    isAdmin: session.isAdmin,
     expiresAt: session.expiresAt,
     capabilities,
     ...hosted,

@@ -38,7 +38,7 @@ import { SettingsCard } from "@/features/settings/SettingsCard";
 import type { AdminUser, Invite } from "@/lib/api/client";
 import { copyToClipboard } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
-import { expiresPhrase, relTime } from "@/lib/format";
+import { expiresPhrase, fmtBytes, relTime } from "@/lib/format";
 import { inviteUrl } from "@/lib/url";
 import { userDisplayName } from "@/lib/user";
 import { cn } from "@/lib/utils";
@@ -97,21 +97,25 @@ function UsersList({ selfId }: { selfId: string }) {
   const users = useAdminUsers();
   const update = useUpdateAdminUser();
   const config = usePublicConfig();
+  const hosted =
+    config.data?.mode === "hosted" ||
+    (config.data?.mode !== "self-hosted" &&
+      users.data?.some((user) => Boolean(user.username || user.githubLogin)) === true);
   const allowPromotion = config.data?.mode === "self-hosted";
   const [toDelete, setToDelete] = useState<AdminUser | null>(null);
 
-  const rows = useMemo(
-    () =>
-      [...(users.data ?? [])].sort((a, b) =>
-        collator.compare(userDisplayName(a), userDisplayName(b)),
-      ),
-    [users.data],
-  );
+  const rows = useMemo(() => {
+    const displayName = (user: AdminUser) =>
+      hosted
+        ? user.username?.trim() || user.githubLogin?.trim() || userDisplayName(user)
+        : userDisplayName(user);
+    return [...(users.data ?? [])].sort((a, b) => collator.compare(displayName(a), displayName(b)));
+  }, [hosted, users.data]);
 
   async function patch(u: AdminUser, p: { isAdmin?: boolean; disabled?: boolean }, verb: string) {
     try {
       await update.mutateAsync({ id: u.id, patch: p });
-      toast.success(`${verb} ${u.email}`);
+      toast.success(`${verb} ${hosted ? (u.username ?? u.githubLogin ?? u.email) : u.email}`);
     } catch (e) {
       toast.error(errorMessage(e, "update failed"));
     }
@@ -127,97 +131,170 @@ function UsersList({ selfId }: { selfId: string }) {
           {errorMessage(users.error, "could not load users")}
         </p>
       ) : (
-        <ul className="divide-y divide-border rounded-xl border border-border">
-          {rows.map((u) => {
-            const self = u.id === selfId;
-            return (
-              <li key={u.id} className="flex items-center gap-3 px-3 py-2.5">
-                <Avatar user={u} size={32} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span
-                      className={cn(
-                        "truncate text-[13px] font-medium",
-                        u.disabled && "text-muted-foreground",
+        <>
+          {hosted ? (
+            <div className="mb-2 flex justify-between text-xs text-muted-foreground">
+              <span>Total hosted storage</span>
+              <span className="font-medium tabular-nums text-foreground">
+                {fmtBytes(rows.reduce((total, user) => total + user.storageBytes, 0))}
+              </span>
+            </div>
+          ) : null}
+          <ul className="divide-y divide-border rounded-xl border border-border">
+            {rows.map((u) => {
+              const self = u.id === selfId;
+              const name = hosted
+                ? u.username?.trim() || u.githubLogin?.trim() || userDisplayName(u)
+                : userDisplayName(u);
+              const actionLabel = hosted ? name : u.email;
+              const githubLogin = u.githubLogin ?? u.username;
+              const publicationCount = u.publicationCount ?? 0;
+              return (
+                <li key={u.id} className="flex items-center gap-3 px-3 py-2.5">
+                  <Avatar user={u} size={32} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span
+                        className={cn(
+                          "truncate text-[13px] font-medium",
+                          u.disabled && "text-muted-foreground",
+                        )}
+                      >
+                        {name}
+                      </span>
+                      {self ? <span className="text-xs text-muted-foreground">(you)</span> : null}
+                      {(hosted ? self : u.isAdmin) ? (
+                        <Pill tone="accent">{hosted ? "Owner" : "Admin"}</Pill>
+                      ) : null}
+                      {u.disabled ? (
+                        <Pill tone="warning">{hosted ? "Suspended" : "Disabled"}</Pill>
+                      ) : null}
+                    </div>
+                    <div className={cn("text-xs text-muted-foreground", !hosted && "truncate")}>
+                      {hosted ? (
+                        <span className="block truncate">
+                          {githubLogin ? `@${githubLogin}` : "GitHub username not set"}
+                        </span>
+                      ) : (
+                        u.email
                       )}
-                    >
-                      {userDisplayName(u)}
-                    </span>
-                    {self ? <span className="text-xs text-muted-foreground">(you)</span> : null}
-                    {u.isAdmin ? <Pill tone="accent">Admin</Pill> : null}
-                    {u.disabled ? <Pill tone="warning">Disabled</Pill> : null}
+                      {hosted ? (
+                        <div className="flex flex-wrap gap-x-2 gap-y-0.5 sm:hidden">
+                          <span>
+                            {u.fileCount} {u.fileCount === 1 ? "file" : "files"}
+                          </span>
+                          <span>
+                            {publicationCount}{" "}
+                            {publicationCount === 1 ? "publication" : "publications"}
+                          </span>
+                          <span>Storage {fmtBytes(u.storageBytes)}</span>
+                          <span>Last login {u.lastLoginAt ? relTime(u.lastLoginAt) : "Never"}</span>
+                        </div>
+                      ) : (
+                        <span className="sm:hidden">
+                          {" "}
+                          · {u.fileCount} {u.fileCount === 1 ? "file" : "files"}
+                        </span>
+                      )}
+                      {hosted ? (
+                        <span className="hidden sm:inline lg:hidden">
+                          {" "}
+                          · {fmtBytes(u.storageBytes)}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
-                  <div className="truncate text-xs text-muted-foreground">
-                    {u.email}
-                    <span className="sm:hidden">
-                      {" "}
-                      · {u.fileCount} {u.fileCount === 1 ? "file" : "files"}
-                    </span>
+                  <div className="hidden w-16 shrink-0 text-right text-xs text-muted-foreground tabular-nums sm:block">
+                    {u.fileCount} {u.fileCount === 1 ? "file" : "files"}
                   </div>
-                </div>
-                <div className="hidden w-16 shrink-0 text-right text-xs text-muted-foreground tabular-nums sm:block">
-                  {u.fileCount} {u.fileCount === 1 ? "file" : "files"}
-                </div>
-                <div className="hidden w-24 shrink-0 text-right text-xs text-muted-foreground sm:block">
-                  {u.lastLoginAt ? relTime(u.lastLoginAt) : "Never signed in"}
-                </div>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Actions for ${u.email}`}
-                        disabled={self}
-                        title={self ? SELF_REASON : undefined}
-                        className="shrink-0 text-muted-foreground"
-                      />
-                    }
+                  {hosted ? (
+                    <>
+                      <div className="hidden w-24 shrink-0 text-right text-xs text-muted-foreground tabular-nums sm:block">
+                        {publicationCount} {publicationCount === 1 ? "publication" : "publications"}
+                      </div>
+                      <div className="hidden w-20 shrink-0 text-right text-xs text-muted-foreground tabular-nums lg:block">
+                        <span className="sr-only">Storage used: </span>
+                        {fmtBytes(u.storageBytes)}
+                      </div>
+                    </>
+                  ) : null}
+                  <div
+                    className="hidden w-24 shrink-0 text-right text-xs text-muted-foreground sm:block"
+                    title="Last login"
                   >
-                    <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-48">
-                    {u.isAdmin ? (
-                      <DropdownMenuItem
-                        onClick={() => void patch(u, { isAdmin: false }, "Demoted")}
-                      >
-                        <HugeiconsIcon icon={UserIcon} strokeWidth={2} />
-                        Remove admin
-                      </DropdownMenuItem>
-                    ) : allowPromotion ? (
-                      <DropdownMenuItem
-                        onClick={() => void patch(u, { isAdmin: true }, "Promoted")}
-                      >
-                        <HugeiconsIcon icon={Shield01Icon} strokeWidth={2} />
-                        Make admin
-                      </DropdownMenuItem>
-                    ) : null}
-                    {u.disabled ? (
-                      <DropdownMenuItem
-                        onClick={() => void patch(u, { disabled: false }, "Enabled")}
-                      >
-                        <HugeiconsIcon icon={SquareUnlock01Icon} strokeWidth={2} />
-                        Enable
-                      </DropdownMenuItem>
-                    ) : (
-                      <DropdownMenuItem
-                        onClick={() => void patch(u, { disabled: true }, "Disabled")}
-                      >
-                        <HugeiconsIcon icon={SquareLockIcon} strokeWidth={2} />
-                        Disable
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" onClick={() => setToDelete(u)}>
-                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                      Delete…
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </li>
-            );
-          })}
-        </ul>
+                    <span className="sr-only">Last login: </span>
+                    {u.lastLoginAt ? relTime(u.lastLoginAt) : "Never signed in"}
+                  </div>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Actions for ${actionLabel}`}
+                          disabled={self}
+                          title={self ? SELF_REASON : undefined}
+                          className="shrink-0 text-muted-foreground"
+                        />
+                      }
+                    >
+                      <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-48">
+                      {!hosted && u.isAdmin ? (
+                        <DropdownMenuItem
+                          onClick={() => void patch(u, { isAdmin: false }, "Demoted")}
+                        >
+                          <HugeiconsIcon icon={UserIcon} strokeWidth={2} />
+                          Remove admin
+                        </DropdownMenuItem>
+                      ) : allowPromotion ? (
+                        <DropdownMenuItem
+                          onClick={() => void patch(u, { isAdmin: true }, "Promoted")}
+                        >
+                          <HugeiconsIcon icon={Shield01Icon} strokeWidth={2} />
+                          Make admin
+                        </DropdownMenuItem>
+                      ) : null}
+                      {u.disabled ? (
+                        <DropdownMenuItem
+                          onClick={() =>
+                            void patch(
+                              u,
+                              { disabled: false },
+                              hosted ? "Restored access for" : "Enabled",
+                            )
+                          }
+                        >
+                          <HugeiconsIcon icon={SquareUnlock01Icon} strokeWidth={2} />
+                          {hosted ? "Restore access" : "Enable"}
+                        </DropdownMenuItem>
+                      ) : (
+                        <DropdownMenuItem
+                          onClick={() =>
+                            void patch(u, { disabled: true }, hosted ? "Suspended" : "Disabled")
+                          }
+                        >
+                          <HugeiconsIcon icon={SquareLockIcon} strokeWidth={2} />
+                          {hosted ? "Suspend" : "Disable"}
+                        </DropdownMenuItem>
+                      )}
+                      {allowPromotion ? (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem variant="destructive" onClick={() => setToDelete(u)}>
+                            <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                            Delete…
+                          </DropdownMenuItem>
+                        </>
+                      ) : null}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
       <DeleteUserDialog target={toDelete} onOpenChange={(open) => !open && setToDelete(null)} />
     </div>

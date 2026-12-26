@@ -4,6 +4,7 @@
 // layer for data access and to delete-cascade for user deletion.
 
 import { Hono } from "hono";
+import * as identitiesRepo from "../db/repos/hosted-identities";
 import * as invitesRepo from "../db/repos/invites";
 import * as usersRepo from "../db/repos/users";
 import { resolveDeploymentConfig } from "../deployment";
@@ -16,7 +17,7 @@ import { requireSelfHostedLocalAuth } from "../middleware/deployment";
 import type { AppEnv } from "../middleware/types";
 import { deleteUserCascade } from "../services/delete-cascade";
 import type { UserRow } from "../types";
-import { rowToAdminUserPublic, rowToInvitePublic } from "../types";
+import { rowToAdminUserPublic, rowToHostedAdminUserPublic, rowToInvitePublic } from "../types";
 
 const r = new Hono<AppEnv>();
 
@@ -24,6 +25,14 @@ r.use("*", requireSession, requireAdmin);
 
 // ─── Users ───────────────────────────────────────────────────────────
 r.get("/users", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (deployment.ok && deployment.config.mode === "hosted") {
+    const ownerGithubId = deployment.config.ownerGithubId;
+    const rows = await usersRepo.listAllHostedAdmin(c.env);
+    return jsonResponse({
+      users: rows.map((row) => rowToHostedAdminUserPublic(row, ownerGithubId)),
+    });
+  }
   const rows = await usersRepo.listAllAdmin(c.env);
   return jsonResponse({ users: rows.map(rowToAdminUserPublic) });
 });
@@ -49,15 +58,25 @@ r.patch("/users/:id", async (c) => {
   const body = await parseJson<PatchUserBody>(c);
   if (body instanceof Response) return body;
 
+  const deployment = resolveDeploymentConfig(c.env);
+  const hostedConfig =
+    deployment.ok && deployment.config.mode === "hosted" ? deployment.config : null;
+  const targetIdentity = hostedConfig ? await identitiesRepo.findByUserId(c.env, targetId) : null;
+  if (hostedConfig && !targetIdentity) return errorResponse(404, "user not found");
+  if (hostedConfig && typeof body.isAdmin === "boolean") {
+    return errorResponse(403, "hosted roles are fixed by the verified Owner identity");
+  }
+
   const target = await usersRepo.findById(c.env, targetId);
   if (!target) return errorResponse(404, "user not found");
+  if (hostedConfig && body.disabled === true) {
+    if (targetIdentity?.github_id === hostedConfig.ownerGithubId) {
+      return errorResponse(403, "the hosted Owner cannot be suspended");
+    }
+  }
 
   const patch: Partial<UserRow> = {};
   if (typeof body.isAdmin === "boolean") {
-    const deployment = resolveDeploymentConfig(c.env);
-    if (deployment.ok && deployment.config.mode === "hosted" && body.isAdmin) {
-      return errorResponse(403, "hosted mode keeps a single Owner admin");
-    }
     patch.is_admin = body.isAdmin;
   }
   if (typeof body.disabled === "boolean") patch.disabled = body.disabled;
@@ -67,12 +86,21 @@ r.patch("/users/:id", async (c) => {
   patch.updated_at = now();
 
   await usersRepo.update(c.env, targetId, patch);
+  if (hostedConfig) {
+    const updated = await usersRepo.findByIdHostedAdmin(c.env, targetId);
+    if (!updated) return errorResponse(404, "user not found");
+    return jsonResponse(rowToHostedAdminUserPublic(updated, hostedConfig.ownerGithubId));
+  }
   const updated = await usersRepo.findByIdAdmin(c.env, targetId);
   if (!updated) return errorResponse(404, "user not found");
   return jsonResponse(rowToAdminUserPublic(updated));
 });
 
 r.delete("/users/:id", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (deployment.ok && deployment.config.mode === "hosted") {
+    return errorResponse(403, "hosted accounts can be suspended, not deleted by an administrator");
+  }
   const session = c.get("session");
   const targetId = c.req.param("id");
   if (targetId === session.userId) {

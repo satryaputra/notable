@@ -10,6 +10,7 @@
 import type { MiddlewareHandler } from "hono";
 import { validateSession } from "../auth";
 import { validateHostedSession } from "../clerk-session";
+import * as identitiesRepo from "../db/repos/hosted-identities";
 import { resolveDeploymentConfig } from "../deployment";
 import { hostedUsernameForUser } from "../hosted-onboarding";
 import { errorResponse } from "../lib/responses";
@@ -52,5 +53,14 @@ export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
   const session = c.get("session");
   if (!session) return errorResponse(401, "not authenticated");
   if (!session.isAdmin) return errorResponse(403, "forbidden");
+  const deployment = resolveDeploymentConfig(c.env);
+  if (deployment.ok && deployment.config.mode === "hosted") {
+    const ownerGithubId = deployment.config.ownerGithubId;
+    if (!ownerGithubId) return errorResponse(403, "forbidden");
+    const identity = await identitiesRepo.findByUserId(c.env, session.userId);
+    if (!identity || identity.github_id !== ownerGithubId) {
+      return errorResponse(403, "forbidden");
+    }
+  }
   await next();
 };

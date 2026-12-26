@@ -220,11 +220,7 @@ export async function validateHostedSession(
 
   const row = await usersRepo.findById(env, identity.user_id);
   if (!row || row.disabled) return { ok: false, reason: "unauthenticated" };
-  // Initial linking requires exactly one admin. Once linked, a stray admin
-  // row must neither gain Owner privileges nor lock the verified Owner out.
-  if (Boolean(row.is_admin) !== (githubId === deployment.config.ownerGithubId)) {
-    return { ok: false, reason: "forbidden" };
-  }
+  const isOwner = githubId === deployment.config.ownerGithubId;
 
   if ((identity.github_login ?? null) !== (githubLogin ?? null)) {
     await identitiesRepo.updateLogin(env, identity.user_id, githubLogin, now()).catch(() => {
@@ -238,7 +234,7 @@ export async function validateHostedSession(
     session: {
       userId: row.id,
       email: row.email,
-      isAdmin: row.is_admin,
+      isAdmin: isOwner,
       expiresAt,
       githubLogin,
       avatarUrl,

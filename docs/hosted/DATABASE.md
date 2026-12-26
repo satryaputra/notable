@@ -45,5 +45,6 @@ The three choices in the Share dialog describe effective access. Private means o
 ## Retention and recovery
 
 - Suspending a member blocks workspace sessions and all public and token access immediately. Unsuspending re-evaluates the surviving grants and current item state.
+- Hosted administration is authorized only for the account linked to `OWNER_GITHUB_ID`. Its inventory reads GitHub identity, username, last login and per-account file, storage and publication totals in one D1 query. Suspension and restoration preserve content and grant rows; the Owner cannot be suspended or deleted through member administration.
 - Confirm self-deletion, hide the account immediately and allow recovery by the same verified identity for 30 days. Recovery must not bypass a suspension. Reject recovery once permanent cleanup starts.
 - At expiry remove the account's D1 content and R2 objects, including thumbnails, attachments and assets. Coordinate Clerk identity cleanup with the recovery window. Retry failures without re-enabling access or freeing the username. Keep the existing Trash purge separate from account cleanup.

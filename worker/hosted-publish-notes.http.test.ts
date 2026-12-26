@@ -762,16 +762,56 @@ describe("hosted Note publication (T10 T12 T13)", () => {
   });
 
   it("hides a published Note immediately when the account is suspended", async () => {
+    if (!worker) throw new Error("worker missing");
     const noteId = await createNote("Suspend me");
+    const publicThumb = await hosted(`/api/files/${noteId}/thumb`, "user_alice", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+    expect(publicThumb.status).toBe(200);
     await hosted(`/api/files/${noteId}/publication`, "user_alice", { method: "PUT", body: {} });
+    const sharedNoteId = await createNote("Suspend shared link");
+    const thumb = await hosted(`/api/files/${sharedNoteId}/thumb`, "user_alice", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+    expect(thumb.status).toBe(200);
+    const shared = await hosted(`/api/files/${sharedNoteId}/shares`, "user_alice", {
+      method: "POST",
+      body: {},
+    });
+    expect(shared.status).toBe(200);
+    const shareToken = (shared.json as { token: string }).token;
+    const aliceSession = sessionToken("user_alice");
     expect((await guest("/alice-notes/suspend-me")).status).toBe(200);
-    sql(`UPDATE users SET disabled = 1 WHERE id = '${ids.alice}'`);
+    expect((await guest(`/api/public/alice-notes/thumbs/${noteId}`)).status).toBe(200);
+    expect((await guest(`/api/share/${shareToken}`)).status).toBe(200);
+    expect((await guest(`/api/share/${shareToken}/thumb`)).status).toBe(200);
+    const suspended = await hosted(`/api/admin/users/${ids.alice}`, "user_owner", {
+      method: "PATCH",
+      body: { disabled: true },
+    });
+    expect(suspended.status).toBe(200);
+    expect((await request(worker, "/api/me", { host, token: aliceSession })).status).toBe(401);
     const hidden = await guest("/alice-notes/suspend-me");
     expect(hidden.status).toBe(404);
     expect(hidden.body).toContain(UNAVAILABLE);
     expect((await guest("/api/public/alice-notes/items/suspend-me")).status).toBe(404);
-    sql(`UPDATE users SET disabled = 0 WHERE id = '${ids.alice}'`);
+    expect((await guest(`/api/public/alice-notes/thumbs/${noteId}`)).status).toBe(404);
+    expect((await guest(`/api/share/${shareToken}`)).status).toBe(404);
+    expect((await guest(`/api/share/${shareToken}/thumb`)).status).toBe(404);
+    const restored = await hosted(`/api/admin/users/${ids.alice}`, "user_owner", {
+      method: "PATCH",
+      body: { disabled: false },
+    });
+    expect(restored.status).toBe(200);
     expect((await guest("/alice-notes/suspend-me")).status).toBe(200);
+    expect((await guest(`/api/public/alice-notes/thumbs/${noteId}`)).status).toBe(200);
+    expect((await guest(`/api/share/${shareToken}`)).status).toBe(200);
+    expect((await guest(`/api/share/${shareToken}/thumb`)).status).toBe(200);
+    expect((await request(worker, "/api/me", { host, token: aliceSession })).status).toBe(200);
   });
 
   it("lets two concurrent first publications keep unique slugs", async () => {

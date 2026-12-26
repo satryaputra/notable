@@ -71,6 +71,7 @@ import { Hono } from "hono";
 import * as filesRepo from "../db/repos/files";
 import * as foldersRepo from "../db/repos/folders";
 import * as sharesRepo from "../db/repos/shares";
+import { hostedAccountIsActive } from "../hosted-account";
 import { ownerRenderPayload, shareRenderPayload, verifyRender } from "../lib/crypto";
 import { errorResponse } from "../lib/responses";
 import type { AppEnv } from "../middleware/types";
@@ -91,6 +92,7 @@ ownerSites.get("/:id/:sig/:path{.*}", async (c) => {
 
   const row = await filesRepo.findByIdAnyOwner(c.env, id);
   if (row?.kind !== "static-site") return errorResponse(404, "not found");
+  if (!(await hostedAccountIsActive(c.env, row.owner))) return errorResponse(404, "not found");
 
   // Signature-only auth (see "Cookies vs. signatures" above). The
   // payload binds to (file, current owner); the verifier is locked to

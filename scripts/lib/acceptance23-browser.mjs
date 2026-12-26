@@ -342,12 +342,33 @@ export async function hostedSettingsJourney(base, fx, fixture, opts) {
         (await ownerPage.getByText("Invites").count()) === 0 &&
           (await ownerPage.getByRole("button", { name: /Create & copy link/ }).count()) === 0,
       );
-      await ownerPage.getByRole("button", { name: `Actions for ${fx.alice.email}` }).click();
-      await ownerPage.getByRole("menuitem", { name: "Disable" }).waitFor();
+      const aliceActions = ownerPage.getByRole("button", {
+        name: `Actions for ${fx.alice.username}`,
+      });
+      await aliceActions.click();
+      const suspend = ownerPage.getByRole("menuitem", { name: "Suspend" });
+      await suspend.waitFor();
       check(
-        "[hosted owner] Make admin is not offered",
-        (await ownerPage.getByRole("menuitem", { name: "Make admin" }).count()) === 0,
+        "[hosted owner] role changes and deletion are not offered",
+        (await ownerPage.getByRole("menuitem", { name: "Make admin" }).count()) === 0 &&
+          (await ownerPage.getByRole("menuitem", { name: "Remove admin" }).count()) === 0 &&
+          (await ownerPage.getByRole("menuitem", { name: "Delete…" }).count()) === 0,
       );
+      await suspend.click();
+      await ownerPage.getByText("Suspended", { exact: true }).waitFor();
+      await aliceActions.click();
+      const restore = ownerPage.getByRole("menuitem", { name: "Restore access" });
+      await restore.waitFor();
+      await restore.click();
+      await ownerPage.getByText("Suspended", { exact: true }).waitFor({ state: "detached" });
+      await aliceActions.click();
+      const suspendRestored = ownerPage.getByRole("menuitem", { name: "Suspend" });
+      await suspendRestored.waitFor();
+      check(
+        "[hosted owner] can suspend and restore a member",
+        (await ownerPage.getByRole("menuitem", { name: "Restore access" }).count()) === 0,
+      );
+      await closeOpenMenus(ownerPage);
       await ownerPage.screenshot({
         path: path.join(shotsDir, "hosted-owner-settings.png"),
         fullPage: true,

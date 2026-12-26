@@ -241,21 +241,39 @@ describe("hosted admin hides invites and promotion", () => {
           users: [
             {
               ...hostedOwner,
+              isAdmin: false,
               disabled: false,
               createdAt: 1,
               updatedAt: 1,
               lastLoginAt: 1,
               fileCount: 0,
               storageBytes: 0,
+              publicationCount: 0,
             },
             {
               ...hostedAlice,
+              isAdmin: true,
               disabled: false,
               createdAt: 1,
               updatedAt: 1,
               lastLoginAt: 1,
               fileCount: 1,
               storageBytes: 12,
+              publicationCount: 1,
+            },
+            {
+              ...hostedAlice,
+              id: "user-bob-hosted",
+              username: "bob-notes",
+              githubLogin: "bob-github",
+              avatarUrl: "https://avatars.githubusercontent.test/u/2002",
+              disabled: true,
+              createdAt: 1,
+              updatedAt: 1,
+              lastLoginAt: null,
+              fileCount: 0,
+              storageBytes: 0,
+              publicationCount: 0,
             },
           ],
         });
@@ -289,17 +307,43 @@ describe("hosted admin hides invites and promotion", () => {
   it("hides invitation controls and admin promotion in hosted mode", async () => {
     await render(<AdminSection selfId={hostedOwner.id} />);
     await waitForText("alice-notes");
+    expect(container.textContent).toContain("Total hosted storage");
+    expect(container.textContent).toContain("12 B");
+    expect(container.textContent).toContain("1 publication");
+    expect(container.textContent).toContain("0 publications");
+    expect(container.textContent).toContain("Last login");
+    expect(container.textContent).toContain("Storage");
+    expect(
+      [...container.querySelectorAll("span")].filter((span) => span.textContent === "Owner"),
+    ).toHaveLength(1);
+    const avatar = container.querySelector(
+      'img[alt="GitHub avatar for alice-notes"]',
+    ) as HTMLImageElement | null;
+    expect(avatar?.src).toBe("https://avatars.githubusercontent.test/u/2001");
     expect(container.textContent).not.toContain("Invites");
     expect(container.textContent).not.toContain("Create & copy link");
     expect(container.textContent).not.toContain("Should stay hidden");
-    const actions = container.querySelector(
-      '[aria-label="Actions for hosted.2001@users.noreply.notable.invalid"]',
-    );
+    const actions = container.querySelector('[aria-label="Actions for alice-notes"]');
     await act(async () => {
       (actions as HTMLButtonElement | null)?.click();
     });
-    await waitForText("Disable");
+    expect(
+      [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent?.trim()),
+    ).toContain("Suspend");
     expect(document.body.textContent).not.toContain("Make admin");
+    expect(document.body.textContent).not.toContain("Delete…");
+
+    await act(async () => {
+      (actions as HTMLButtonElement | null)?.click();
+    });
+    const suspendedActions = container.querySelector('[aria-label="Actions for bob-notes"]');
+    await act(async () => {
+      (suspendedActions as HTMLButtonElement | null)?.click();
+    });
+    await waitForText("Restore access");
+    expect(
+      [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent?.trim()),
+    ).toContain("Restore access");
   });
 });
 

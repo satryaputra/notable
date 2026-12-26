@@ -66,11 +66,48 @@ export interface AdminUserPublic extends UserPublic {
   storageBytes: number;
 }
 
-export function rowToAdminUserPublic(r: AdminUserRow): AdminUserPublic {
+export type HostedAdminUserRow = Omit<AdminUserRow, "password_hash"> & {
+  github_id: string;
+  github_login: string | null;
+  username: string | null;
+  publication_count: number;
+};
+
+export interface HostedAdminUserPublic extends AdminUserPublic {
+  githubLogin: string | null;
+  username: string | null;
+  avatarUrl: string;
+  publicationCount: number;
+}
+
+export function rowToAdminUserPublic(r: Omit<AdminUserRow, "password_hash">): AdminUserPublic {
   return {
-    ...rowToUserPublic(r),
+    id: r.id,
+    email: r.email,
+    firstName: r.first_name,
+    lastName: r.last_name,
+    isAdmin: r.is_admin,
+    disabled: r.disabled,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    lastLoginAt: r.last_login_at,
     fileCount: r.file_count,
     storageBytes: r.storage_bytes,
+  };
+}
+
+export function rowToHostedAdminUserPublic(
+  r: HostedAdminUserRow,
+  ownerGithubId: string | null,
+): HostedAdminUserPublic {
+  return {
+    ...rowToAdminUserPublic(r),
+    isAdmin: ownerGithubId !== null && r.github_id === ownerGithubId,
+    disabled: Boolean(r.disabled),
+    githubLogin: r.github_login,
+    username: r.username,
+    avatarUrl: `https://avatars.githubusercontent.com/u/${encodeURIComponent(r.github_id)}`,
+    publicationCount: r.publication_count,
   };
 }
 
