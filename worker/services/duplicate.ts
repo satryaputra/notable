@@ -34,7 +34,7 @@ import {
   MAX_BULK_ITEMS,
   subtreeIds,
 } from "../lib/items";
-import { r2FileKey, r2ThumbKey } from "../lib/responses";
+import { r2FileKey, r2ThumbKey, readCommittedBlob } from "../lib/responses";
 import { now } from "../lib/util";
 import type {
   Env,
@@ -230,6 +230,7 @@ export async function duplicateItems(
         folder_id: folderId,
         name,
         version: 1,
+        committed_key: null,
         thumb_updated_at: src.has_thumb ? ts : 0,
         created_at: ts,
         updated_at: ts,
@@ -262,7 +263,7 @@ export async function duplicateItems(
         plan.src.kind === "excalidraw" ||
         plan.src.kind === "drawio"
       ) {
-        const blob = await env.R2.get(r2FileKey(plan.src.id));
+        const blob = await readCommittedBlob(env, plan.src);
         if (blob) {
           try {
             await assertMemberStoredDocument(env, owner, await blob.text());
@@ -333,7 +334,7 @@ export async function duplicateItems(
 
 async function rewrittenCopyBlobBytes(env: Env, src: FileRow, dest: FileRow): Promise<number> {
   if (src.kind !== "notes" && src.kind !== "excalidraw") return src.size_bytes;
-  const blob = await env.R2.get(r2FileKey(src.id));
+  const blob = await readCommittedBlob(env, src);
   if (!blob) throw new DuplicateError(500, `blob missing for "${src.name}"`);
   if (src.kind === "excalidraw") {
     const text = await blob.text();
@@ -564,7 +565,7 @@ async function loadTaggings(
 // blob size (excalidraw blobs are rewritten) and thumb presence.
 async function copyFileObjects(env: Env, p: FilePlan): Promise<void> {
   const { src, row } = p;
-  const blob = await env.R2.get(r2FileKey(src.id));
+  const blob = await readCommittedBlob(env, src);
   if (!blob) throw new DuplicateError(500, `blob missing for "${src.name}"`);
   if (src.kind === "excalidraw") {
     // Mirror the (possibly new) name into `appState.name`, exactly like

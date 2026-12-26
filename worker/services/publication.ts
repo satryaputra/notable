@@ -21,6 +21,8 @@ import {
   type ShareRow,
   type ShareTargetType,
 } from "../types";
+import { loadNotePublicationSource } from "./note-publication-source";
+import { abortIfFileParentPublic, fileParentPublicStatement } from "./publication-batch";
 import { createShareRow } from "./share-create";
 
 export interface PublicationPublic {
@@ -394,6 +396,16 @@ export async function publishNote(
     return pub;
   }
 
+  // A legacy BlockNote blob has no public Markdown rendering. Refuse
+  // publication explicitly instead of listing a note that opens empty.
+  const source = await loadNotePublicationSource(env, file);
+  if (source.state === "unsupported") {
+    throw new PublicationError(
+      409,
+      "This Note uses an older format. Open and save it once before publishing.",
+    );
+  }
+
   const active = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
   if (active && body.confirm !== true) {
     throw new PublicationError(409, "Confirm withdrawal of previous direct links.");
@@ -590,6 +602,13 @@ export async function switchPublicToShare(
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
   await requireLiveNote(env, owner, fileId);
 
+  const blocked =
+    "This item is still available through a parent folder. Move it out of that folder to share it.";
+  const parentPublic = async () => {
+    const row = await fileParentPublicStatement(env, owner, fileId).first<{ blocked: number }>();
+    return row?.blocked === 1;
+  };
+
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const existing = await findPublication(env, owner, "file", fileId);
     if (!existing) {
@@ -599,6 +618,10 @@ export async function switchPublicToShare(
         continue;
       }
     }
+    // A directly published Note under a published folder is still Public
+    // through that ancestor. Switching it to Share must not retire its
+    // direct listing while the parent continues to grant access.
+    if (await parentPublic()) throw new PublicationError(409, blocked);
 
     const ts = now();
     const token = newToken();
@@ -608,41 +631,51 @@ export async function switchPublicToShare(
         ? Number(body.expiresAt)
         : null;
     const label = typeof body.label === "string" ? body.label.trim().slice(0, 200) : "";
-    await env.DB.batch([
-      revokeSharesIfPublishedStmt(env, owner, fileId, ts),
-      retireLiveSlugStmt(env, owner, fileId, ts),
-      deletePublicationStmt(env, owner, fileId),
-      env.DB.prepare(
-        `INSERT INTO shares (
-           token, owner, target_type, target_id, permission, allow_download,
-           label, created_at, expires_at, revoked_at, last_accessed_at
-         )
-         SELECT ?, ?, 'file', ?, 'read', ?, ?, ?, ?, NULL, NULL
-         WHERE NOT EXISTS (
-           SELECT 1 FROM hosted_publications
-           WHERE owner = ? AND target_type = 'file' AND target_id = ?
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM shares
-           WHERE owner = ? AND target_type = 'file' AND target_id = ?
-             AND revoked_at IS NULL
-             AND (expires_at IS NULL OR expires_at > ?)
-         )`,
-      ).bind(
-        token,
-        owner,
-        fileId,
-        allowDownload ? 1 : 0,
-        label || null,
-        ts,
-        expiresAt,
-        owner,
-        fileId,
-        owner,
-        fileId,
-        ts,
-      ),
-    ]);
+    try {
+      await env.DB.batch([
+        abortIfFileParentPublic(env, owner, fileId),
+        revokeSharesIfPublishedStmt(env, owner, fileId, ts),
+        retireLiveSlugStmt(env, owner, fileId, ts),
+        deletePublicationStmt(env, owner, fileId),
+        env.DB.prepare(
+          `INSERT INTO shares (
+             token, owner, target_type, target_id, permission, allow_download,
+             label, created_at, expires_at, revoked_at, last_accessed_at
+           )
+           SELECT ?, ?, 'file', ?, 'read', ?, ?, ?, ?, NULL, NULL
+           WHERE NOT EXISTS (
+             SELECT 1 FROM hosted_publications
+             WHERE owner = ? AND target_type = 'file' AND target_id = ?
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM shares
+             WHERE owner = ? AND target_type = 'file' AND target_id = ?
+               AND revoked_at IS NULL
+               AND (expires_at IS NULL OR expires_at > ?)
+           )`,
+        ).bind(
+          token,
+          owner,
+          fileId,
+          allowDownload ? 1 : 0,
+          label || null,
+          ts,
+          expiresAt,
+          owner,
+          fileId,
+          owner,
+          fileId,
+          ts,
+        ),
+      ]);
+    } catch (error) {
+      // A parent folder may have been published between the pre-check and
+      // the commit. The guard statement rolls the whole batch back.
+      if (await parentPublic()) throw new PublicationError(409, blocked);
+      const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
+      if (winner && !(await findPublication(env, owner, "file", fileId))) return winner;
+      throw error;
+    }
     const created = await sharesRepo.findByTokenForOwner(env, owner, token);
     if (created && isShareActive(created, Date.now())) return created;
     const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);

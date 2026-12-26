@@ -887,6 +887,90 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
     ).toBe(200);
   });
 
+  it("revalidates a warmed workspace thumbnail URL across suspension", async () => {
+    if (!worker) throw new Error("worker missing");
+    const created = await request(worker, "/api/files", {
+      method: "POST",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+      body: { name: "Suspend thumb", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const thumbBody = "<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+    const putThumb = await request(worker, `/api/files/${fileId}/thumb`, {
+      method: "PUT",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin, "content-type": "image/svg+xml" },
+      body: thumbBody,
+    });
+    expect(putThumb.status).toBe(200);
+    const thumbUrl = `/api/files/${fileId}/thumb?v=${putThumb.headers.etag ?? "1"}`;
+    const warm = await request(worker, thumbUrl, {
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+    });
+    expect(warm.status).toBe(200);
+    expect(warm.body).toBe(thumbBody);
+    expect(String(warm.headers["cache-control"] ?? "")).toContain("no-store");
+
+    const inventoryBefore = await request(worker, "/api/admin/users", {
+      host,
+      token: sessionToken("user_owner"),
+    });
+    const beforeBytes = Number(
+      (inventoryBefore.json as { users: Array<{ id: string; storageBytes: number }> }).users.find(
+        (user) => user.id === ids.alice,
+      )?.storageBytes,
+    );
+
+    const suspend = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { disabled: true },
+    });
+    expect(suspend.status).toBe(200);
+    // Same URL, same browser/session token: warmed cache must not bypass the
+    // suspension check.
+    const denied = await request(worker, thumbUrl, {
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+    });
+    expect(denied.status).toBe(401);
+
+    const inventorySuspended = await request(worker, "/api/admin/users", {
+      host,
+      token: sessionToken("user_owner"),
+    });
+    expect(
+      (
+        inventorySuspended.json as { users: Array<{ id: string; storageBytes: number }> }
+      ).users.find((user) => user.id === ids.alice)?.storageBytes,
+    ).toBe(beforeBytes);
+
+    const restore = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { disabled: false },
+    });
+    expect(restore.status).toBe(200);
+    const allowed = await request(worker, thumbUrl, {
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+    });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toBe(thumbBody);
+  });
+
   // Proposed #25 HTTP contract: confirmed self-delete/recovery use
   // POST /api/me/deletion and POST /api/me/deletion/recover; Owner-managed
   // deletion uses POST /api/admin/users/:id/deletion. The immediate admin
@@ -1014,8 +1098,9 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
       body: { confirm: true },
     });
     expect(ownerDeletion.status).toBe(202);
-    expect((await request(worker, "/api/me", { host, token: sessionToken("user_alice") })).status)
-      .toBe(401);
+    expect(
+      (await request(worker, "/api/me", { host, token: sessionToken("user_alice") })).status,
+    ).toBe(401);
 
     const protectedOwner = await request(worker, `/api/admin/users/${ids.owner}/deletion`, {
       method: "POST",

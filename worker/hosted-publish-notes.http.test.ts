@@ -504,8 +504,15 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     expect(page.headers["content-type"]).toMatch(/text\/html/);
     expect(page.headers["cache-control"]).toMatch(/must-revalidate/);
     expect(page.body).toContain("Hello readers.");
-    expect(page.body).toContain('rel="canonical"');
-    expect(page.body).toContain('property="og:title"');
+    expect(page.body).toContain(
+      `<link rel="canonical" href="${origin}/alice-notes/meeting-notes"/>`,
+    );
+    expect(page.body).toContain(
+      `<meta property="og:title" content="Meeting Notes · alice-notes · Notable"/>`,
+    );
+    expect(page.body).toContain(
+      `<meta property="og:url" content="${origin}/alice-notes/meeting-notes"/>`,
+    );
     expect(page.body).toContain("alice-notes");
     expect(page.body).not.toContain("Try free");
     expect(page.body).not.toContain(UNAVAILABLE);
@@ -1047,6 +1054,112 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     });
     expect(claimedOld.json).toMatchObject({ publication: { slug: "repeat-share-slug-2" } });
     expect(claimedNext.json).toMatchObject({ publication: { slug: "repeat-share-next-2" } });
+  });
+
+  it("refuses to switch a directly public Note under a published parent to Share", async () => {
+    const folder = await hosted("/api/folders", "user_alice", {
+      method: "POST",
+      body: { name: "Guard parent" },
+    });
+    expect(folder.status).toBe(200);
+    const folderId = (folder.json as { id: string }).id;
+    const noteId = await createNote("Guarded child note");
+    const moved = await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PATCH",
+      body: { folderId },
+    });
+    expect(moved.status).toBe(200);
+
+    // Publish the parent first so the Note inherits Public access, then
+    // promote the Note to a direct publication while still inside it.
+    const publishedFolder = await hosted(`/api/folders/${folderId}/publication`, "user_alice", {
+      method: "PUT",
+      body: { confirm: true },
+    });
+    expect(publishedFolder.status).toBe(200);
+    const direct = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
+      method: "PUT",
+      body: {},
+    });
+    expect(direct.status).toBe(200);
+    expect((await hosted(`/api/files/${noteId}/shares`, "user_alice")).json).toMatchObject({
+      access: "public",
+      publication: { source: "direct" },
+    });
+
+    const blocked = await hosted(`/api/files/${noteId}/shares`, "user_alice", {
+      method: "POST",
+      body: { allowDownload: true },
+    });
+    expect(blocked.status).toBe(409);
+    expect((await guest("/alice-notes/guarded-child-note")).status).toBe(200);
+    expect((await hosted(`/api/files/${noteId}/shares`, "user_alice")).json).toMatchObject({
+      access: "public",
+      tokens: [],
+    });
+
+    // Once the parent stops granting Public access, the Note can switch.
+    const withdrewParent = await hosted(`/api/folders/${folderId}/publication`, "user_alice", {
+      method: "DELETE",
+    });
+    expect(withdrewParent.status).toBe(200);
+    const shared = await hosted(`/api/files/${noteId}/shares`, "user_alice", {
+      method: "POST",
+      body: {},
+    });
+    expect(shared.status).toBe(200);
+    expect((await guest("/alice-notes/guarded-child-note")).status).toBe(404);
+    expect(
+      (await guest(`/api/share/${(shared.json as { token: string }).token}`)).status,
+    ).toBe(200);
+  });
+
+  it("refuses unsupported legacy BlockNote publication instead of showing an empty article", async () => {
+    const noteId = await createNote("Legacy note");
+    const legacy = JSON.stringify({
+      kind: "notes",
+      blocks: [{ type: "paragraph", content: "Legacy BlockNote body" }],
+    });
+    const saved = await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: legacy,
+    });
+    expect(saved.status).toBe(200);
+
+    const refused = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
+      method: "PUT",
+      body: {},
+    });
+    expect(refused.status).toBe(409);
+    expect((await guest("/alice-notes/legacy-note")).status).toBe(404);
+
+    // Once saved as canonical Markdown, publication renders the article.
+    const converted = await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: notesBlob("# Legacy note\n\nConverted Markdown body."),
+    });
+    expect(converted.status).toBe(200);
+    const published = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
+      method: "PUT",
+      body: {},
+    });
+    expect(published.status).toBe(200);
+    const page = await guest("/alice-notes/legacy-note");
+    expect(page.status).toBe(200);
+    expect(page.body).toContain("Converted Markdown body.");
+
+    // A published Note reverting to a legacy blob must not render empty.
+    await hosted(`/api/files/${noteId}`, "user_alice", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: legacy,
+    });
+    const unsupported = await guest("/alice-notes/legacy-note");
+    expect(unsupported.status).toBe(404);
+    expect(unsupported.body).toContain(UNAVAILABLE);
+    expect((await guest("/api/public/alice-notes/items/legacy-note")).status).toBe(404);
   });
 });
 

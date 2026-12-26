@@ -151,23 +151,48 @@ export async function readerJourney(base, opts) {
       javaScriptEnabled: false,
       viewport: { width: 1280, height: 900 },
     });
-    if (opts.fixture) await installAnonymousClerkRoutes(noJs, opts.fixture);
+    // Keep this context free of routing so Chromium uses its normal HTTP cache.
     const noJsPage = await noJs.newPage();
-    await noJsPage.goto(`${base}/alice-notes/playwright-note`);
+    const cold = await noJsPage.goto(`${base}/alice-notes/playwright-note`);
     const html = await noJsPage.content();
+    const canonical = /<link\s+rel="canonical"\s+href="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const ogTitle = /<meta\s+property="og:title"\s+content="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const ogDescription =
+      /<meta\s+property="og:description"\s+content="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const ogUrl = /<meta\s+property="og:url"\s+content="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const expectedCanonical = `${base}/alice-notes/playwright-note`;
     check("JavaScript-disabled HTML includes the article", html.includes("Hello public readers."));
-    check("JavaScript-disabled HTML includes canonical", html.includes('rel="canonical"'));
-    check("JavaScript-disabled HTML includes Open Graph", html.includes('property="og:title"'));
-    await noJs.close();
+    check("JavaScript-disabled canonical value", canonical === expectedCanonical, canonical);
+    check(
+      "JavaScript-disabled Open Graph values",
+      ogTitle === "Playwright note · alice-notes · Notable" &&
+        ogDescription === "Playwright note by alice-notes on Notable." &&
+        ogUrl === expectedCanonical,
+      JSON.stringify({ ogTitle, ogDescription, ogUrl }),
+    );
+    check(
+      "uncached public Note requires revalidation",
+      cold?.status() === 200 && /must-revalidate/i.test(cold.headers()["cache-control"] ?? ""),
+    );
 
     sql(`UPDATE files SET deleted_at = ${Date.now()} WHERE id = 'note-playwright-27'`);
-    await page.reload();
-    await page.getByText(UNAVAILABLE).waitFor();
-    check(
-      "warmed reader cannot keep a trashed Note",
-      (await page.locator("body").innerText()).includes(UNAVAILABLE),
-    );
-    sql(`UPDATE files SET deleted_at = NULL WHERE id = 'note-playwright-27'`);
+    try {
+      const reader = await noJs.newPage();
+      const warmed = await reader.goto(noJsPage.url());
+      check(
+        "browser cache cannot serve a trashed Note without interception",
+        warmed?.status() === 404 && !(await reader.content()).includes("Hello public readers."),
+      );
+      await page.reload();
+      await page.getByText(UNAVAILABLE).waitFor();
+      check(
+        "warmed reader cannot keep a trashed Note",
+        (await page.locator("body").innerText()).includes(UNAVAILABLE),
+      );
+    } finally {
+      sql("UPDATE files SET deleted_at = NULL WHERE id = 'note-playwright-27'");
+      await noJs.close();
+    }
 
     check("browser journey raised no page errors", pageErrors.length === 0, pageErrors.join("; "));
     await context.close();

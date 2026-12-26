@@ -1558,6 +1558,179 @@ describe("hosted member quota enforcement", () => {
     expect(me.status).toBe(200);
     expect(usageOf(me).limits).toBeNull();
   });
+
+  it("refuses a stale replacement whose growth was freed and claimed during a concurrent shrink", async () => {
+    const a = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Stale save", kind: "notes" },
+    });
+    const b = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Claim space", kind: "notes" },
+    });
+    const aId = (a.json as { id: string }).id;
+    const bId = (b.json as { id: string }).id;
+    const largeBody = notesBlob("a".repeat(2048));
+    const initial = await hosted(`/api/files/${aId}`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "if-match": "1" },
+      body: largeBody,
+    });
+    expect(initial.status).toBe(200);
+
+    const before = usageOf(await hosted("/api/me", "user_bob"));
+    const headroom = MB - before.storageBytes;
+    expect(headroom).toBeGreaterThan(2048);
+    const fill = await hosted(`/api/files/${bId}/attachments?name=fill.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(headroom - 1024),
+    });
+    expect(fill.status).toBe(200);
+
+    // A shrink of ~2 KB frees enough room for the 1900-byte claim, but not
+    // for both the claim and a stale replacement that reserved zero bytes
+    // against the pre-shrink row.
+    const responses = await Promise.all([
+      hosted(`/api/files/${aId}`, "user_bob", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: notesBlob("s"),
+      }),
+      hosted(`/api/files/${bId}/attachments?name=claim.png`, "user_bob", {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(1900),
+      }),
+      hosted(`/api/files/${aId}`, "user_bob", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: largeBody,
+      }),
+    ]);
+    expect(responses.some((res) => res.status >= 400)).toBe(true);
+    expect(responses.some((res) => res.status >= 500)).toBe(false);
+    const usage = usageOf(await hosted("/api/me", "user_bob"));
+    expect(usage.storageBytes).toBeLessThanOrEqual(MB);
+    expect(usage.fileCount).toBe(2);
+    // The surviving blob is readable and carries its committed version.
+    const current = await hosted(`/api/files/${aId}`, "user_bob");
+    expect(current.status).toBe(200);
+    expect((current.json as { source: string }).source).toBeTruthy();
+    expect(current.headers["x-file-version"]).toBeTruthy();
+  });
+
+  it("restores the previous thumbnail and usage on a failed metadata commit before reconciliation", async () => {
+    const first = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Thumb rollback", kind: "notes" },
+    });
+    const other = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Other thumb", kind: "notes" },
+    });
+    const fileId = (first.json as { id: string }).id;
+    const otherId = (other.json as { id: string }).id;
+    const small = "s".repeat(2048);
+    const saved = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "image/svg+xml" },
+      body: small,
+    });
+    expect(saved.status).toBe(200);
+    const baseline = usageOf(await hosted("/api/me", "user_bob"));
+
+    sql(`CREATE TRIGGER reject_thumb_bytes BEFORE UPDATE ON file_storage_bytes
+         WHEN NEW.file_id = '${fileId}' AND OLD.thumb_bytes IS NOT NULL
+           AND NEW.thumb_bytes <> OLD.thumb_bytes
+         BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;`);
+    try {
+      const failed = await hosted(`/api/files/${fileId}/thumb`, "user_bob", {
+        method: "PUT",
+        headers: { "content-type": "image/svg+xml" },
+        body: "b".repeat(Math.floor(MB * 0.5)),
+      });
+      expect(failed.status).toBeGreaterThanOrEqual(500);
+
+      const restored = await hosted(`/api/files/${fileId}/thumb`, "user_bob");
+      expect(restored.status).toBe(200);
+      expect(restored.body.length).toBe(small.length);
+      expect(usageOf(await hosted("/api/me", "user_bob")).storageBytes).toBe(baseline.storageBytes);
+
+      // Without reconciliation, a write to another file must still see the
+      // restored thumbnail in usage and be refused when it would exceed 1 MB.
+      const tooBig = await hosted(`/api/files/${otherId}/thumb`, "user_bob", {
+        method: "PUT",
+        headers: { "content-type": "image/svg+xml" },
+        body: "x".repeat(MB - baseline.storageBytes + 1),
+      });
+      expect(tooBig.status).toBe(413);
+      const fits = await hosted(`/api/files/${otherId}/thumb`, "user_bob", {
+        method: "PUT",
+        headers: { "content-type": "image/svg+xml" },
+        body: "x".repeat(MB - baseline.storageBytes - 2),
+      });
+      expect(fits.status).toBe(200);
+    } finally {
+      sql("DROP TRIGGER IF EXISTS reject_thumb_bytes");
+    }
+  });
+
+  it("serves only the last committed version to anonymous readers during a failed autosave", async () => {
+    const activeWorker = worker;
+    if (!activeWorker) throw new Error("worker missing");
+    const created = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Committed note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const committedBody = notesBlob("committed version");
+    const saved = await hosted(`/api/files/${fileId}`, "user_bob", {
+      method: "PUT",
+      headers: { "content-type": "application/json", "if-match": "1" },
+      body: committedBody,
+    });
+    expect(saved.status).toBe(200);
+    const ts = Date.now();
+    sql(
+      `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, created_at, updated_at)
+       VALUES ('pub-committed-note', '${ids.bob}', 'file', '${fileId}', 'committed-note', 1, 'direct', ${ts}, ${ts})`,
+    );
+    try {
+      const guestRead = async (): Promise<HttpResult> =>
+        await request(activeWorker, "/api/public/bob-notes/items/committed-note", { host });
+      const before = await guestRead();
+      expect(before.status).toBe(200);
+      expect((before.json as { markdownSource?: string }).markdownSource).toContain(
+        "committed version",
+      );
+
+      sql(`CREATE TRIGGER reject_failed_save BEFORE UPDATE ON files
+           WHEN NEW.id = '${fileId}' AND NEW.size_bytes > OLD.size_bytes
+           BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;`);
+      try {
+        const failed = await hosted(`/api/files/${fileId}`, "user_bob", {
+          method: "PUT",
+          headers: { "content-type": "application/json", "if-match": "2" },
+          body: notesBlob("uncommitted autosave"),
+        });
+        expect(failed.status).toBeGreaterThanOrEqual(500);
+        const after = await guestRead();
+        expect(after.status).toBe(200);
+        expect((after.json as { markdownSource?: string }).markdownSource).toContain(
+          "committed version",
+        );
+        expect(after.body).not.toContain("uncommitted autosave");
+        const ownerBlob = await hosted(`/api/files/${fileId}`, "user_bob");
+        expect(ownerBlob.body).not.toContain("uncommitted autosave");
+      } finally {
+        sql("DROP TRIGGER IF EXISTS reject_failed_save");
+      }
+    } finally {
+      sql("DELETE FROM hosted_publications WHERE id = 'pub-committed-note'");
+    }
+  });
 });
 
 describe("hosted image size boundaries", () => {

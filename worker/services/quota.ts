@@ -350,14 +350,20 @@ export async function addNoteAttachmentBytes(
   }
 }
 
-export async function setFileThumbBytes(env: Env, fileId: string, bytes: number): Promise<void> {
-  if (!(await storageTableReady(env))) return;
-  await env.DB.prepare(
+export function setFileThumbBytesStatement(
+  env: Env,
+  fileId: string,
+  bytes: number,
+): D1PreparedStatement {
+  return env.DB.prepare(
     `INSERT INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes) VALUES (?, ?, NULL)
      ON CONFLICT(file_id) DO UPDATE SET thumb_bytes = excluded.thumb_bytes`,
-  )
-    .bind(fileId, bytes)
-    .run();
+  ).bind(fileId, bytes);
+}
+
+export async function setFileThumbBytes(env: Env, fileId: string, bytes: number): Promise<void> {
+  if (!(await storageTableReady(env))) return;
+  await setFileThumbBytesStatement(env, fileId, bytes).run();
 }
 
 const SCHEDULED_RECONCILE_LIMIT = 200;

@@ -237,6 +237,7 @@ beforeEach(async () => {
   await sql("DELETE FROM hosted_retired_slugs");
   await sql("DELETE FROM hosted_publications");
   await sql("DELETE FROM files");
+  await sql("DELETE FROM folders");
   await sql("DELETE FROM hosted_usernames");
   await sql("DELETE FROM users");
   await seedOwner();
@@ -268,6 +269,58 @@ describe("hosted publication concurrency", () => {
       expect(await findPublication(env, OWNER, "file", fileId)).toBeNull();
     },
   );
+
+  it("refuses a Public to Share commit once a parent folder grants Public access", async () => {
+    const ts = Date.now();
+    const folderId = "folder-public-guard";
+    const fileId = "note-public-under-folder";
+    await sql(
+      `INSERT INTO folders (id, owner, parent_id, name, created_at, updated_at, deleted_at)
+       VALUES ('${folderId}', '${OWNER}', NULL, 'Public parent', ${ts}, ${ts}, NULL)`,
+    );
+    await seedPublishedNote(fileId, "public-under-folder", true);
+    await sql(`UPDATE files SET folder_id = '${folderId}' WHERE id = '${fileId}'`);
+
+    // Simulate the parent publication winning the race immediately before
+    // the Note's switch batch commits. The guard statement must abort the
+    // whole batch so the Note stays Public and no token is issued.
+    let parentPublished = false;
+    const gatedDb = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (!parentPublished) {
+              parentPublished = true;
+              await sql(
+                `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at)
+                 VALUES ('pub-${folderId}', '${OWNER}', 'folder', '${folderId}', 'public-parent', 1, 'direct', NULL, NULL, ${ts}, ${ts})`,
+              );
+            }
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    await expect(
+      switchPublicToShare({ ...env, DB: gatedDb as D1Database }, OWNER, fileId, {
+        allowDownload: true,
+      }),
+    ).rejects.toThrow(/parent folder/i);
+
+    expect(parentPublished).toBe(true);
+    expect(await findPublication(env, OWNER, "file", fileId)).toMatchObject({
+      source: "direct",
+      slug: "public-under-folder",
+    });
+    expect(await findPublication(env, OWNER, "folder", folderId)).toMatchObject({
+      source: "direct",
+      slug: "public-parent",
+    });
+    expect(await sharesRepo.findActiveDirect(env, OWNER, "file", fileId)).toBeNull();
+  });
 
   it("keeps the live download setting when a slug-only edit overlaps an allow-download change", async () => {
     const fileId = "note-slug-after-allow";

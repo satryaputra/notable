@@ -178,6 +178,9 @@ beforeEach(() => {
     ["thumbs/file-alice.svg", 4],
     ["note-attachments/file-alice/image.png", 8],
     ["write-recover/file-alice/write-1/blob", 1],
+    ["write-recover/thumbs/file-alice/write-1/svg", 4],
+    ["committed/file-alice/v1.json", 12],
+    ["committed/file-alice/claim-2.json", 12],
     ["scenes/file-alice-site.json", 24],
     ["thumbs/file-alice-site.svg", 2],
     [r2StaticSiteAssetKey("file-alice-site", "index.html"), 24],
@@ -186,6 +189,8 @@ beforeEach(() => {
     ["thumbs/file-bob.svg", 5],
     ["note-attachments/file-bob/image.png", 9],
     ["write-recover/file-bob/write-1/blob", 1],
+    ["write-recover/thumbs/file-bob/write-1/svg", 5],
+    ["committed/file-bob/v1.json", 13],
     ["scenes/file-bob-site.json", 25],
     ["thumbs/file-bob-site.svg", 3],
     [r2StaticSiteAssetKey("file-bob-site", "index.html"), 25],
@@ -308,6 +313,8 @@ describe("hosted account deletion recovery window", () => {
         "thumbs/file-bob-site.svg",
         "write-recover/file-bob/write-1/blob",
         "write-recover/file-bob-site/write-2/manifest.json",
+        "write-recover/thumbs/file-bob/write-1/svg",
+        "committed/file-bob/v1.json",
       ].sort(),
     );
   });
@@ -347,6 +354,8 @@ describe("hosted account deletion recovery window", () => {
         "thumbs/file-bob-site.svg",
         "write-recover/file-bob/write-1/blob",
         "write-recover/file-bob-site/write-2/manifest.json",
+        "write-recover/thumbs/file-bob/write-1/svg",
+        "committed/file-bob/v1.json",
       ].sort(),
     );
   });

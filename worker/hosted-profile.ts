@@ -14,7 +14,7 @@ import {
 } from "./hosted-note-html";
 import { hostedUsernameForUser } from "./hosted-onboarding";
 import { normalizeHostedUsername, validateHostedUsername } from "./hosted-username";
-import { parseStoredFileBlob, r2FileKey } from "./lib/responses";
+import { loadNotePublicationSource } from "./services/note-publication-source";
 import { publishableKinds } from "./services/publication-inherit";
 import type { Env, FileKind } from "./types";
 
@@ -194,6 +194,7 @@ interface PublicationRow {
 
 interface FileRowLite {
   id: string;
+  committed_key: string | null;
   name: string;
   kind: string;
   size_bytes: number;
@@ -247,7 +248,7 @@ async function loadFilesByIds(
 ): Promise<FileRowLite[]> {
   if (ids.length === 0) return [];
   const result = await env.DB.prepare(
-    `SELECT id, name, kind, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
+    `SELECT id, committed_key, name, kind, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
      FROM files WHERE owner = ? AND id IN (SELECT value FROM json_each(?))`,
   )
     .bind(owner, jsonIds(ids))
@@ -267,7 +268,7 @@ async function loadOwnerFolders(env: Env, owner: string): Promise<FolderRowLite[
 async function loadFile(env: Env, id: string, owner: string): Promise<FileRowLite | null> {
   return (
     (await env.DB.prepare(
-      `SELECT id, name, kind, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
+      `SELECT id, committed_key, name, kind, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
        FROM files WHERE id = ? AND owner = ?`,
     )
       .bind(id, owner)
@@ -577,9 +578,15 @@ export async function loadPublicPublishedItem(
   ) {
     return null;
   }
-  const note = file.kind === "notes" ? await loadNoteMarkdown(env, file.id) : null;
+  // A legacy BlockNote blob has no Markdown projection: refuse publication
+  // with a generic 404 instead of showing an empty article.
+  const note = file.kind === "notes" ? await loadNotePublicationSource(env, file) : null;
+  if (note?.state === "unsupported") return null;
+  const markdown = note?.state === "markdown" ? note.source : null;
   const attachmentPrefix = `/api/public/${encodeURIComponent(resolved.username)}/notes/${encodeURIComponent(pub.slug)}/attachments`;
-  const publicSource = note ? rewriteMarkdownAttachmentUrls(note, file.id, attachmentPrefix) : null;
+  const publicSource = markdown
+    ? rewriteMarkdownAttachmentUrls(markdown, file.id, attachmentPrefix)
+    : null;
   const breadcrumbs = visibleBreadcrumbs(
     resolved.username,
     file.folder_id,
@@ -600,8 +607,8 @@ export async function loadPublicPublishedItem(
     allowDownload: Boolean(pub.allow_download),
     updatedAt: file.updated_at,
     markdownSource: publicSource,
-    markdownHtml: note
-      ? renderMarkdownToHtml(note, {
+    markdownHtml: markdown
+      ? renderMarkdownToHtml(markdown, {
           imageUrl: (src) => rewriteNoteAttachmentUrl(file.id, attachmentPrefix, src),
         })
       : null,
@@ -610,21 +617,6 @@ export async function loadPublicPublishedItem(
     items: [],
     parentPath: parent ? `/${resolved.username}/${parent.slug}` : `/${resolved.username}`,
   };
-}
-
-async function loadNoteMarkdown(env: Env, fileId: string): Promise<string | null> {
-  const obj = await env.R2.get(r2FileKey(fileId));
-  if (!obj) return null;
-  const blob = await parseStoredFileBlob(obj);
-  if (
-    blob?.kind === "notes" &&
-    "format" in blob &&
-    blob.format === "markdown-v1" &&
-    typeof blob.source === "string"
-  ) {
-    return blob.source;
-  }
-  return null;
 }
 
 export async function loadPublicThumbFile(
