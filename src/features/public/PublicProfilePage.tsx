@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { NotableLogo, NotableMark } from "@/components/NotableLogo";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
 import { formatBytes, kindLabel } from "@/features/collection/model";
+import { FileViewer } from "@/features/editor/FileViewer";
 import { MarkdownPreview } from "@/features/editor/markdown/MarkdownPreview";
 import { ApiError } from "@/lib/api/client";
 import { copyToClipboard } from "@/lib/clipboard";
@@ -405,21 +406,77 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
         avatarUrl: string;
         name: string;
         kind: string;
+        slug: string;
         canonicalPath: string;
         allowDownload: boolean;
         updatedAt: number;
         markdownHtml: string | null;
         markdownSource: string | null;
+        mime: string | null;
+        sizeBytes: number | null;
+        siteEntry: string | null;
       };
     },
     retry: false,
   });
+
+  const [failedSite, setFailedSite] = useState<string | null>(null);
+  const siteKey = `${username}/${slug}`;
+  useEffect(() => {
+    if (item.data?.kind !== "static-site") return;
+    let cancelled = false;
+    setFailedSite(null);
+    void (async () => {
+      try {
+        const resp = await fetch(
+          `/api/public/${encodeURIComponent(username)}/${encodeURIComponent(slug)}/render-session`,
+          { method: "POST", credentials: "include" },
+        );
+        if (!resp.ok) throw new ApiError(resp.status, "This page is unavailable");
+        const session = (await resp.json()) as { prefix: string; entry: string };
+        if (cancelled) return;
+        const entry = session.entry
+          .split("/")
+          .filter(Boolean)
+          .map((segment) => encodeURIComponent(segment))
+          .join("/");
+        window.location.replace(`${session.prefix}${entry}`);
+      } catch {
+        if (!cancelled) setFailedSite(`${username}/${slug}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [item.data?.kind, slug, username]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (!mod || !event.shiftKey || event.altKey || event.code !== "KeyS") return;
       event.preventDefault();
+      if (item.data?.kind === "file") {
+        if (!item.data.allowDownload) {
+          toast.error("Downloads are disabled for this file");
+          return;
+        }
+        void fetch(
+          `/api/public/${encodeURIComponent(username)}/files/${encodeURIComponent(slug)}/download`,
+        ).then((resp) => {
+          if (resp.status === 403) {
+            toast.error("Downloads are disabled for this file");
+            return;
+          }
+          if (!resp.ok) {
+            toast.error("This page is unavailable");
+            return;
+          }
+          window.location.href = `/api/public/${encodeURIComponent(username)}/files/${encodeURIComponent(slug)}/download`;
+        }).catch(() => {
+          toast.error("Could not verify download permissions. Please try again.");
+        });
+        return;
+      }
       void fetch(`/api/public/${encodeURIComponent(username)}/items/${encodeURIComponent(slug)}`, {
         credentials: "include",
       })
@@ -445,7 +502,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [slug, username]);
+  }, [item.data, slug, username]);
 
   if (item.isPending) {
     return (
@@ -454,7 +511,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
       </div>
     );
   }
-  if (item.isError || !item.data) {
+  if (item.isError || !item.data || (item.data.kind === "static-site" && failedSite === siteKey)) {
     return (
       <div className="grid min-h-dvh place-items-center bg-background px-6 text-center">
         <div>
@@ -468,7 +525,18 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
   }
 
   const signedIn = Boolean(me.data);
-  const downloadHref = `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`;
+  const downloadHref =
+    item.data.kind === "file"
+      ? `/api/public/${encodeURIComponent(item.data.username)}/files/${encodeURIComponent(slug)}/download`
+      : `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`;
+  const rawHref = `/api/public/${encodeURIComponent(item.data.username)}/files/${encodeURIComponent(slug)}/raw`;
+  if (item.data.kind === "static-site") {
+    return (
+      <div className="grid min-h-dvh place-items-center bg-background text-muted-foreground">
+        Opening site…
+      </div>
+    );
+  }
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <div className="mx-auto flex h-20 w-[min(1056px,calc(100%-32px))] items-center justify-between gap-4">
@@ -495,14 +563,18 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
           >
             Copy link
           </Button>
-          {item.data.allowDownload && item.data.kind === "notes" ? (
+          {item.data.allowDownload && (item.data.kind === "notes" || item.data.kind === "file") ? (
             <Button
               variant="outline"
               size="sm"
               onClick={() => {
                 void fetch(downloadHref).then((resp) => {
                   if (resp.status === 403) {
-                    toast.error("Downloads are disabled for this Note");
+                    toast.error(
+                      item.data?.kind === "file"
+                        ? "Downloads are disabled for this file"
+                        : "Downloads are disabled for this Note",
+                    );
                     return;
                   }
                   if (!resp.ok) {
@@ -521,31 +593,70 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
           </Link>
         </div>
       </div>
-      <main className="mx-auto w-[min(1056px,calc(100%-32px))] flex-1 py-8">
-        <article className="max-w-[72ch]">
-          <h1 className="text-3xl font-semibold">{item.data.name}</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
-          </p>
-          {item.data.markdownSource ? (
-            <div className="mt-6">
-              <MarkdownPreview
-                source={readerMarkdown(item.data.name, item.data.markdownSource)}
-                dark={theme.resolved === "dark"}
-                fontFamily='"Inter Variable", Inter, system-ui, sans-serif'
+      <main
+        className={
+          item.data.kind === "file"
+            ? "flex min-h-0 flex-1 flex-col"
+            : "mx-auto w-[min(1056px,calc(100%-32px))] flex-1 py-8"
+        }
+      >
+        {item.data.kind === "file" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="mx-auto w-[min(1056px,calc(100%-32px))] py-6">
+              <h1 className="text-3xl font-semibold">{item.data.name}</h1>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
+              </p>
+            </div>
+            <div className="h-[70vh] shrink-0">
+              <FileViewer
+                name={item.data.name}
+                mime={item.data.mime}
+                sizeBytes={item.data.sizeBytes}
+                rawUrl={rawHref}
+                downloadUrl={item.data.allowDownload ? downloadHref : null}
+                onDownload={() => {
+                  void fetch(downloadHref).then((resp) => {
+                    if (resp.status === 403) {
+                      toast.error("Downloads are disabled for this file");
+                      return;
+                    }
+                    if (!resp.ok) {
+                      toast.error("This page is unavailable");
+                      return;
+                    }
+                    window.location.href = downloadHref;
+                  });
+                }}
               />
             </div>
-          ) : item.data.markdownHtml ? (
-            <div
-              className="prose mt-6 max-w-none"
-              // Server-rendered Note HTML is escaped before markup is added.
-              // biome-ignore lint/security/noDangerouslySetInnerHtml: escaped Worker HTML
-              dangerouslySetInnerHTML={{ __html: item.data.markdownHtml }}
-            />
-          ) : (
-            <p className="mt-4 text-muted-foreground">{kindLabel(item.data.kind as never)}</p>
-          )}
-        </article>
+          </div>
+        ) : (
+          <article className="max-w-[72ch]">
+            <h1 className="text-3xl font-semibold">{item.data.name}</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
+            </p>
+            {item.data.markdownSource ? (
+              <div className="mt-6">
+                <MarkdownPreview
+                  source={readerMarkdown(item.data.name, item.data.markdownSource)}
+                  dark={theme.resolved === "dark"}
+                  fontFamily='"Inter Variable", Inter, system-ui, sans-serif'
+                />
+              </div>
+            ) : item.data.markdownHtml ? (
+              <div
+                className="prose mt-6 max-w-none"
+                // Server-rendered Note HTML is escaped before markup is added.
+                // biome-ignore lint/security/noDangerouslySetInnerHtml: escaped Worker HTML
+                dangerouslySetInnerHTML={{ __html: item.data.markdownHtml }}
+              />
+            ) : (
+              <p className="mt-4 text-muted-foreground">{kindLabel(item.data.kind as never)}</p>
+            )}
+          </article>
+        )}
       </main>
     </div>
   );

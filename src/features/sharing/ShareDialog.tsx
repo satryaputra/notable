@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useMe } from "@/data/auth";
 import { usePublicConfig } from "@/data/config";
 import { invalidations } from "@/data/invalidations";
 import { useCreateShare, useRotateShare, useShareAccess, useUpdateShare } from "@/data/shares";
@@ -23,6 +24,7 @@ import type { FileKind, Share, ShareTargetType } from "@/lib/api/client";
 import { files, folders } from "@/lib/api/client";
 import { copyToClipboard } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
+import { canPublishHostedFile } from "@/lib/hosted-publication";
 import { publicItemUrl, shareUrl } from "@/lib/url";
 import { cn } from "@/lib/utils";
 import { AllowDownloadField } from "./fields/AllowDownloadField";
@@ -69,6 +71,7 @@ export function ShareDialog({
   const navigate = useNavigate();
   const qc = useQueryClient();
   const config = usePublicConfig();
+  const me = useMe();
   const access = useShareAccess(targetType, targetId, open);
   const create = useCreateShare(targetType, targetId);
   const update = useUpdateShare(targetType, targetId);
@@ -81,7 +84,8 @@ export function ShareDialog({
   const canMakePrivate = access.data?.canMakePrivate ?? inherited.length === 0;
   const publication = access.data?.publication ?? null;
   const hosted = config.data?.mode === "hosted";
-  const canPublish = hosted && targetType === "file" && targetKind === "notes";
+  const canPublish =
+    hosted && targetType === "file" && canPublishHostedFile(targetKind, me.data?.capabilities);
   const effectivePublic = access.data?.access === "public" && !!publication;
   const effectiveShare =
     access.data?.access === "share" || !!primary || inherited.length > 0 || effectivePublic;
@@ -131,7 +135,7 @@ export function ShareDialog({
     if (!canPublish || publishing) return;
     if (primary || active.length > 0) {
       const ok = await confirmDialog({
-        title: "Publish this Note?",
+        title: "Publish this item?",
         description: "Previous direct share links stop working immediately.",
         confirmLabel: "Publish",
       });
@@ -147,9 +151,9 @@ export function ShareDialog({
       setChoice("public");
       setAllowDownload(published.publication.allowDownload);
       setSlugDraft(published.publication.slug);
-      toast.success("Note is Public");
+      toast.success("Item is Public");
     } catch (e) {
-      toast.error(errorMessage(e, "could not publish this Note"));
+      toast.error(errorMessage(e, "could not publish this item"));
     } finally {
       setPublishing(false);
     }
@@ -300,7 +304,7 @@ export function ShareDialog({
                   )}
                 >
                   <div className="font-medium">Public</div>
-                  <div className="text-xs text-muted-foreground">Anyone can read this Note.</div>
+                  <div className="text-xs text-muted-foreground">Anyone can read this item.</div>
                 </button>
               ) : null}
             </div>

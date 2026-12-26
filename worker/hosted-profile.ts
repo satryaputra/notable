@@ -13,8 +13,15 @@ import {
   rewriteNoteAttachmentUrl,
 } from "./hosted-note-html";
 import { hostedUsernameForUser } from "./hosted-onboarding";
+import {
+  isOwnerOnlyPublicationKind,
+  ownerMayPublishKind,
+  publicFileKindMayBeServed,
+  publishedFileMayBeServed,
+} from "./hosted-publication-eligibility";
 import { normalizeHostedUsername, validateHostedUsername } from "./hosted-username";
 import { parseStoredFileBlob, r2FileKey } from "./lib/responses";
+import { readManifest } from "./services/static-site";
 import type { Env } from "./types";
 
 export const PUBLIC_UNAVAILABLE = "This page is unavailable";
@@ -56,6 +63,9 @@ export interface PublicPublishedItem {
   markdownHtml: string | null;
   markdownSource: string | null;
   fileId: string | null;
+  mime: string | null;
+  sizeBytes: number | null;
+  siteEntry: string | null;
 }
 
 export interface PublicProfileOwner {
@@ -80,6 +90,7 @@ const APP_PATHS = new Set([
   "login",
   "onboarding",
   "projects",
+  "public-sites",
   "recent",
   "recents",
   "s",
@@ -187,6 +198,7 @@ interface FileRowLite {
   id: string;
   name: string;
   kind: string;
+  mime: string | null;
   size_bytes: number;
   updated_at: number;
   has_thumb: number;
@@ -229,7 +241,7 @@ async function loadFilesByIds(
 ): Promise<FileRowLite[]> {
   if (ids.length === 0) return [];
   const result = await env.DB.prepare(
-    `SELECT id, name, kind, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
+    `SELECT id, name, kind, mime, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
      FROM files WHERE owner = ? AND id IN (SELECT value FROM json_each(?))`,
   )
     .bind(owner, jsonIds(ids))
@@ -249,7 +261,7 @@ async function loadOwnerFolders(env: Env, owner: string): Promise<FolderRowLite[
 async function loadFile(env: Env, id: string, owner: string): Promise<FileRowLite | null> {
   return (
     (await env.DB.prepare(
-      `SELECT id, name, kind, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
+      `SELECT id, name, kind, mime, size_bytes, updated_at, has_thumb, thumb_updated_at, folder_id, deleted_at
        FROM files WHERE id = ? AND owner = ?`,
     )
       .bind(id, owner)
@@ -362,6 +374,9 @@ export async function loadPublicProfile(
   const filesById = new Map(files.map((file) => [file.id, file]));
   const foldersById = new Map(folders.map((folder) => [folder.id, folder]));
   const publishedFolderIds = liveDirectPublishedFolderIds(pubs, foldersById);
+  const hasOwnerOnlyKind = files.some((file) => isOwnerOnlyPublicationKind(file.kind));
+  const ownerMayPublishOwnerOnlyKinds =
+    !hasOwnerOnlyKind || (await ownerMayPublishKind(env, resolved.userId, "file"));
   const items: Array<PublicProfileItem & { pin: number | null; position: number | null }> = [];
 
   for (const pub of pubs) {
@@ -388,6 +403,7 @@ export async function loadPublicProfile(
     }
     const file = filesById.get(pub.target_id);
     if (!file || file.deleted_at != null) continue;
+    if (!publicFileKindMayBeServed(file.kind, ownerMayPublishOwnerOnlyKinds)) continue;
     if (!publicationAuthorizes(pub, file.folder_id, publishedFolderIds, foldersById)) continue;
     if (hasPublishedAncestor(file.folder_id, publishedFolderIds, foldersById)) continue;
     items.push({
@@ -453,12 +469,18 @@ export async function loadPublicPublishedItem(
       markdownHtml: null,
       markdownSource: null,
       fileId: null,
+      mime: null,
+      sizeBytes: null,
+      siteEntry: null,
     };
   }
   const file = await loadFile(env, pub.target_id, resolved.userId);
   if (!file || file.deleted_at != null) return null;
+  if (!(await publishedFileMayBeServed(env, resolved.userId, file.kind))) return null;
   if (!publicationAuthorizes(pub, file.folder_id, publishedFolderIds, foldersById)) return null;
   const note = file.kind === "notes" ? await loadNoteMarkdown(env, file.id) : null;
+  const siteEntry =
+    file.kind === "static-site" ? ((await readManifest(env, file.id))?.entry ?? null) : null;
   const attachmentPrefix = `/api/public/${encodeURIComponent(resolved.username)}/notes/${encodeURIComponent(pub.slug)}/attachments`;
   const publicSource = note ? rewriteMarkdownAttachmentUrls(note, file.id, attachmentPrefix) : null;
   return {
@@ -479,6 +501,9 @@ export async function loadPublicPublishedItem(
         })
       : null,
     fileId: file.id,
+    mime: file.mime,
+    sizeBytes: file.size_bytes,
+    siteEntry,
   };
 }
 
@@ -506,6 +531,7 @@ export async function loadPublicThumbFile(
   if (!resolved) return null;
   const file = await loadFile(env, fileId, resolved.userId);
   if (!file || file.deleted_at != null || !file.has_thumb) return null;
+  if (!(await publishedFileMayBeServed(env, resolved.userId, file.kind))) return null;
 
   const folders = await loadOwnerFolders(env, resolved.userId);
   const foldersById = new Map(folders.map((folder) => [folder.id, folder]));

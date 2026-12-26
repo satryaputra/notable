@@ -56,6 +56,7 @@ describe("hosted username rules", () => {
       "login",
       "onboarding",
       "projects",
+      "public-sites",
       "recent",
       "recents",
       "s",

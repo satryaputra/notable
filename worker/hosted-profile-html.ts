@@ -281,16 +281,37 @@ ${footer()}`;
   return documentShell({ title, description, canonical, origin: opts.origin, body });
 }
 
+function publicFilePreview(item: PublicPublishedItem): string {
+  if (item.kind !== "file") return "";
+  const raw = `/api/public/${encodeURIComponent(item.username)}/files/${encodeURIComponent(item.slug)}/raw`;
+  const mime = (item.mime ?? "").toLowerCase();
+  if (mime.startsWith("image/")) {
+    return `<p><img src="${escapeHtml(raw)}" alt="${escapeHtml(item.name)}"/></p>`;
+  }
+  if (mime === "application/pdf" || mime.startsWith("video/") || mime.startsWith("audio/")) {
+    return `<p><iframe title="${escapeHtml(item.name)}" src="${escapeHtml(raw)}" style="width:100%;min-height:70vh;border:0"></iframe></p>`;
+  }
+  return `<p class="sub"><a href="${escapeHtml(raw)}">Open preview</a></p>`;
+}
+
 export function renderPublicItemHtml(opts: { item: PublicPublishedItem; origin: string }): string {
   const title = `${opts.item.name} · ${opts.item.username} · Notable`;
   const description = `${opts.item.name} by ${opts.item.username} on Notable.`;
   const canonical = `${opts.origin}${opts.item.canonicalPath}`;
   const article = opts.item.markdownHtml
     ? opts.item.markdownHtml
-    : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`;
+    : opts.item.kind === "file"
+      ? publicFilePreview(opts.item)
+      : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`;
+  const downloadHref =
+    opts.item.kind === "notes"
+      ? `/api/public/${encodeURIComponent(opts.item.username)}/notes/${encodeURIComponent(opts.item.slug)}/download`
+      : opts.item.kind === "file"
+        ? `/api/public/${encodeURIComponent(opts.item.username)}/files/${encodeURIComponent(opts.item.slug)}/download`
+        : "";
   const download =
-    opts.item.allowDownload && opts.item.kind === "notes"
-      ? `<a class="btn btn-outline" href="/api/public/${encodeURIComponent(opts.item.username)}/notes/${encodeURIComponent(opts.item.slug)}/download">Download</a>`
+    opts.item.allowDownload && downloadHref
+      ? `<a class="btn btn-outline" href="${downloadHref}">Download</a>`
       : "";
   const body = `${header()}
 <main class="wrap">

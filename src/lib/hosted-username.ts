@@ -21,6 +21,7 @@ export const HOSTED_RESERVED_USERNAMES = new Set([
   "notable",
   "onboarding",
   "projects",
+  "public-sites",
   "recent",
   "recents",
   "s",

@@ -11,6 +11,10 @@ import * as filesRepo from "../db/repos/files";
 import * as sharesRepo from "../db/repos/shares";
 import { resolveDeploymentConfig } from "../deployment";
 import { hostedUsernameForUser } from "../hosted-onboarding";
+import {
+  assertOwnerMayPublishFile,
+  PublicationEligibilityError,
+} from "../hosted-publication-eligibility";
 import { nextAvailableSlug, slugFromTitle, validateHostedSlug } from "../hosted-slug";
 import { newId, newToken } from "../lib/crypto";
 import { now } from "../lib/util";
@@ -226,10 +230,17 @@ async function allocateSlug(
   return nextAvailableSlug(slugFromTitle(title), taken);
 }
 
-async function requireLiveNote(env: Env, owner: string, fileId: string): Promise<FileRow> {
+async function requirePublishableFile(env: Env, owner: string, fileId: string): Promise<FileRow> {
   const file = await filesRepo.findById(env, owner, fileId);
   if (!file) throw new PublicationError(404, "file not found");
-  if (file.kind !== "notes") throw new PublicationError(400, "only Notes can be published");
+  try {
+    await assertOwnerMayPublishFile(env, owner, file.kind);
+  } catch (error) {
+    if (error instanceof PublicationEligibilityError) {
+      throw new PublicationError(error.status, error.message);
+    }
+    throw error;
+  }
   return file;
 }
 
@@ -355,20 +366,20 @@ async function publishedPublic(
   fileId: string,
 ): Promise<PublicationPublic> {
   const created = await findPublication(env, owner, "file", fileId);
-  if (!created) throw new PublicationError(409, "Could not publish this Note.");
+  if (!created) throw new PublicationError(409, "Could not publish this file.");
   const pub = await publicationPublic(env, owner, created);
   if (!pub) throw new PublicationError(403, "username required");
   return pub;
 }
 
-export async function publishNote(
+export async function publishFile(
   env: Env,
   owner: string,
   fileId: string,
   body: { allowDownload?: boolean; confirm?: boolean; slug?: string },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  const file = await requireLiveNote(env, owner, fileId);
+  const file = await requirePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (existing) {
     if (typeof body.allowDownload === "boolean") {
@@ -428,8 +439,10 @@ export async function publishNote(
     }
     if (requested) throw new PublicationError(409, "That slug is already in use.");
   }
-  throw new PublicationError(409, "Could not publish this Note.");
+  throw new PublicationError(409, "Could not publish this file.");
 }
+
+export const publishNote = publishFile;
 
 export async function updatePublication(
   env: Env,
@@ -438,7 +451,7 @@ export async function updatePublication(
   body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLiveNote(env, owner, fileId);
+  await requirePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (!existing) throw new PublicationError(404, "publication not found");
 
@@ -572,7 +585,7 @@ export async function switchPublicToShare(
   body: { allowDownload?: boolean; expiresAt?: number | null; label?: string | null },
 ): Promise<ShareRow> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLiveNote(env, owner, fileId);
+  await requirePublishableFile(env, owner, fileId);
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const existing = await findPublication(env, owner, "file", fileId);
@@ -632,7 +645,7 @@ export async function switchPublicToShare(
     const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
     if (winner && !(await findPublication(env, owner, "file", fileId))) return winner;
   }
-  throw new PublicationError(409, "Could not switch this Note to Share.");
+  throw new PublicationError(409, "Could not switch this file to Share.");
 }
 
 export async function makeNotePrivate(env: Env, owner: string, fileId: string): Promise<void> {
