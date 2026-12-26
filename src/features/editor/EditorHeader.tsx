@@ -762,7 +762,11 @@ function PublicStatus({ fileId, kind }: { fileId: string; kind: FileKind }) {
     "file",
     fileId,
     config.data?.mode === "hosted" &&
-      (kind === "notes" || kind === "excalidraw" || kind === "drawio"),
+      (kind === "notes" ||
+        kind === "excalidraw" ||
+        kind === "drawio" ||
+        kind === "static-site" ||
+        kind === "file"),
   );
   if (access.data?.access !== "public") return null;
   return (

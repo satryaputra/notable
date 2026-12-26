@@ -13,7 +13,11 @@ import * as foldersRepo from "../db/repos/folders";
 import * as sharesRepo from "../db/repos/shares";
 import { resolveDeploymentConfig } from "../deployment";
 import { hostedUsernameForUser } from "../hosted-onboarding";
-import { isPublishableFileKind, slugFallbackForKind } from "../hosted-public-canvas";
+import { slugFallbackForKind } from "../hosted-public-canvas";
+import {
+  assertOwnerMayPublishFile,
+  PublicationEligibilityError,
+} from "../hosted-publication-eligibility";
 import { nextAvailableSlug, slugFromTitle, validateHostedSlug } from "../hosted-slug";
 import { newId, newToken } from "../lib/crypto";
 import { now } from "../lib/util";
@@ -230,15 +234,16 @@ async function allocateSlug(
   return nextAvailableSlug(slugFromTitle(title, fallback), taken);
 }
 
-async function requireLivePublishableFile(
-  env: Env,
-  owner: string,
-  fileId: string,
-): Promise<FileRow> {
+async function requirePublishableFile(env: Env, owner: string, fileId: string): Promise<FileRow> {
   const file = await filesRepo.findById(env, owner, fileId);
   if (!file) throw new PublicationError(404, "file not found");
-  if (!isPublishableFileKind(file.kind)) {
-    throw new PublicationError(400, "this file type cannot be published");
+  try {
+    await assertOwnerMayPublishFile(env, owner, file.kind);
+  } catch (error) {
+    if (error instanceof PublicationEligibilityError) {
+      throw new PublicationError(error.status, error.message);
+    }
+    throw error;
   }
   return file;
 }
@@ -389,7 +394,7 @@ export async function publishFile(
   body: { allowDownload?: boolean; confirm?: boolean; slug?: string },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  const file = await requireLivePublishableFile(env, owner, fileId);
+  const file = await requirePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (existing) {
     if (existing.source === "inherited") {
@@ -478,7 +483,7 @@ export async function updatePublication(
   body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLivePublishableFile(env, owner, fileId);
+  await requirePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (!existing) throw new PublicationError(404, "publication not found");
 
@@ -619,7 +624,7 @@ export async function switchPublicToShare(
   body: { allowDownload?: boolean; expiresAt?: number | null; label?: string | null },
 ): Promise<ShareRow> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLivePublishableFile(env, owner, fileId);
+  await requirePublishableFile(env, owner, fileId);
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const existing = await findPublication(env, owner, "file", fileId);

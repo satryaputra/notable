@@ -32,6 +32,7 @@ describe("hosted return navigation", () => {
     expect(isPublicVisitorPath("/share/public-token/files/file-1")).toBe(true);
     expect(isPublicVisitorPath("/dashboard")).toBe(false);
     expect(isPublicVisitorPath("/login")).toBe(false);
+    expect(isPublicVisitorPath("/public-sites/satryaputra/launch-site/sig/index.html")).toBe(true);
   });
 
   it("treats hosted profiles as public visitor routes and keeps self-hosted Home private", () => {

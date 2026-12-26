@@ -1,4 +1,4 @@
-// Owner publication routes for hosted Notes, Whiteboards and Diagrams.
+// Owner publication routes for hosted Notes, Whiteboards, Diagrams, HTML sites and files.
 // Nested under /api/files/:id/publication. Self-hosted requests 404.
 
 import { Hono } from "hono";
@@ -9,7 +9,7 @@ import type { AppEnv } from "../middleware/types";
 import {
   listOwnerPublications,
   PublicationError,
-  publishNote,
+  publishFile,
   updatePublication,
   withdrawPublication,
 } from "../services/publication";
@@ -38,7 +38,7 @@ filePublicationNested.put("/", async (c) => {
     slug?: string;
   }>(c);
   try {
-    const publication = await publishNote(c.env, owner, fileId, body);
+    const publication = await publishFile(c.env, owner, fileId, body);
     return jsonResponse({ access: "public", publication });
   } catch (error) {
     return publicationError(error) ?? Promise.reject(error);

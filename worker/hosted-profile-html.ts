@@ -383,11 +383,28 @@ function publicDownloadHref(item: PublicPublishedItem): string | null {
   if (item.kind === "excalidraw" || item.kind === "drawio") {
     return `/api/public/${encodeURIComponent(item.username)}/items/${encodeURIComponent(item.slug)}/download`;
   }
+  if (item.kind === "file") {
+    return `/api/public/${encodeURIComponent(item.username)}/files/${encodeURIComponent(item.slug)}/download`;
+  }
   return null;
+}
+
+function publicFilePreview(item: PublicPublishedItem): string {
+  if (item.kind !== "file") return "";
+  const raw = `/api/public/${encodeURIComponent(item.username)}/files/${encodeURIComponent(item.slug)}/raw`;
+  const mime = (item.mime ?? "").toLowerCase();
+  if (mime.startsWith("image/")) {
+    return `<p><img src="${escapeHtml(raw)}" alt="${escapeHtml(item.name)}"/></p>`;
+  }
+  if (mime === "application/pdf" || mime.startsWith("video/") || mime.startsWith("audio/")) {
+    return `<p><iframe title="${escapeHtml(item.name)}" src="${escapeHtml(raw)}" style="width:100%;min-height:70vh;border:0"></iframe></p>`;
+  }
+  return `<p class="sub"><a href="${escapeHtml(raw)}">Open preview</a></p>`;
 }
 
 function renderPublicCanvasBody(item: PublicPublishedItem): string {
   return `<section class="canvas-shell" data-public-kind="${escapeHtml(item.kind)}">
+    ${breadcrumbHtml(item, "grid")}
     <h1>${escapeHtml(item.name)}</h1>
     <p class="sub">${escapeHtml(kindLabel(item.kind))} · Updated ${escapeHtml(new Date(item.updatedAt).toISOString())}</p>
     <p class="sub">Open this page with JavaScript to pan, zoom and enter fullscreen.</p>
@@ -423,7 +440,7 @@ export function renderPublicItemHtml(opts: {
     ${breadcrumbHtml(opts.item, view)}
     <h1>${escapeHtml(opts.item.name)}</h1>
     <p class="sub">${escapeHtml(kindLabel(opts.item.kind))} · Updated ${escapeHtml(new Date(opts.item.updatedAt).toISOString())}</p>
-    ${opts.item.markdownHtml ? opts.item.markdownHtml : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`}
+    ${opts.item.markdownHtml || (opts.item.kind === "file" ? publicFilePreview(opts.item) : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`)}
   </article>`;
   const body = `${header()}
 <main class="wrap">
