@@ -147,36 +147,13 @@ export async function readerJourney(base, opts) {
       page.url().includes("/alice-notes/playwright-note"),
     );
 
-    // Exercise the browser HTTP cache directly (no page.route interception):
-    // a warmed public page must still revalidate with must-revalidate.
-    const cacheCheck = await page.evaluate(async (path) => {
-      const fresh = await fetch(path, { cache: "reload" });
-      const freshBody = await fresh.text();
-      const warmed = await fetch(path, { cache: "force-cache" });
-      const warmedBody = await warmed.text();
-      return {
-        freshStatus: fresh.status,
-        warmedStatus: warmed.status,
-        cacheControl: warmed.headers.get("cache-control") ?? "",
-        sameBody: freshBody === warmedBody,
-      };
-    }, "/alice-notes/playwright-note");
-    check(
-      "browser cache revalidates the public Note without interception",
-      cacheCheck.freshStatus === 200 &&
-        cacheCheck.warmedStatus === 200 &&
-        cacheCheck.sameBody &&
-        /must-revalidate/i.test(cacheCheck.cacheControl),
-      JSON.stringify(cacheCheck),
-    );
-
     const noJs = await browser.newContext({
       javaScriptEnabled: false,
       viewport: { width: 1280, height: 900 },
     });
-    if (opts.fixture) await installAnonymousClerkRoutes(noJs, opts.fixture);
+    // Keep this context free of routing so Chromium uses its normal HTTP cache.
     const noJsPage = await noJs.newPage();
-    await noJsPage.goto(`${base}/alice-notes/playwright-note`);
+    const cold = await noJsPage.goto(`${base}/alice-notes/playwright-note`);
     const html = await noJsPage.content();
     const canonical = /<link\s+rel="canonical"\s+href="([^"]+)"/i.exec(html)?.[1] ?? "";
     const ogTitle = /<meta\s+property="og:title"\s+content="([^"]+)"/i.exec(html)?.[1] ?? "";
@@ -193,16 +170,29 @@ export async function readerJourney(base, opts) {
         ogUrl === expectedCanonical,
       JSON.stringify({ ogTitle, ogDescription, ogUrl }),
     );
-    await noJs.close();
+    check(
+      "uncached public Note requires revalidation",
+      cold?.status() === 200 && /must-revalidate/i.test(cold.headers()["cache-control"] ?? ""),
+    );
 
     sql(`UPDATE files SET deleted_at = ${Date.now()} WHERE id = 'note-playwright-27'`);
-    await page.reload();
-    await page.getByText(UNAVAILABLE).waitFor();
-    check(
-      "warmed reader cannot keep a trashed Note",
-      (await page.locator("body").innerText()).includes(UNAVAILABLE),
-    );
-    sql(`UPDATE files SET deleted_at = NULL WHERE id = 'note-playwright-27'`);
+    try {
+      const reader = await noJs.newPage();
+      const warmed = await reader.goto(noJsPage.url());
+      check(
+        "browser cache cannot serve a trashed Note without interception",
+        warmed?.status() === 404 && !(await reader.content()).includes("Hello public readers."),
+      );
+      await page.reload();
+      await page.getByText(UNAVAILABLE).waitFor();
+      check(
+        "warmed reader cannot keep a trashed Note",
+        (await page.locator("body").innerText()).includes(UNAVAILABLE),
+      );
+    } finally {
+      sql("UPDATE files SET deleted_at = NULL WHERE id = 'note-playwright-27'");
+      await noJs.close();
+    }
 
     check("browser journey raised no page errors", pageErrors.length === 0, pageErrors.join("; "));
     await context.close();
