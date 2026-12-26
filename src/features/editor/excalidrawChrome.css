@@ -33,3 +33,10 @@
 [data-presenting="true"] .excalidraw .layer-ui__wrapper__footer-right {
   display: none;
 }
+
+/* In read-only mobile mode the editor leaves an empty tools tray and menu. */
+.public-whiteboard .excalidraw--mobile .App-toolbar,
+.public-whiteboard .excalidraw--mobile .App-toolbar-container,
+.public-whiteboard .excalidraw--mobile .App-bottom-bar {
+  display: none;
+}

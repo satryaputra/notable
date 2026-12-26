@@ -293,9 +293,20 @@ async function main() {
   }
 }
 
+async function readExcalidrawViewport(page) {
+  await page
+    .locator('[data-testid="public-whiteboard-viewer"][data-zoom][data-scroll-x][data-scroll-y]')
+    .waitFor();
+  const viewer = page.getByTestId("public-whiteboard-viewer");
+  return {
+    zoom: Number(await viewer.getAttribute("data-zoom")),
+    scrollX: Number(await viewer.getAttribute("data-scroll-x")),
+    scrollY: Number(await viewer.getAttribute("data-scroll-y")),
+  };
+}
+
 async function readExcalidrawZoom(page) {
-  const text = await page.locator(".App-menu_bottom").innerText();
-  return Number(text.match(/(\d+)\s*%/)?.[1]);
+  return (await readExcalidrawViewport(page)).zoom;
 }
 
 async function readDiagramState(page) {
@@ -426,9 +437,12 @@ async function runViewport(browser, base, viewport, label, check, shotsDir, sql)
 
   await page.locator(".excalidraw.excalidraw-container").waitFor();
   await page.locator(".excalidraw canvas").first().waitFor();
-  await page.waitForTimeout(600);
   const initialZoom = await readExcalidrawZoom(page);
   await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await page.waitForFunction((previous) => {
+    const viewer = document.querySelector('[data-testid="public-whiteboard-viewer"]');
+    return Number(viewer?.getAttribute("data-zoom")) > previous;
+  }, initialZoom);
   const enlargedZoom = await readExcalidrawZoom(page);
   check(
     `${label}: Whiteboard visitor can zoom in`,
@@ -436,30 +450,45 @@ async function runViewport(browser, base, viewport, label, check, shotsDir, sql)
     `${initialZoom} → ${enlargedZoom}`,
   );
   await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+  await page.waitForFunction((previous) => {
+    const viewer = document.querySelector('[data-testid="public-whiteboard-viewer"]');
+    return Number(viewer?.getAttribute("data-zoom")) < previous;
+  }, enlargedZoom);
   const reducedZoom = await readExcalidrawZoom(page);
   check(
     `${label}: Whiteboard visitor can zoom out`,
     reducedZoom < enlargedZoom,
     `${enlargedZoom} → ${reducedZoom}`,
   );
+  await page.screenshot({ path: `${shotsDir}/${label}-board.png`, fullPage: true });
+  const beforePan = await readExcalidrawViewport(page);
   const canvasBox = await page.locator(".excalidraw canvas").first().boundingBox();
   if (canvasBox) {
     await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2);
     await page.mouse.wheel(0, 180);
   }
+  await page.waitForFunction((before) => {
+    const viewer = document.querySelector('[data-testid="public-whiteboard-viewer"]');
+    return (
+      Number(viewer?.getAttribute("data-scroll-x")) !== before.scrollX ||
+      Number(viewer?.getAttribute("data-scroll-y")) !== before.scrollY
+    );
+  }, beforePan);
+  const afterPan = await readExcalidrawViewport(page);
   check(
     `${label}: Whiteboard visitor can pan without edits`,
     (await boardViewer.getAttribute("data-readonly")) === "true" &&
-      Number.isFinite(await readExcalidrawZoom(page)),
+      Number.isFinite(afterPan.zoom) &&
+      (beforePan.scrollX !== afterPan.scrollX || beforePan.scrollY !== afterPan.scrollY),
+    `scroll ${beforePan.scrollX},${beforePan.scrollY} → ${afterPan.scrollX},${afterPan.scrollY}`,
   );
   check(
     `${label}: Whiteboard hides editing toolbar`,
-    await page.evaluate(
-      () =>
-        document.querySelectorAll(
-          ".excalidraw .App-toolbar, .excalidraw .App-toolbar-container, .excalidraw [data-testid^='toolbar-']",
-        ).length === 0,
-    ),
+    (await boardViewer
+      .locator(
+        ".App-toolbar:visible, .App-toolbar-container:visible, [data-testid^='toolbar-']:visible, .ToolIcon_type_radio:visible",
+      )
+      .count()) === 0,
   );
 
   await page.getByRole("button", { name: "Enter fullscreen" }).click();
@@ -468,7 +497,6 @@ async function runViewport(browser, base, viewport, label, check, shotsDir, sql)
   await page.getByRole("button", { name: "Exit fullscreen" }).click();
   await page.getByRole("button", { name: "Enter fullscreen" }).waitFor();
 
-  await page.screenshot({ path: `${shotsDir}/${label}-board.png`, fullPage: true });
   await page.reload();
   await boardViewer.waitFor();
   check(
@@ -480,10 +508,9 @@ async function runViewport(browser, base, viewport, label, check, shotsDir, sql)
   // Return to the public collection, then open the Diagram from the grid.
   await page.getByRole("link", { name: "alice-canvas" }).click();
   await page.waitForURL("**/alice-canvas");
-  check(
-    `${label}: author link returns to the public collection`,
-    await page.getByRole("link", { name: "Playwright board" }).isVisible(),
-  );
+  const boardLink = page.getByRole("link", { name: "Playwright board" });
+  await boardLink.waitFor();
+  check(`${label}: author link returns to the public collection`, await boardLink.isVisible());
   await page.getByRole("link", { name: "Playwright diagram" }).click();
   await page.waitForURL("**/alice-canvas/playwright-diagram");
   const diagramViewer = page.getByTestId("public-diagram-viewer");
@@ -617,9 +644,11 @@ async function runViewport(browser, base, viewport, label, check, shotsDir, sql)
   check(`${label}: direct Diagram link renders`, page.url().includes("/playwright-diagram"));
   await page.getByRole("link", { name: "alice-canvas" }).click();
   await page.waitForURL("**/alice-canvas");
+  const diagramLink = page.getByRole("link", { name: "Playwright diagram" });
+  await diagramLink.waitFor();
   check(
     `${label}: Diagram author link returns to the public collection`,
-    await page.getByRole("link", { name: "Playwright diagram" }).isVisible(),
+    await diagramLink.isVisible(),
   );
 
   check(
