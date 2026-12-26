@@ -98,10 +98,9 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .views{display:inline-flex;border:1px solid var(--border);border-radius:10px;padding:2px;background:var(--card)}
 .views a{display:grid;place-items:center;width:32px;height:28px;border-radius:8px;text-decoration:none;color:var(--muted)}
 .views a[aria-current=page]{background:#eee;color:var(--fg)}
-.folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:16px}
+.collection-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
 .folder-card,.file-card,.list a{border:1px solid var(--border);border-radius:14px;background:var(--card);text-decoration:none;color:inherit}
-.folder-card{display:flex;gap:12px;align-items:center;padding:10px 12px}
-.files{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
+.folder-card{display:flex;min-height:72px;gap:12px;align-items:center;padding:10px 12px}
 .file-card{overflow:hidden;display:flex;flex-direction:column}
 .preview{aspect-ratio:16/10;background:var(--sidebar);display:grid;place-items:center;color:var(--muted);border-bottom:1px solid var(--border)}
 .meta{padding:12px;display:flex;justify-content:space-between;gap:8px}
@@ -213,23 +212,19 @@ function itemHref(username: string, item: PublicProfileItem, view: PublicProfile
 }
 
 function gridItems(profile: PublicProfile, view: PublicProfileView, now: number): string {
-  const folders = profile.items.filter((item) => item.type === "folder");
-  const files = profile.items.filter((item) => item.type === "file");
-  const folderHtml = folders
+  const items = profile.items
     .map((item) => {
-      const count = item.itemCount ?? 0;
-      return `<a class="folder-card" href="${escapeHtml(itemHref(profile.username, item, view))}"><span class="sub">Folder</span><span><span class="name">${escapeHtml(item.name)}</span><div class="sub">${count} ${count === 1 ? "item" : "items"}</div></span></a>`;
-    })
-    .join("");
-  const fileHtml = files
-    .map((item) => {
+      if (item.type === "folder") {
+        const count = item.itemCount ?? 0;
+        return `<a class="folder-card" href="${escapeHtml(itemHref(profile.username, item, view))}"><span class="sub">Folder</span><span><span class="name">${escapeHtml(item.name)}</span><div class="sub">${count} ${count === 1 ? "item" : "items"}</div></span></a>`;
+      }
       const preview = item.hasThumb
         ? `<img alt="" src="/api/public/${encodeURIComponent(profile.username)}/thumbs/${encodeURIComponent(item.id)}?v=${item.thumbUpdatedAt}"/>`
         : `<span>${escapeHtml(kindLabel(item.kind))}</span>`;
       return `<a class="file-card" href="${escapeHtml(itemHref(profile.username, item, view))}"><div class="preview">${preview}</div><div class="meta"><div><div class="name">${escapeHtml(item.name)}</div><div class="sub">${escapeHtml(kindLabel(item.kind))}</div></div><div class="sub">${escapeHtml(relTime(item.updatedAt, now))}</div></div></a>`;
     })
     .join("");
-  return `${folders.length ? `<div class="folders">${folderHtml}</div>` : ""}<div class="files">${fileHtml}</div>`;
+  return `<div class="collection-grid">${items}</div>`;
 }
 
 function listItems(profile: PublicProfile, view: PublicProfileView, now: number): string {

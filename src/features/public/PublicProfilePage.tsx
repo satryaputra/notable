@@ -201,9 +201,8 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
 
   const data = profile.data;
   const signedIn = Boolean(me.data);
+  const isCreator = me.data?.username === data.username;
   const tryHref = signedIn ? "/dashboard" : "/login";
-  const folders = data.items.filter((item) => item.type === "folder");
-  const files = data.items.filter((item) => item.type === "file");
   const itemHref = (slug: string) =>
     `/${data.username}/${slug}${view === "list" ? "?view=list" : ""}`;
 
@@ -284,6 +283,14 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
               ☰
             </button>
           </fieldset>
+          {isCreator ? (
+            <Link
+              to="/files/public"
+              className="rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-accent"
+            >
+              Edit profile layout
+            </Link>
+          ) : null}
         </div>
         {data.items.length === 0 ? (
           <p className="py-12 text-muted-foreground">No public files yet.</p>
@@ -313,27 +320,22 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
             </tbody>
           </table>
         ) : (
-          <div className="flex flex-col gap-4">
-            {folders.length > 0 ? (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {folders.map((item) => (
-                  <Link
-                    key={item.slug}
-                    to={itemHref(item.slug)}
-                    className="flex items-center gap-3 rounded-[14px] border border-border bg-card px-3 py-2.5"
-                  >
-                    <div>
-                      <div className="text-sm font-medium">{item.name}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {item.itemCount ?? 0} {(item.itemCount ?? 0) === 1 ? "item" : "items"}
-                      </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {data.items.map((item) =>
+              item.type === "folder" ? (
+                <Link
+                  key={item.slug}
+                  to={itemHref(item.slug)}
+                  className="flex min-h-[72px] items-center gap-3 rounded-[14px] border border-border bg-card px-3 py-2.5"
+                >
+                  <div>
+                    <div className="text-sm font-medium">{item.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {item.itemCount ?? 0} {(item.itemCount ?? 0) === 1 ? "item" : "items"}
                     </div>
-                  </Link>
-                ))}
-              </div>
-            ) : null}
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {files.map((item) => (
+                  </div>
+                </Link>
+              ) : (
                 <Link
                   key={item.slug}
                   to={itemHref(item.slug)}
@@ -356,8 +358,8 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
                     <div className="text-xs text-muted-foreground">{relTime(item.updatedAt)}</div>
                   </div>
                 </Link>
-              ))}
-            </div>
+              ),
+            )}
           </div>
         )}
       </main>

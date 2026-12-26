@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // biome-ignore-all lint/suspicious/noConsole: CLI script reports to stdout
 // Issue #27 acceptance: publish Notes with slugs, creator and guest journeys.
+// The creator Playwright journey also covers profile curation for issue #32.
 //
 // Self-contained local run (no root `.dev.vars`, no shared dev state):
 //

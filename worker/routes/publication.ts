@@ -1,5 +1,4 @@
-// Owner publication routes for hosted Notes.
-// Nested under /api/files/:id/publication. Self-hosted requests 404.
+// Owner publication routes for hosted content.
 
 import { Hono } from "hono";
 import { errorResponse, jsonResponse } from "../lib/responses";
@@ -7,9 +6,11 @@ import { requireSession } from "../middleware/auth";
 import { parseJsonOrEmpty } from "../middleware/body";
 import type { AppEnv } from "../middleware/types";
 import {
+  type PublicLayoutItem,
   listOwnerPublications,
   PublicationError,
   publishNote,
+  updateOwnerPublicLayout,
   updatePublication,
   withdrawPublication,
 } from "../services/publication";
@@ -23,6 +24,20 @@ import {
 function publicationError(error: unknown): Response | null {
   if (error instanceof PublicationError) return errorResponse(error.status, error.message);
   return null;
+}
+
+function isPublicLayoutItem(value: unknown): value is PublicLayoutItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return (
+    (item.type === "file" || item.type === "folder") &&
+    typeof item.id === "string" &&
+    item.id.length > 0 &&
+    typeof item.pinned === "boolean" &&
+    typeof item.position === "number" &&
+    Number.isSafeInteger(item.position) &&
+    item.position >= 0
+  );
 }
 
 export const filePublicationNested = new Hono<AppEnv>();
@@ -137,6 +152,35 @@ folderPublicationNested.delete("/", async (c) => {
 
 export const publicationsRoot = new Hono<AppEnv>();
 publicationsRoot.use("*", requireSession);
+
+publicationsRoot.patch("/layout", async (c) => {
+  const body = await parseJsonOrEmpty<{
+    items?: unknown;
+  }>(c);
+  const items = body.items;
+  if (
+    !Array.isArray(items) ||
+    items.length > 1000 ||
+    !items.every(isPublicLayoutItem)
+  ) {
+    return errorResponse(400, "invalid public layout");
+  }
+  const identities = items.map((item) => `${item.type}:${item.id}`);
+  const positions = items.map((item) => item.position);
+  if (
+    new Set(identities).size !== identities.length ||
+    new Set(positions).size !== positions.length
+  ) {
+    return errorResponse(400, "invalid public layout");
+  }
+  const owner = c.get("session").userId;
+  try {
+    await updateOwnerPublicLayout(c.env, owner, items);
+    return jsonResponse({ ok: true });
+  } catch (error) {
+    return publicationError(error) ?? Promise.reject(error);
+  }
+});
 
 publicationsRoot.get("/", async (c) => {
   const owner = c.get("session").userId;

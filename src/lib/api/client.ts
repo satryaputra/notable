@@ -823,14 +823,25 @@ export const publications = {
     request<{
       publications: Array<{
         id: string;
+        type: "file" | "folder";
         name: string;
         kind: string;
         slug: string;
         allowDownload: boolean;
         updatedAt: number;
         canonicalPath: string | null;
+        pinned: boolean;
+        position: number | null;
       }>;
     }>("/api/publications").then((r) => r.publications),
+  updateLayout: (
+    items: Array<{
+      type: "file" | "folder";
+      id: string;
+      pinned: boolean;
+      position: number;
+    }>,
+  ) => patchJson<{ ok: true }>("/api/publications/layout", { items }),
 };
 
 // Static-site mutators for `kind === "static-site"` files. The worker

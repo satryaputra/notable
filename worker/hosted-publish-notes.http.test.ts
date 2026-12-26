@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
 
-// Worker HTTP acceptance for publishing Notes with slugs (T10, T12–T15).
+// Worker HTTP acceptance for publishing Notes and profile curation (T10, T12–T15, #32).
 // Disposable D1/R2 and a local Clerk mock. Tokens are minted locally.
 
 const ROOT = process.cwd();
@@ -828,6 +828,66 @@ describe("hosted Note publication (T10 T12 T13)", () => {
       (two.json as { publication: { slug: string } }).publication.slug,
     ].sort();
     expect(slugs).toEqual(["race-title", "race-title-2"]);
+  });
+
+  it("persists creator-only public pinning and ordering in API and server-rendered profiles", async () => {
+    const firstId = await createNote("Layout first");
+    const secondId = await createNote("Layout second");
+    for (const id of [firstId, secondId]) {
+      expect((await hosted(`/api/files/${id}/publication`, "user_alice", { method: "PUT" })).status)
+        .toBe(200);
+    }
+
+    const current = await hosted("/api/publications", "user_alice");
+    expect(current.status).toBe(200);
+    const publications = (current.json as {
+      publications: Array<{
+        id: string;
+        type: "file" | "folder";
+        pinned: boolean;
+        position: number | null;
+      }>;
+    }).publications;
+    expect(publications.find((item) => item.id === firstId)).toMatchObject({
+      type: "file",
+      pinned: false,
+      position: null,
+    });
+    expect(publications.find((item) => item.id === secondId)).toMatchObject({
+      type: "file",
+      pinned: false,
+      position: null,
+    });
+    const layout = [
+      { type: "file", id: secondId, pinned: true, position: 0 },
+      { type: "file", id: firstId, pinned: false, position: 1 },
+    ] as const;
+    const saved = await hosted("/api/publications/layout", "user_alice", {
+      method: "PATCH",
+      body: { items: layout },
+    });
+    expect(saved.status).toBe(200);
+
+    const profile = await guest("/api/public/alice-notes");
+    const slugs = (profile.json as { items: Array<{ slug: string }> }).items.map((item) => item.slug);
+    expect(slugs.slice(0, 2)).toEqual(["layout-second", "layout-first"]);
+    for (const view of ["grid", "list"]) {
+      const html = await guest(`/alice-notes?view=${view}`);
+      expect(html.status).toBe(200);
+      expect(html.body.indexOf("/alice-notes/layout-second")).toBeLessThan(
+        html.body.indexOf("/alice-notes/layout-first"),
+      );
+    }
+
+    const outsider = await hosted("/api/publications/layout", "user_bob", {
+      method: "PATCH",
+      body: { items: layout },
+    });
+    expect(outsider.status).toBe(404);
+    const unchanged = await guest("/api/public/alice-notes");
+    expect(
+      (unchanged.json as { items: Array<{ slug: string }> }).items.slice(0, 2).map((item) => item.slug),
+    ).toEqual(["layout-second", "layout-first"]);
   });
 
   it("rejects a mixed invalid or unconfirmed slug PATCH without changing downloads", async () => {

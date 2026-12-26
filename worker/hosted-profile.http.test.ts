@@ -437,6 +437,56 @@ describe("hosted public profile landing (T13)", () => {
     expect(unpublished.body).toContain(UNAVAILABLE);
   });
 
+  it("keeps curated mixed-type nested order in Grid, List and server-rendered output", async () => {
+    if (!worker) throw new Error("worker missing");
+    seedFolder("folder-curated-parent", ids.alice, "Curated parent");
+    seedFolder("folder-curated-child", ids.alice, "Curated folder", "folder-curated-parent");
+    seedFile("file-curated-child", ids.alice, "Curated note", "notes", "folder-curated-parent");
+    seedPublication(
+      "pub-curated-parent",
+      ids.alice,
+      "folder",
+      "folder-curated-parent",
+      "curated-parent",
+    );
+    seedPublication(
+      "pub-curated-folder",
+      ids.alice,
+      "folder",
+      "folder-curated-child",
+      "curated-folder",
+      "inherited",
+    );
+    seedPublication(
+      "pub-curated-note",
+      ids.alice,
+      "file",
+      "file-curated-child",
+      "curated-note",
+      "inherited",
+    );
+    sql(
+      "UPDATE hosted_publications SET public_pin = 1, public_position = 0 WHERE id = 'pub-curated-note'",
+    );
+    sql(
+      "UPDATE hosted_publications SET public_position = 1 WHERE id = 'pub-curated-folder'",
+    );
+
+    const listing = await request(worker, "/api/public/alice-notes/items/curated-parent", { host });
+    expect(listing.status).toBe(200);
+    expect(
+      (JSON.parse(listing.body) as { items: Array<{ slug: string }> }).items.map((item) => item.slug),
+    ).toEqual(["curated-note", "curated-folder"]);
+
+    for (const view of ["grid", "list"]) {
+      const html = await request(worker, `/alice-notes/curated-parent?view=${view}`, { host });
+      expect(html.status).toBe(200);
+      expect(html.body.indexOf("/alice-notes/curated-note")).toBeLessThan(
+        html.body.indexOf("/alice-notes/curated-folder"),
+      );
+    }
+  });
+
   it("keeps session-specific controls and personal fields out of shared profile HTML", async () => {
     if (!worker) throw new Error("worker missing");
     const guest = await request(worker, "/alice-notes", { host });

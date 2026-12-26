@@ -8,6 +8,8 @@ import App from "@/app/App";
 import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
 import { HostedAuthGate } from "@/app/providers";
 import { SidebarUserMenu } from "@/components/shell/SidebarUserMenu";
+import { FilesTabs } from "@/features/pages/FilesPage";
+import { PublicTab } from "@/features/sharing/PublicPage";
 import { ThemeProvider } from "@/lib/theme";
 
 const clerkAuth = {
@@ -211,6 +213,13 @@ describe("hosted public profile UI", () => {
     vi.unstubAllGlobals();
   });
 
+  it("shows hosted Files tabs in the required order", async () => {
+    await render(<FilesTabs active="public" hosted />);
+    expect(
+      [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent),
+    ).toEqual(["All files", "Starred", "Shared", "Public", "Trash"]);
+  });
+
   it("shows the Owner public profile on the hosted home page for guests", async () => {
     await render(
       <HostedAuthGate>
@@ -388,6 +397,146 @@ describe("hosted public profile UI", () => {
     });
     await waitForText("Modified");
     expect(container.textContent).toContain("503 B");
+  });
+
+  it("lets a creator pin and reorder publications from the Public tab", async () => {
+    const layoutUpdates: Array<{
+      items: Array<{
+        type: "file" | "folder";
+        id: string;
+        pinned: boolean;
+        position: number;
+      }>;
+    }> = [];
+    let publicItems = [
+      {
+        id: "folder-guides",
+        type: "folder" as const,
+        name: "Guides",
+        kind: "folder",
+        slug: "guides",
+        allowDownload: true,
+        updatedAt: 20,
+        canonicalPath: "/alice-notes/guides",
+        pinned: false,
+        position: null as number | null,
+      },
+      {
+        id: "note-newer",
+        type: "file" as const,
+        name: "Newer note",
+        kind: "notes",
+        slug: "newer-note",
+        allowDownload: true,
+        updatedAt: 20,
+        canonicalPath: "/alice-notes/newer-note",
+        pinned: false,
+        position: null as number | null,
+      },
+      {
+        id: "note-older",
+        type: "file" as const,
+        name: "Older note",
+        kind: "notes",
+        slug: "older-note",
+        allowDownload: true,
+        updatedAt: 10,
+        canonicalPath: "/alice-notes/older-note",
+        pinned: false,
+        position: null as number | null,
+      },
+    ];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/publications" || url.endsWith("/api/publications")) {
+        return json({ publications: publicItems });
+      }
+      if (url.endsWith("/api/publications/layout") && init?.method === "PATCH") {
+        const update = JSON.parse(String(init.body)) as (typeof layoutUpdates)[number];
+        layoutUpdates.push(update);
+        publicItems = publicItems
+          .map((item) => {
+            const layout = update.items.find(
+              (entry) => entry.id === item.id && entry.type === item.type,
+            );
+            return layout ? { ...item, ...layout } : item;
+          })
+          .sort((a, b) => {
+            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+            return (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER);
+          });
+        return json({ ok: true });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(<PublicTab />, "/files/public");
+    await waitForText("Older note");
+
+    const moveUp = [...container.querySelectorAll("button")].find(
+      (button) => button.getAttribute("aria-label") === "Move Older note up",
+    );
+    await act(async () => {
+      (moveUp as HTMLButtonElement | undefined)?.click();
+    });
+    const pin = [...container.querySelectorAll("button")].find(
+      (button) => button.getAttribute("aria-label") === "Pin Older note on profile",
+    );
+    await act(async () => {
+      (pin as HTMLButtonElement | undefined)?.click();
+    });
+
+    expect(layoutUpdates).toHaveLength(2);
+    expect(layoutUpdates[0]?.items.map((item) => item.id)).toEqual([
+      "folder-guides",
+      "note-older",
+      "note-newer",
+    ]);
+    expect(layoutUpdates[1]?.items.find((item) => item.id === "note-older")).toMatchObject({
+      pinned: true,
+    });
+  });
+
+  it("offers profile layout editing only to the profile creator", async () => {
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json(memberMe);
+      if (url.includes("/api/public/alice-notes")) return json(aliceProfile);
+      if (url.includes("/api/public/satryaputra")) return json(ownerProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes",
+    );
+    await waitForText("Edit profile layout");
+    expect(
+      [...container.querySelectorAll("a")].find(
+        (link) => link.textContent?.includes("Edit profile layout"),
+      )?.getAttribute("href"),
+    ).toBe("/files/public");
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/satryaputra",
+    );
+    await waitForText("satryaputra's public files");
+    expect(container.textContent).not.toContain("Edit profile layout");
   });
 
   it("adds View public profile and Copy profile link to the hosted member menu", async () => {
