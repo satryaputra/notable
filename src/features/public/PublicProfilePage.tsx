@@ -420,15 +420,32 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
       const mod = event.metaKey || event.ctrlKey;
       if (!mod || !event.shiftKey || event.altKey || event.code !== "KeyS") return;
       event.preventDefault();
-      if (!item.data?.allowDownload || !item.data.markdownSource) {
-        toast.error("Downloads are disabled for this Note");
-        return;
-      }
-      downloadPublicNote(item.data.name, item.data.markdownSource);
+      void fetch(`/api/public/${encodeURIComponent(username)}/items/${encodeURIComponent(slug)}`, {
+        credentials: "include",
+      })
+        .then(async (resp) => {
+          if (!resp.ok) {
+            toast.error("This page is unavailable");
+            return;
+          }
+          const latest = (await resp.json()) as {
+            name: string;
+            allowDownload: boolean;
+            markdownSource: string | null;
+          };
+          if (!latest.allowDownload || !latest.markdownSource) {
+            toast.error("Downloads are disabled for this Note");
+            return;
+          }
+          downloadPublicNote(latest.name, latest.markdownSource);
+        })
+        .catch(() => {
+          toast.error("Could not verify download permissions. Please try again.");
+        });
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [item.data]);
+  }, [slug, username]);
 
   if (item.isPending) {
     return (
