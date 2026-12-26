@@ -282,10 +282,9 @@ async function safeMoveJourney(page, base, check) {
     check("safe move fixture creates destination", false, `status ${destinationResponse.status()}`);
     return;
   }
-  const published = await page.request.put(
-    `${base}/api/folders/${destination.id}/publication`,
-    { data: { confirm: true, allowDownload: true } },
-  );
+  const published = await page.request.put(`${base}/api/folders/${destination.id}/publication`, {
+    data: { confirm: true, allowDownload: true },
+  });
   const created = await page.request.post(`${base}/api/files`, {
     data: { name: "Linked move draft", kind: "notes" },
   });
@@ -358,7 +357,9 @@ async function safeMoveJourney(page, base, check) {
   const moved = await page.request.get(`${base}/api/files/${file.id}/meta`);
   const movedMeta = await moved.json();
   const revokedLink = await page.request.get(`${base}/api/share/${share.token}`);
-  await page.locator(`[data-item-key="file:${file.id}"] [data-visibility-badge="public"]`).waitFor();
+  await page
+    .locator(`[data-item-key="file:${file.id}"] [data-visibility-badge="public"]`)
+    .waitFor();
   const publicBadge = page.locator(
     `[data-item-key="file:${file.id}"] [data-visibility-badge="public"]`,
   );
@@ -389,7 +390,10 @@ async function safeMoveJourney(page, base, check) {
   await dragConfirmation.getByRole("button", { name: "Cancel" }).click();
   await dragConfirmation.waitFor({ state: "hidden" });
   const stillPrivate = await page.request.get(`${base}/api/files/${dragFile.id}/meta`);
-  check("canceling a drag preview leaves its item at the original parent", (await stillPrivate.json()).folderId === null);
+  check(
+    "canceling a drag preview leaves its item at the original parent",
+    (await stillPrivate.json()).folderId === null,
+  );
 
   await dragSource.dragTo(dragTarget);
   const acceptedDrag = page.getByRole("alertdialog");
@@ -458,7 +462,7 @@ async function browserJourney(base, opts) {
     check("public profile visitor remains signed out", meStatus === 401, `status ${meStatus}`);
 
     await page.goto(`${base}/alice-notes`);
-    await page.getByRole("link", { name: "Guides" }).click();
+    await page.locator('main a[href="/alice-notes/guides"]').click();
     await page.waitForURL("**/alice-notes/guides");
     check("profile opens the folder in the same tab", page.url().includes("/alice-notes/guides"));
     await page.getByRole("link", { name: "Week 1" }).click();
@@ -467,7 +471,10 @@ async function browserJourney(base, opts) {
       "nested folder keeps a visible breadcrumb",
       (await page.getByRole("navigation", { name: "Folder" }).innerText()).includes("Guides"),
     );
-    await page.getByRole("link", { name: "Guides" }).first().click();
+    await page
+      .getByRole("navigation", { name: "Folder" })
+      .getByRole("link", { name: "Guides", exact: true })
+      .click();
     await page.waitForURL("**/alice-notes/guides");
     await page.goBack();
     await page.waitForURL("**/alice-notes/week-1");

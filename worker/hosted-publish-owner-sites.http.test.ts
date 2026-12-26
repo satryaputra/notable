@@ -591,11 +591,14 @@ describe("Owner HTML site and generic file publication", () => {
   });
 
   it("lists many Owner HTML sites and generic files on one public profile", async () => {
+    const before = await guest("/api/public/satryaputra");
+    expect(before.status).toBe(200);
+    const existing = (before.json as { items: Array<{ slug: string; kind: string }> }).items;
     const ts = Date.now();
     const countPerKind = 20;
     const fileRows: string[] = [];
     const publicationRows: string[] = [];
-    const expectedSlugs: string[] = [];
+    const expectedSlugs = existing.map((item) => item.slug);
 
     for (let index = 0; index < countPerKind; index += 1) {
       const siteId = `owner-profile-site-${index}`;
@@ -623,10 +626,13 @@ describe("Owner HTML site and generic file publication", () => {
     const profile = await guest("/api/public/satryaputra");
     expect(profile.status).toBe(200);
     const items = (profile.json as { items: Array<{ slug: string; kind: string }> }).items;
-    expect(items).toHaveLength(countPerKind * 2);
+    expect(items).toHaveLength(existing.length + countPerKind * 2);
     expect(items.map((item) => item.slug).sort()).toEqual(expectedSlugs.sort());
-    expect(items.filter((item) => item.kind === "static-site")).toHaveLength(countPerKind);
-    expect(items.filter((item) => item.kind === "file")).toHaveLength(countPerKind);
+    for (const kind of ["static-site", "file"]) {
+      expect(items.filter((item) => item.kind === kind)).toHaveLength(
+        existing.filter((item) => item.kind === kind).length + countPerKind,
+      );
+    }
   });
 
   it("rejects regular members publishing HTML sites or generic files directly", async () => {
@@ -1025,7 +1031,7 @@ describe("Published site and file asset lifecycle", () => {
     expect(folderHtml.body).toContain("Collection Lifecycle");
     expect(folderHtml.body).toContain("collection-file.txt");
     expect(folderHtml.body).toContain('aria-label="List view"');
-    expect(folderHtml.body).toContain("Cloudflare");
+    expect(folderHtml.body).not.toContain('aria-label="Try Notable"');
     expect((await guest("/satryaputra/owner-folder-lifecycle?view=list")).body).toContain(
       '<table class="list">',
     );
