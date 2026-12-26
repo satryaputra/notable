@@ -222,14 +222,21 @@ async function main() {
     check("public Diagram page has no promotional banner", !diagramPage.text.includes("Try free"));
 
     const drawioPage = await fetch(`${worker.base}/drawio/index.html?embed=1`);
+    const drawioUrl = new URL(drawioPage.url);
     const drawioHtml = await drawioPage.text();
     check(
       "draw.io editor assets stay reachable for public Diagrams",
       drawioPage.status === 200 &&
+        drawioUrl.pathname === "/drawio/" &&
+        drawioUrl.search.includes("embed=1") &&
         drawioHtml.includes("grapheditor") &&
         !drawioHtml.includes(UNAVAILABLE),
-      `status ${drawioPage.status}`,
+      `status ${drawioPage.status} url ${drawioUrl.pathname}${drawioUrl.search}`,
     );
+    const drawioScript = await request(worker.base, "/drawio/js/main.js");
+    check("draw.io JavaScript asset is reachable", drawioScript.status === 200);
+    const drawioBootstrap = await request(worker.base, "/drawio-bootstrap.js");
+    check("draw.io bootstrap asset is reachable", drawioBootstrap.status === 200);
 
     const boardJson = await request(worker.base, "/api/public/alice-canvas/items/playwright-board");
     check("public Whiteboard JSON includes scene", boardJson.status === 200);
@@ -286,6 +293,43 @@ async function main() {
   }
 }
 
+async function readExcalidrawZoom(page) {
+  const text = await page.locator(".App-menu_bottom").innerText();
+  return Number(text.match(/(\d+)\s*%/)?.[1]);
+}
+
+async function readDiagramState(page) {
+  return page.evaluate(() => {
+    const frame = document.querySelector('[data-testid="public-diagram-viewer"] iframe');
+    const win = frame?.contentWindow;
+    const graph = win?.editorUi?.editor?.graph;
+    const doc = frame?.contentDocument;
+    if (!graph?.model || !doc) return null;
+    const hiddenEditorChrome = [
+      ".geToolbarContainer",
+      ".geMenubarContainer",
+      ".geSidebarContainer",
+      ".geFormatContainer",
+      ".geTabContainer",
+    ].every((selector) => {
+      const el = doc.querySelector(selector);
+      return !el || win.getComputedStyle(el).display === "none" || el.offsetWidth === 0;
+    });
+    return {
+      enabled: graph.isEnabled?.(),
+      scale: graph.view?.scale,
+      translate: graph.view?.translate
+        ? { x: graph.view.translate.x, y: graph.view.translate.y }
+        : null,
+      scroll: graph.container
+        ? { left: graph.container.scrollLeft, top: graph.container.scrollTop }
+        : null,
+      cells: Object.keys(graph.model.cells ?? {}).length,
+      hiddenEditorChrome,
+    };
+  });
+}
+
 async function browserJourney(base, opts) {
   const { check, shotsDir, redactor, lifecycle, sql } = opts;
   const { chromium } = await import("playwright");
@@ -295,8 +339,8 @@ async function browserJourney(base, opts) {
   });
   lifecycle.register(() => browser.close().catch(() => undefined));
   try {
-    await runViewport(browser, base, { width: 1280, height: 900 }, "desktop", check, shotsDir);
-    await runViewport(browser, base, { width: 390, height: 844 }, "mobile", check, shotsDir);
+    await runViewport(browser, base, { width: 1280, height: 900 }, "desktop", check, shotsDir, sql);
+    await runViewport(browser, base, { width: 390, height: 844 }, "mobile", check, shotsDir, sql);
 
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
@@ -311,31 +355,57 @@ async function browserJourney(base, opts) {
       (await page.locator("body").innerText()).includes(UNAVAILABLE),
     );
     sql(`UPDATE files SET deleted_at = NULL WHERE id = 'board-playwright-28'`);
+
+    sql(`DELETE FROM hosted_publications WHERE id = 'pub-board-28'`);
+    await page.goto(`${base}/alice-canvas/playwright-board`);
+    await page.getByText(UNAVAILABLE).waitFor();
+    check(
+      "browser withdrawn Whiteboard URL shows the unavailable page",
+      (await page.locator("body").innerText()).includes(UNAVAILABLE),
+    );
+    sql(`UPDATE users SET disabled = 1 WHERE id = 'user-alice-28'`);
+    await page.goto(`${base}/alice-canvas/playwright-diagram`);
+    await page.getByText(UNAVAILABLE).waitFor();
+    check(
+      "browser suspended author Diagram shows the unavailable page",
+      (await page.locator("body").innerText()).includes(UNAVAILABLE),
+    );
     await context.close();
   } catch (error) {
     check("browser journey completed", false, redactor.error(error));
   }
 }
 
-async function runViewport(browser, base, viewport, label, check, shotsDir) {
+async function runViewport(browser, base, viewport, label, check, shotsDir, sql) {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
   page.setDefaultTimeout(25_000);
   const pageErrors = [];
+  const writes = [];
   page.on("pageerror", (error) => pageErrors.push(String(error)));
+  page.on("request", (req) => {
+    if (!/^(GET|HEAD|OPTIONS)$/i.test(req.method()) && req.url().includes("/api/")) {
+      writes.push(`${req.method()} ${req.url()}`);
+    }
+  });
 
-  await page.goto(`${base}/alice-canvas`);
-  await page.getByRole("link", { name: "Playwright board" }).click();
-  await page.waitForURL("**/alice-canvas/playwright-board");
-  check(
-    `${label}: profile opens the Whiteboard in the same tab`,
-    page.url().includes("/playwright-board"),
-  );
+  // Direct link to a published Whiteboard.
+  await page.goto(`${base}/alice-canvas/playwright-board`);
   await page.getByRole("heading", { name: "Playwright board", exact: true }).waitFor();
-  await page.getByTestId("public-whiteboard-viewer").waitFor();
+  const boardViewer = page.getByTestId("public-whiteboard-viewer");
+  await boardViewer.waitFor();
+  check(`${label}: direct Whiteboard link renders`, page.url().includes("/playwright-board"));
+  check(
+    `${label}: Whiteboard reader shows the author`,
+    await page.getByRole("link", { name: "alice-canvas" }).isVisible(),
+  );
   check(
     `${label}: Whiteboard reader offers Copy link`,
     await page.getByRole("button", { name: "Copy link" }).isVisible(),
+  );
+  check(
+    `${label}: Whiteboard reader offers permitted Download`,
+    await page.getByRole("button", { name: "Download", exact: true }).isVisible(),
   );
   check(
     `${label}: Whiteboard reader offers fullscreen`,
@@ -347,27 +417,89 @@ async function runViewport(browser, base, viewport, label, check, shotsDir) {
   );
   check(
     `${label}: Whiteboard reader has no editor Share action`,
-    !(await page.getByRole("button", { name: "Share" }).count()),
+    !(await page.getByRole("button", { name: "Share", exact: true }).count()),
   );
-  await page.screenshot({ path: `${shotsDir}/${label}-board.png`, fullPage: true });
-  await page.reload();
-  await page.getByTestId("public-whiteboard-viewer").waitFor();
   check(
-    `${label}: Whiteboard reload stays read-only`,
-    await page.getByTestId("public-whiteboard-viewer").isVisible(),
+    `${label}: Whiteboard viewer is read-only`,
+    (await boardViewer.getAttribute("data-readonly")) === "true",
   );
 
+  await page.locator(".excalidraw.excalidraw-container").waitFor();
+  await page.locator(".excalidraw canvas").first().waitFor();
+  await page.waitForTimeout(600);
+  const initialZoom = await readExcalidrawZoom(page);
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  const enlargedZoom = await readExcalidrawZoom(page);
+  check(
+    `${label}: Whiteboard visitor can zoom in`,
+    enlargedZoom > initialZoom,
+    `${initialZoom} → ${enlargedZoom}`,
+  );
+  await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+  const reducedZoom = await readExcalidrawZoom(page);
+  check(
+    `${label}: Whiteboard visitor can zoom out`,
+    reducedZoom < enlargedZoom,
+    `${enlargedZoom} → ${reducedZoom}`,
+  );
+  const canvasBox = await page.locator(".excalidraw canvas").first().boundingBox();
+  if (canvasBox) {
+    await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2);
+    await page.mouse.wheel(0, 180);
+  }
+  check(
+    `${label}: Whiteboard visitor can pan without edits`,
+    (await boardViewer.getAttribute("data-readonly")) === "true" &&
+      Number.isFinite(await readExcalidrawZoom(page)),
+  );
+  check(
+    `${label}: Whiteboard hides editing toolbar`,
+    await page.evaluate(
+      () =>
+        document.querySelectorAll(
+          ".excalidraw .App-toolbar, .excalidraw .App-toolbar-container, .excalidraw [data-testid^='toolbar-']",
+        ).length === 0,
+    ),
+  );
+
+  await page.getByRole("button", { name: "Enter fullscreen" }).click();
+  await page.getByRole("button", { name: "Exit fullscreen" }).waitFor();
+  check(`${label}: Whiteboard visitor can enter fullscreen`, true);
+  await page.getByRole("button", { name: "Exit fullscreen" }).click();
+  await page.getByRole("button", { name: "Enter fullscreen" }).waitFor();
+
+  await page.screenshot({ path: `${shotsDir}/${label}-board.png`, fullPage: true });
+  await page.reload();
+  await boardViewer.waitFor();
+  check(
+    `${label}: Whiteboard reload stays read-only`,
+    (await boardViewer.getAttribute("data-readonly")) === "true" &&
+      !(await page.getByRole("button", { name: "Share", exact: true }).count()),
+  );
+
+  // Return to the public collection, then open the Diagram from the grid.
   await page.getByRole("link", { name: "alice-canvas" }).click();
   await page.waitForURL("**/alice-canvas");
+  check(
+    `${label}: author link returns to the public collection`,
+    await page.getByRole("link", { name: "Playwright board" }).isVisible(),
+  );
   await page.getByRole("link", { name: "Playwright diagram" }).click();
   await page.waitForURL("**/alice-canvas/playwright-diagram");
-  await page.getByTestId("public-diagram-viewer").waitFor();
+  const diagramViewer = page.getByTestId("public-diagram-viewer");
+  await diagramViewer.waitFor();
   const diagramFrame = page.frameLocator('[data-testid="public-diagram-viewer"] iframe');
   await diagramFrame.getByText("Visible diagram").waitFor({ timeout: 30_000 });
   const diagramFrameText = await diagramFrame.locator("body").innerText();
   check(
     `${label}: Diagram viewer renders the published drawing`,
     diagramFrameText.includes("Visible diagram") && !diagramFrameText.includes(UNAVAILABLE),
+  );
+  check(
+    `${label}: Diagram reader shows the author, Copy link and permitted Download`,
+    (await page.getByRole("link", { name: "alice-canvas" }).isVisible()) &&
+      (await page.getByRole("button", { name: "Copy link" }).isVisible()) &&
+      (await page.getByRole("button", { name: "Download", exact: true }).isVisible()),
   );
   check(
     `${label}: Diagram reader offers fullscreen`,
@@ -377,20 +509,125 @@ async function runViewport(browser, base, viewport, label, check, shotsDir) {
     `${label}: Diagram reader has no promotional banner`,
     !(await page.locator("body").innerText()).includes("Try free"),
   );
+  check(
+    `${label}: Diagram reader has no editor Share action`,
+    !(await page.getByRole("button", { name: "Share", exact: true }).count()),
+  );
+  check(
+    `${label}: Diagram viewer is read-only`,
+    (await diagramViewer.getAttribute("data-readonly")) === "true",
+  );
+
+  const diagramState = await readDiagramState(page);
+  check(
+    `${label}: Diagram graph is locked with edit chrome hidden`,
+    diagramState?.enabled === false &&
+      diagramState?.hiddenEditorChrome === true &&
+      diagramState?.cells > 1,
+    JSON.stringify(diagramState),
+  );
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  const zoomed = await readDiagramState(page);
+  check(
+    `${label}: Diagram visitor can zoom in`,
+    typeof diagramState?.scale === "number" &&
+      typeof zoomed?.scale === "number" &&
+      zoomed.scale > diagramState.scale,
+    `${diagramState?.scale} → ${zoomed?.scale}`,
+  );
+  await page.getByRole("button", { name: "Zoom out" }).click();
+  const zoomedOut = await readDiagramState(page);
+  check(
+    `${label}: Diagram visitor can zoom out`,
+    zoomedOut?.scale < zoomed?.scale,
+    `${zoomed?.scale} → ${zoomedOut?.scale}`,
+  );
+  const iframeBox = await diagramViewer.locator("iframe").boundingBox();
+  if (iframeBox) {
+    const cx = iframeBox.x + iframeBox.width / 2;
+    const cy = iframeBox.y + iframeBox.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + 60, cy + 40, { steps: 4 });
+    await page.mouse.up();
+  }
+  const panned = await readDiagramState(page);
+  check(
+    `${label}: Diagram visitor can pan`,
+    !!zoomedOut &&
+      !!panned &&
+      (zoomedOut.translate?.x !== panned.translate?.x ||
+        zoomedOut.translate?.y !== panned.translate?.y ||
+        zoomedOut.scroll?.left !== panned.scroll?.left ||
+        zoomedOut.scroll?.top !== panned.scroll?.top),
+    `translate ${JSON.stringify(zoomedOut?.translate)} → ${JSON.stringify(panned?.translate)}`,
+  );
+
+  await page.getByRole("button", { name: "Enter fullscreen" }).click();
+  await page.getByRole("button", { name: "Exit fullscreen" }).waitFor();
+  check(`${label}: Diagram visitor can enter fullscreen`, true);
+  await page.getByRole("button", { name: "Exit fullscreen" }).click();
+  await page.getByRole("button", { name: "Enter fullscreen" }).waitFor();
+
   await page.screenshot({ path: `${shotsDir}/${label}-diagram.png`, fullPage: true });
   await page.reload();
-  await page.getByTestId("public-diagram-viewer").waitFor();
-  await page
-    .frameLocator('[data-testid="public-diagram-viewer"] iframe')
-    .getByText("Visible diagram")
-    .waitFor({ timeout: 30_000 });
-  check(`${label}: Diagram reload stays readable`, page.url().includes("/playwright-diagram"));
+  await diagramViewer.waitFor();
+  await diagramFrame.getByText("Visible diagram").waitFor({ timeout: 30_000 });
+  const diagramReload = await readDiagramState(page);
+  check(
+    `${label}: Diagram reload stays readable and locked`,
+    diagramReload?.enabled === false && diagramReload?.cells > 1,
+    `enabled=${diagramReload?.enabled} cells=${diagramReload?.cells}`,
+  );
+
+  // Disabled downloads hide the export action for both content types.
+  sql(
+    `UPDATE hosted_publications SET allow_download = 0 WHERE id IN ('pub-board-28', 'pub-diagram-28')`,
+  );
+  await page.goto(`${base}/alice-canvas/playwright-board`);
+  await boardViewer.waitFor();
+  check(
+    `${label}: Whiteboard hides Download when disabled`,
+    (await page.getByRole("button", { name: "Download", exact: true }).count()) === 0 &&
+      (await page.getByRole("button", { name: "Copy link" }).isVisible()),
+  );
+  await page.keyboard.press("Control+Shift+S");
+  await page.getByText("Downloads are disabled for this item").waitFor();
+  check(`${label}: Whiteboard keyboard export respects disabled downloads`, true);
+  await page.goto(`${base}/alice-canvas/playwright-diagram`);
+  await diagramViewer.waitFor();
+  check(
+    `${label}: Diagram hides Download when disabled`,
+    (await page.getByRole("button", { name: "Download", exact: true }).count()) === 0 &&
+      (await page.getByRole("button", { name: "Copy link" }).isVisible()),
+  );
+  sql(
+    `UPDATE hosted_publications SET allow_download = 1 WHERE id IN ('pub-board-28', 'pub-diagram-28')`,
+  );
+  await page.reload();
+  await diagramViewer.waitFor();
+  check(
+    `${label}: permitted Download returns after re-enabling`,
+    await page.getByRole("button", { name: "Download", exact: true }).isVisible(),
+  );
+
+  // Direct link to the Diagram and return to the public collection.
+  await page.goto(`${base}/alice-canvas/playwright-diagram`);
+  await diagramViewer.waitFor();
+  check(`${label}: direct Diagram link renders`, page.url().includes("/playwright-diagram"));
+  await page.getByRole("link", { name: "alice-canvas" }).click();
+  await page.waitForURL("**/alice-canvas");
+  check(
+    `${label}: Diagram author link returns to the public collection`,
+    await page.getByRole("link", { name: "Playwright diagram" }).isVisible(),
+  );
 
   check(
     `${label}: browser journey raised no page errors`,
     pageErrors.length === 0,
     pageErrors.join("; "),
   );
+  check(`${label}: visitor triggered no write requests`, writes.length === 0, writes.join("; "));
   await context.close();
 }
 

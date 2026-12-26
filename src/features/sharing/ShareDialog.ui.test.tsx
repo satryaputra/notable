@@ -7,6 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { shareListKey } from "@/lib/api/query-keys";
 import { ShareDialog } from "./ShareDialog";
 
+const { confirmDialogMock } = vi.hoisted(() => ({
+  confirmDialogMock: vi.fn(async () => false),
+}));
+
+vi.mock("@/features/dialogs/dialogStore", () => ({
+  confirmDialog: confirmDialogMock,
+}));
+
 const FILE_ID = "file-share-dialog-1";
 
 const sharedState = {
@@ -45,6 +53,19 @@ function accessButtons() {
     return (
       text.includes("Only you can open this item") || text.includes("Anyone with the link can view")
     );
+  });
+}
+
+function accessChoice(name: "Private" | "Share" | "Public") {
+  return [...document.body.querySelectorAll("button")].find((el) =>
+    (el.textContent ?? "").startsWith(name),
+  );
+}
+
+function writeCalls(mock: ReturnType<typeof vi.fn>) {
+  return mock.mock.calls.filter(([, init]) => {
+    const method = (init as RequestInit | undefined)?.method ?? "GET";
+    return method !== "GET";
   });
 }
 
@@ -176,6 +197,8 @@ describe("ShareDialog access query", () => {
 
 describe("ShareDialog hosted Public choice", () => {
   beforeEach(() => {
+    confirmDialogMock.mockReset();
+    confirmDialogMock.mockResolvedValue(false);
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -304,5 +327,82 @@ describe("ShareDialog hosted Public choice", () => {
     );
     await waitFor(() => pageText().includes("Anyone can read"), "diagram public choice");
     expect(pageText()).toContain("Public");
+  });
+
+  it("presents inherited Public with publication null as Public and gates URL actions", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: false,
+          clerkPublishableKey: null,
+        });
+      }
+      if (url.includes(`/api/files/${FILE_ID}/shares`)) {
+        return json({
+          tokens: [],
+          access: "public",
+          inherited: [],
+          canMakePrivate: false,
+          publication: null,
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <ShareDialog
+        open
+        onOpenChange={() => undefined}
+        targetType="file"
+        targetId={FILE_ID}
+        targetName="Nested board"
+        targetKind="excalidraw"
+      />,
+    );
+    await waitFor(
+      () => pageText().includes("public through a parent folder"),
+      "inherited public explanation",
+    );
+    expect(accessChoice("Public")?.getAttribute("aria-pressed")).toBe("true");
+    expect(accessChoice("Private")?.getAttribute("aria-pressed")).toBe("false");
+    expect(accessChoice("Share")?.getAttribute("aria-pressed")).toBe("false");
+    expect(pageText()).toContain("All public files →");
+    expect(pageText()).not.toContain("Public slug");
+    expect(pageText()).not.toContain("View public page");
+    expect(pageText()).not.toContain("Copy link");
+    expect(pageText()).not.toContain("Allow downloads");
+
+    for (const choice of ["Private", "Share", "Public"] as const) {
+      await act(async () => {
+        accessChoice(choice)?.click();
+      });
+    }
+    expect(confirmDialogMock).not.toHaveBeenCalled();
+    expect(writeCalls(fetchMock)).toHaveLength(0);
+  });
+
+  it("warns that the public URL stops working before switching a direct publication to Share", async () => {
+    await render(
+      <ShareDialog
+        open
+        onOpenChange={() => undefined}
+        targetType="file"
+        targetId={FILE_ID}
+        targetName="Meeting notes"
+        targetKind="notes"
+      />,
+    );
+    await waitFor(() => pageText().includes("View public page"), "public controls");
+    await act(async () => {
+      accessChoice("Share")?.click();
+    });
+    expect(confirmDialogMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: "The public URL stops working. A new share link is created.",
+      }),
+    );
+    expect(writeCalls(fetchMock)).toHaveLength(0);
   });
 });

@@ -209,13 +209,17 @@ fileSharesNested.post("/", async (c) => {
   if (!row) return errorResponse(404, "file not found");
   const body = await parseJsonOrEmpty<CreateShareBody>(c);
   if (body.permission === "write") return errorResponse(400, "shares are read-only");
+  const ancestorBlocked =
+    "This item is still available through a parent folder. Move it out of that folder to share it.";
   try {
     const publication = await findPublication(c.env, owner, "file", fileId);
-    if (publication?.source === "inherited") {
-      return errorResponse(
-        409,
-        "This item is still available through a parent folder. Move it out of that folder to share it.",
-      );
+    // Inherited Public can return access "public" with no publication row for
+    // this file. Check the live published ancestors before issuing any token.
+    if (
+      publication?.source === "inherited" ||
+      (await targetCoveredByPublishedFolder(c.env, owner, "file", fileId))
+    ) {
+      return errorResponse(409, ancestorBlocked);
     }
     const created = publication
       ? await switchPublicToShare(c.env, owner, fileId, body)
@@ -223,6 +227,9 @@ fileSharesNested.post("/", async (c) => {
     return jsonResponse(rowToSharePublic(created));
   } catch (error) {
     if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    if (await targetCoveredByPublishedFolder(c.env, owner, "file", fileId)) {
+      return errorResponse(409, ancestorBlocked);
+    }
     const publication = await findPublication(c.env, owner, "file", fileId);
     if (publication) {
       try {

@@ -9,6 +9,7 @@
 // slug-only edit preserves the live download setting.
 
 import * as filesRepo from "../db/repos/files";
+import * as foldersRepo from "../db/repos/folders";
 import * as sharesRepo from "../db/repos/shares";
 import { resolveDeploymentConfig } from "../deployment";
 import { hostedUsernameForUser } from "../hosted-onboarding";
@@ -240,6 +241,17 @@ async function requireLivePublishableFile(
     throw new PublicationError(400, "this file type cannot be published");
   }
   return file;
+}
+
+async function fileHasPublishedAncestor(env: Env, owner: string, fileId: string): Promise<boolean> {
+  const file = await filesRepo.findById(env, owner, fileId);
+  if (!file?.folder_id) return false;
+  const chain = await foldersRepo.ancestorChain(env, owner, file.folder_id);
+  for (const folderId of chain) {
+    const pub = await findPublication(env, owner, "folder", folderId);
+    if (pub?.source === "direct") return true;
+  }
+  return false;
 }
 
 function insertPublicationStmt(
@@ -627,6 +639,14 @@ export async function switchPublicToShare(
         ? Number(body.expiresAt)
         : null;
     const label = typeof body.label === "string" ? body.label.trim().slice(0, 200) : "";
+    // A live published ancestor still grants Public access after this file's
+    // own publication is retired. Refuse the switch before losing the listing.
+    if (await fileHasPublishedAncestor(env, owner, fileId)) {
+      throw new PublicationError(
+        409,
+        "This item is still available through a parent folder. Move it out of that folder to share it.",
+      );
+    }
     await env.DB.batch([
       revokeSharesIfPublishedStmt(env, owner, fileId, ts),
       retireLiveSlugStmt(env, owner, fileId, ts),
