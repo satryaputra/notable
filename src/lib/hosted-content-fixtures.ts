@@ -22,6 +22,10 @@ export const WEBP = bytes("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAA
 export const WEBP_EXTENDED = bytes(
   "UklGRh4CAABXRUJQVlA4WAoAAAAgAAAAAQAAAQAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggMAAAABACAJ0BKgIAAgABQCYloAJ0ugH4AfgAA8gA/uxJ3/3wJx7q7/ex/9pZCFdf85wAAA==",
 );
+/** Valid animated WebP: VP8X (animation flag) + ANIM + ANMF with a real VP8 frame. */
+export const WEBP_ANIMATED = bytes(
+  "UklGRloAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAAAAAAAAABBTk1GLgAAAAAAAAAAAAAAAAAAAGQAAAJWUDggFgAAADABAJ0BKgEAAQAOwP4lpAADcAAAAAA=",
+);
 export const GIF = bytes("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
 
 export const TRUNCATED_PNG = PNG.subarray(0, PNG.length - 8); // drops IEND
@@ -45,6 +49,19 @@ export const EMBEDDED_EOI_JPEG = Uint8Array.from([
 /** A WebP whose RIFF header claims more bytes than the file contains. */
 export const SHORT_RIFF_WEBP = bytes("UklGRhoAAABXRUJQVlA4TAYAAAAvAAAAAEX/I/of");
 
+/** Structurally complete containers with no actual image payload. */
+export const EMPTY_IDAT_PNG = bytes(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAElEQVQ1rwYeAAAAAElFTkSuQmCC",
+);
+export const EMPTY_SCAN_JPEG = bytes(
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8A/9k=",
+);
+export const VP8_HEADER_ONLY_WEBP = bytes("UklGRhYAAABXRUJQVlA4IAoAAAAwAQCdASoBAAEA");
+export const VP8L_HEADER_ONLY_WEBP = bytes("UklGRhIAAABXRUJQVlA4TAUAAAAvAAAAAAA=");
+export const EMPTY_ANMF_WEBP = bytes(
+  "UklGRkYAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAAAAAAAAABBTk1GGgAAAAAAAAAAAAAAAAAAAGQAAAIwAQCdASoBAAEA",
+);
+
 export const VALID_IMAGES = [
   ["dot.png", "image/png", PNG],
   ["annotated.png", "image/png", PNG_WITH_TEXT],
@@ -52,20 +69,26 @@ export const VALID_IMAGES = [
   ["profile.jpg", "image/jpeg", JPEG_WITH_ICC],
   ["dot.webp", "image/webp", WEBP],
   ["extended.webp", "image/webp", WEBP_EXTENDED],
+  ["animated.webp", "image/webp", WEBP_ANIMATED],
 ] as const;
 
 export const INVALID_IMAGES = [
   ["stub.png", "image/png", PNG.subarray(0, 8)],
   ["cut-iend.png", "image/png", TRUNCATED_PNG],
   ["cut-chunk.png", "image/png", TRUNCATED_PNG_MID_CHUNK],
+  ["empty-idat.png", "image/png", EMPTY_IDAT_PNG],
   ["stub.jpg", "image/jpeg", JPEG.subarray(0, 3)],
   ["cut-eoi.jpg", "image/jpeg", TRUNCATED_JPEG],
   ["cut-entropy.jpg", "image/jpeg", TRUNCATED_JPEG_MID_ENTROPY],
   ["fake-eoi.jpg", "image/jpeg", EMBEDDED_EOI_JPEG],
+  ["empty-scan.jpg", "image/jpeg", EMPTY_SCAN_JPEG],
   ["stub.webp", "image/webp", WEBP.subarray(0, 12)],
   ["cut-payload.webp", "image/webp", TRUNCATED_WEBP],
   ["cut-extended.webp", "image/webp", TRUNCATED_WEBP_EXTENDED],
   ["short-riff.webp", "image/webp", SHORT_RIFF_WEBP],
+  ["vp8-header-only.webp", "image/webp", VP8_HEADER_ONLY_WEBP],
+  ["vp8l-header-only.webp", "image/webp", VP8L_HEADER_ONLY_WEBP],
+  ["empty-anmf.webp", "image/webp", EMPTY_ANMF_WEBP],
   ["lie.jpg", "image/jpeg", PNG],
   ["anim.gif", "image/gif", GIF],
 ] as const;
@@ -78,6 +101,12 @@ export const DRAWIO_XML =
 export const DRAWIO_COMPRESSED_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <!-- Exported from draw.io -->
 <mxfile host="app.diagrams.net" version="21.0.0" type="device"><diagram id="compressed-1" name="Page-1">ZZFBb4QgEIX/ymT+gLhpGxPFyx52Lz156JnIVEhACOCq/fUNYtpueuJ7vDDzXujsdgvCq3cnyYDcODaMIcid41uGKWjJ8YRBfxHHOqtFS4oca4TknEnaFzG6eaYxHSxCcGu5/nRGHuDFRD8wjML8qg8tk+LYvLKi76QnlSfVOYcV2WQIUQnp1ox9F5xLfWe3KxkDJWf1pI/Rgeb037ogPIRZiOPVWR8oRpIgtZiCsAgx7TlacMssSfK6XZVONHgxEl+D8K1K1vC6RXhQSLQ9raoxb7qRs5TCDtm8MIT9PNdS9PLCENRZsmEIInKczkc5bFXS9l1VelZ/v6r/Bg==</diagram></mxfile>`;
+
+export const VALID_DRAWIO_XML_VARIANTS = [
+  "\uFEFF<?xml version='1.0' encoding='UTF-8' standalone='yes'?>\n<!-- header -->\n<mxfile host=\"app.diagrams.net\"><diagram id=\"p\">\n  <mxGraphModel><root><mxCell id='0' value='A &amp; B &lt; C &quot;quoted&quot; &#xA;'/></root></mxGraphModel>\n</diagram></mxfile>\n<!-- epilogue -->",
+  '<!DOCTYPE mxfile><mxfile host="Notable"><diagram id="p"><![CDATA[<mxCell value="raw < > &"/>]]></diagram></mxfile>',
+  '<mxfile host="Notable"><diagram id="p" xml:space="preserve">compressed-base64==</diagram></mxfile>',
+] as const;
 
 export const INVALID_DRAWIO_XML = [
   ["empty", ""],
@@ -94,6 +123,20 @@ export const INVALID_DRAWIO_XML = [
   ["trailing text", "<mxfile></mxfile>truncated"],
   ["trailing comment", "<mxfile></mxfile><!-- unclosed"],
   ["truncated compressed", DRAWIO_COMPRESSED_XML.slice(0, DRAWIO_COMPRESSED_XML.length - 40)],
+  ["junk before root", "junk<mxfile/>"],
+  ["duplicate attribute", '<mxfile host="Notable" host="Other"><diagram/></mxfile>'],
+  ["undefined entity", "<mxfile>&broken</mxfile>"],
+  ["undefined attribute entity", '<mxfile host="&broken"/>'],
+  ["unclosed entity", "<mxfile>&amp</mxfile>"],
+  ["bad numeric entity", "<mxfile>&#x110000;</mxfile>"],
+  ["bare ampersand", "<mxfile><diagram>A & B</diagram></mxfile>"],
+  ["double hyphen comment", "<mxfile><!-- a -- b --></mxfile>"],
+  ["unterminated cdata", "<mxfile><![CDATA[abc</mxfile>"],
+  ["cdata outside root", "<![CDATA[abc]]><mxfile/>"],
+  ["attributes without space", '<mxfile a="1"b="2"/>'],
+  ["doctype after root", "<mxfile/><!DOCTYPE mxfile>"],
+  ["prolog text", 'junk<?xml version="1.0"?><mxfile/>'],
+  ["misplaced declaration", '<mxfile/><?xml version="1.0"?>'],
 ] as const;
 
 export const MARKDOWN_VALID = `# Imported note\n\n![dot](data:image/png;base64,${base64(PNG)})\n`;

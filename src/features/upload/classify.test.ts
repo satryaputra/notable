@@ -3,6 +3,7 @@ import {
   DRAWIO_COMPRESSED_XML,
   DRAWIO_XML,
   INVALID_DRAWIO_XML,
+  VALID_DRAWIO_XML_VARIANTS,
 } from "@/lib/hosted-content-fixtures";
 import {
   classifyName,
@@ -63,6 +64,9 @@ describe("sniffMatches", () => {
     expect(sniffMatches("drawio-xml", "<mxGraphModel dx='1'><root/></mxGraphModel>")).toBe(true);
     expect(sniffMatches("drawio-xml", "<rss><channel/></rss>")).toBe(false);
     expect(sniffMatches("drawio-xml", "<rss><mxfile></mxfile></rss>")).toBe(false);
+    for (const xml of VALID_DRAWIO_XML_VARIANTS) {
+      expect(sniffMatches("drawio-xml", xml)).toBe(true);
+    }
     for (const [, xml] of INVALID_DRAWIO_XML) {
       expect(sniffMatches("drawio-xml", xml), xml.slice(0, 60)).toBe(false);
     }

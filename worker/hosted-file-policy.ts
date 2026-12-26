@@ -81,6 +81,10 @@ function readU32BE(bytes: Uint8Array, offset: number): number {
   );
 }
 
+function readU16LE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] ?? 0) | ((bytes[offset + 1] ?? 0) << 8);
+}
+
 function readU32LE(bytes: Uint8Array, offset: number): number {
   return (
     ((bytes[offset] ?? 0) |
@@ -106,8 +110,8 @@ function crc32(bytes: Uint8Array, start: number, end: number): number {
 }
 
 /** Walk every PNG chunk to an `IEND` terminator, verifying chunk lengths,
- *  CRCs, the `IHDR` header and at least one `IDAT` payload. Signature-only or
- *  mid-chunk truncations cannot pass. */
+ *  CRCs, the `IHDR` header and a non-empty zlib-compressed `IDAT` stream.
+ *  Signature-only, mid-chunk and zero-payload truncations cannot pass. */
 function isCompletePng(bytes: Uint8Array): boolean {
   if (
     bytes.length < 8 + 25 + 12 ||
@@ -125,6 +129,8 @@ function isCompletePng(bytes: Uint8Array): boolean {
   let at = 8;
   let sawIhdr = false;
   let sawIdat = false;
+  let idatBytes = 0;
+  let zlibHeaderChecked = false;
   while (at < bytes.length) {
     if (at + 12 > bytes.length) return false;
     const length = readU32BE(bytes, at);
@@ -146,9 +152,28 @@ function isCompletePng(bytes: Uint8Array): boolean {
     } else if (type === "IHDR") {
       return false;
     }
-    if (type === "IDAT") sawIdat = true;
+    if (type === "IDAT") {
+      sawIdat = true;
+      idatBytes += length;
+      // A valid zlib stream starts with CMF/FLG (deflate, window <= 32K,
+      // no preset dictionary, checksum divisible by 31).
+      if (length > 0 && !zlibHeaderChecked) {
+        if (length < 2) return false;
+        const cmf = bytes[typeAt + 4] ?? 0;
+        const flg = bytes[typeAt + 5] ?? 0;
+        if (
+          (cmf & 0x0f) !== 8 ||
+          cmf >> 4 > 7 ||
+          ((cmf << 8) | flg) % 31 !== 0 ||
+          (flg & 0x20) !== 0
+        ) {
+          return false;
+        }
+        zlibHeaderChecked = true;
+      }
+    }
     if (type === "IEND") {
-      return length === 0 && sawIhdr && sawIdat && dataEnd + 4 === bytes.length;
+      return length === 0 && sawIhdr && sawIdat && idatBytes >= 7 && dataEnd + 4 === bytes.length;
     }
     at = dataEnd + 4;
   }
@@ -191,9 +216,11 @@ function isCompleteJpeg(bytes: Uint8Array): boolean {
       sawSos = true;
       at += length;
       let scan = at;
+      let entropyBytes = 0;
       while (scan < bytes.length) {
         if (bytes[scan] !== 0xff) {
           scan++;
+          entropyBytes++;
           continue;
         }
         let next = scan + 1;
@@ -201,13 +228,14 @@ function isCompleteJpeg(bytes: Uint8Array): boolean {
         if (next >= bytes.length) return false;
         const following = bytes[next] ?? 0;
         if (following === 0x00 || (following >= 0xd0 && following <= 0xd7)) {
+          entropyBytes += next - scan;
           scan = next + 1;
           continue;
         }
         at = next - 1;
         break;
       }
-      if (scan >= bytes.length) return false;
+      if (scan >= bytes.length || entropyBytes === 0) return false;
       continue;
     }
     at += length;
@@ -215,10 +243,70 @@ function isCompleteJpeg(bytes: Uint8Array): boolean {
   return false;
 }
 
-/** Verify the RIFF size matches the byte length, the first chunk is a valid
- *  VP8/VP8L/VP8X image chunk, and every chunk fits inside the RIFF payload. */
+function readU24LE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] ?? 0) | ((bytes[offset + 1] ?? 0) << 8) | ((bytes[offset + 2] ?? 0) << 16);
+}
+
+interface RiffChunk {
+  id: string;
+  size: number;
+  dataAt: number;
+  end: number;
+}
+
+function readRiffChunk(bytes: Uint8Array, at: number, limit: number): RiffChunk | null {
+  if (at + 8 > limit) return null;
+  const id = String.fromCharCode(
+    bytes[at] ?? 0,
+    bytes[at + 1] ?? 0,
+    bytes[at + 2] ?? 0,
+    bytes[at + 3] ?? 0,
+  );
+  const size = readU32LE(bytes, at + 4);
+  const dataAt = at + 8;
+  const end = dataAt + size + (size & 1);
+  if (end > limit) return null;
+  return { id, size, dataAt, end };
+}
+
+/** Require a VP8/VP8L chunk with a valid frame header and actual compressed
+ *  image data, not just the 10-byte VP8 or 5-byte VP8L header. */
+function isCompleteWebpFrame(bytes: Uint8Array, at: number, limit: number): boolean {
+  let chunk = readRiffChunk(bytes, at, limit);
+  if (!chunk) return false;
+  if (chunk.id === "ALPH") {
+    if (chunk.size < 2 || ((bytes[chunk.dataAt] ?? 0) & 0xfe) !== 0) return false;
+    const headerSize = 1 + ((bytes[chunk.dataAt] ?? 0) & 1 ? 4 : 0);
+    if (chunk.size <= headerSize) return false;
+    chunk = readRiffChunk(bytes, chunk.end, limit);
+    if (!chunk) return false;
+  }
+  if (chunk.end !== limit) return false;
+  if (chunk.id === "VP8 ") {
+    if (
+      chunk.size <= 10 ||
+      ((bytes[chunk.dataAt] ?? 0) & 0x0f) !== 0 || // key frame, version 0
+      bytes[chunk.dataAt + 3] !== 0x9d ||
+      bytes[chunk.dataAt + 4] !== 0x01 ||
+      bytes[chunk.dataAt + 5] !== 0x2a ||
+      (readU16LE(bytes, chunk.dataAt + 6) & 0x3fff) === 0 ||
+      (readU16LE(bytes, chunk.dataAt + 8) & 0x3fff) === 0
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (chunk.id === "VP8L") {
+    return chunk.size > 5 && bytes[chunk.dataAt] === 0x2f;
+  }
+  return false;
+}
+
+/** Verify the RIFF size, chunk bounds, image payloads and (for animated WebP)
+ *  the VP8X/ANIM/ANMF structure. Extended still WebP with ICCP/EXIF/XMP chunks
+ *  and animated WebP with frame chunks inside ANMF are both supported. */
 function isCompleteWebp(bytes: Uint8Array): boolean {
-  if (bytes.length < 30) return false;
+  if (bytes.length < 26) return false;
   if (
     bytes[0] !== 0x52 ||
     bytes[1] !== 0x49 ||
@@ -235,42 +323,48 @@ function isCompleteWebp(bytes: Uint8Array): boolean {
   if (riffEnd !== bytes.length) return false;
   let at = 12;
   let first = true;
+  let extended = false;
+  let animated = false;
+  let sawAnim = false;
+  let sawAnmf = false;
   let sawImage = false;
   while (at < riffEnd) {
-    if (at + 8 > riffEnd) return false;
-    const chunk = String.fromCharCode(
-      bytes[at] ?? 0,
-      bytes[at + 1] ?? 0,
-      bytes[at + 2] ?? 0,
-      bytes[at + 3] ?? 0,
-    );
-    const size = readU32LE(bytes, at + 4);
-    const dataAt = at + 8;
-    const paddedEnd = dataAt + size + (size & 1);
-    if (paddedEnd > riffEnd) return false;
-    if (first && chunk !== "VP8 " && chunk !== "VP8L" && chunk !== "VP8X") return false;
-    if (chunk === "VP8X") {
-      if (!first || size !== 10) return false;
-    } else if (chunk === "VP8 " || chunk === "VP8L") {
-      if (sawImage) return false;
-      if (chunk === "VP8 ") {
-        if (
-          size < 10 ||
-          bytes[dataAt + 3] !== 0x9d ||
-          bytes[dataAt + 4] !== 0x01 ||
-          bytes[dataAt + 5] !== 0x2a
-        ) {
+    const chunk = readRiffChunk(bytes, at, riffEnd);
+    if (!chunk) return false;
+    const { id, size, dataAt, end } = chunk;
+    if (first) {
+      if (id === "VP8X") {
+        if (size !== 10) return false;
+        const flags = bytes[dataAt] ?? 0;
+        if ((flags & 0x0d) !== 0) return false; // reserved flags must be zero
+        if (readU24LE(bytes, dataAt + 4) >= 0x4000 || readU24LE(bytes, dataAt + 7) >= 0x4000) {
           return false;
         }
-      } else if (size < 5 || bytes[dataAt] !== 0x2f) {
+        extended = true;
+        animated = (flags & 0x02) !== 0;
+      } else if (!isCompleteWebpFrame(bytes, at, riffEnd)) {
         return false;
+      } else {
+        sawImage = true;
       }
+      first = false;
+      at = end;
+      continue;
+    }
+    if (id === "ANIM") {
+      if (!extended || !animated || sawAnim || sawAnmf || size < 6) return false;
+      sawAnim = true;
+    } else if (id === "ANMF") {
+      if (!extended || !animated || !sawAnim || size < 24) return false;
+      if (!isCompleteWebpFrame(bytes, dataAt + 16, dataAt + size)) return false;
+      sawAnmf = true;
+    } else if (id === "VP8 " || id === "VP8L" || id === "VP8X") {
+      if (animated || sawImage || !isCompleteWebpFrame(bytes, at, riffEnd)) return false;
       sawImage = true;
     }
-    first = false;
-    at = paddedEnd;
+    at = end;
   }
-  return sawImage;
+  return animated ? sawAnmf : sawImage;
 }
 
 export function sniffSupportedImage(

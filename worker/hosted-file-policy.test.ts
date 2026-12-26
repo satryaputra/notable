@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   DRAWIO_COMPRESSED_XML,
   DRAWIO_XML,
+  EMPTY_ANMF_WEBP,
+  EMPTY_IDAT_PNG,
+  EMPTY_SCAN_JPEG,
   GIF,
   INVALID_DRAWIO_XML,
   INVALID_IMAGES,
@@ -10,8 +13,12 @@ import {
   MARKDOWN_HTML,
   MARKDOWN_VALID,
   PNG,
+  VALID_DRAWIO_XML_VARIANTS,
   VALID_IMAGES,
+  VP8_HEADER_ONLY_WEBP,
+  VP8L_HEADER_ONLY_WEBP,
   WEBP,
+  WEBP_ANIMATED,
 } from "../src/lib/hosted-content-fixtures";
 import {
   assertMemberImageBytes,
@@ -41,11 +48,21 @@ describe("hosted member image bytes", () => {
   });
 
   it("rejects prefixes of every supported format, not just signature-only stubs", () => {
-    for (const valid of [PNG, JPEG, WEBP]) {
+    for (const valid of [PNG, JPEG, WEBP, WEBP_ANIMATED]) {
       for (let cut = 1; cut < valid.length; cut++) {
         expect(sniffSupportedImage(valid.subarray(0, cut))).toBeNull();
       }
     }
+  });
+
+  it("rejects well-formed containers with empty image payloads and accepts animated WebP", () => {
+    expect(sniffSupportedImage(WEBP_ANIMATED)).toBe("image/webp");
+    expect(assertMemberImageBytes(WEBP_ANIMATED, "image/webp", CAP)).toBeNull();
+    expect(sniffSupportedImage(EMPTY_IDAT_PNG)).toBeNull();
+    expect(sniffSupportedImage(EMPTY_SCAN_JPEG)).toBeNull();
+    expect(sniffSupportedImage(VP8_HEADER_ONLY_WEBP)).toBeNull();
+    expect(sniffSupportedImage(VP8L_HEADER_ONLY_WEBP)).toBeNull();
+    expect(sniffSupportedImage(EMPTY_ANMF_WEBP)).toBeNull();
   });
 });
 
@@ -64,6 +81,15 @@ describe("hosted member imports", () => {
     expect(
       validateImportedDrawio("<!DOCTYPE mxfile><mxGraphModel><root/></mxGraphModel>"),
     ).toBeNull();
+    for (const xml of VALID_DRAWIO_XML_VARIANTS) {
+      expect(validateImportedDrawio(xml)).toBeNull();
+    }
+  });
+
+  it("rejects prolog junk, duplicate attributes and undefined entities", () => {
+    expect(validateImportedDrawio("junk<mxfile/>")).toMatch(/draw\.io/i);
+    expect(validateImportedDrawio('<mxfile host="A" host="B"/>')).toMatch(/draw\.io/i);
+    expect(validateImportedDrawio("<mxfile>&broken</mxfile>")).toMatch(/draw\.io/i);
   });
 
   it("rejects incomplete, malformed or wrapped draw.io XML", () => {
