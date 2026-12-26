@@ -12,6 +12,7 @@ import {
   switchPublicToShare,
   updatePublication,
 } from "./services/publication";
+import { inheritNewTarget } from "./services/publication-inherit";
 import { type Env, isShareActive, type ShareRow } from "./types";
 
 // Local D1 rehearsal for hosted publication concurrency (T10, T12).
@@ -79,11 +80,17 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 const PUBLICATION_LOOKUP =
   /FROM hosted_publications\s+WHERE owner = \? AND target_type = \? AND target_id = \?/i;
+const SLUG_LOOKUP = /SELECT slug FROM hosted_publications\s+WHERE owner = \?/i;
+
+interface ReadHooks {
+  afterPublicationRead?: () => Promise<void>;
+  afterSlugRead?: () => Promise<void>;
+}
 
 function wrapStatement(
   real: D1PreparedStatement,
   query: string,
-  hooks: { afterPublicationRead: () => Promise<void> },
+  hooks: ReadHooks,
   realOf: WeakMap<D1PreparedStatement, D1PreparedStatement>,
 ): D1PreparedStatement {
   const wrapped = new Proxy(real, {
@@ -92,11 +99,14 @@ function wrapStatement(
         return (...values: unknown[]) =>
           wrapStatement(target.bind(...values), query, hooks, realOf);
       }
-      if (prop === "first") {
+      if (prop === "first" || prop === "all") {
         return async (...args: unknown[]) => {
-          const first = target.first as (...firstArgs: unknown[]) => Promise<unknown>;
-          const result = await first.apply(target, args);
-          if (PUBLICATION_LOOKUP.test(query)) await hooks.afterPublicationRead();
+          const read = target[prop] as (...readArgs: unknown[]) => Promise<unknown>;
+          const result = await read.apply(target, args);
+          if (prop === "first" && PUBLICATION_LOOKUP.test(query)) {
+            await hooks.afterPublicationRead?.();
+          }
+          if (SLUG_LOOKUP.test(query)) await hooks.afterSlugRead?.();
           return result;
         };
       }
@@ -108,10 +118,7 @@ function wrapStatement(
   return wrapped;
 }
 
-function wrapDb(
-  binding: D1Database,
-  hooks: { afterPublicationRead: () => Promise<void> },
-): D1Database {
+function wrapDb(binding: D1Database, hooks: ReadHooks): D1Database {
   const realOf = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
   return new Proxy(binding, {
     get(target, prop, receiver) {
@@ -128,10 +135,11 @@ function wrapDb(
   });
 }
 
-async function runAfterBothPublicationReads<A, B>(
+async function runGated<A, B>(
   first: (gated: Env) => Promise<A>,
   second: (gated: Env) => Promise<B>,
   firstGoesFirst: boolean,
+  hook: "afterPublicationRead" | "afterSlugRead",
 ): Promise<[A, B]> {
   const bothRead = deferred();
   const firstWriterDone = deferred();
@@ -142,7 +150,7 @@ async function runAfterBothPublicationReads<A, B>(
   const gated: Env = {
     ...env,
     DB: wrapDb(env.DB, {
-      afterPublicationRead: async () => {
+      [hook]: async () => {
         const id = caller.getStore();
         if (!id || paused.has(id)) return;
         paused.add(id);
@@ -164,6 +172,22 @@ async function runAfterBothPublicationReads<A, B>(
     });
 
   return Promise.all([launch("first", first), launch("second", second)]);
+}
+
+function runAfterBothPublicationReads<A, B>(
+  first: (gated: Env) => Promise<A>,
+  second: (gated: Env) => Promise<B>,
+  firstGoesFirst: boolean,
+): Promise<[A, B]> {
+  return runGated(first, second, firstGoesFirst, "afterPublicationRead");
+}
+
+function runAfterBothSlugReads<A, B>(
+  first: (gated: Env) => Promise<A>,
+  second: (gated: Env) => Promise<B>,
+  firstGoesFirst: boolean,
+): Promise<[A, B]> {
+  return runGated(first, second, firstGoesFirst, "afterSlugRead");
 }
 
 async function seedOwner(): Promise<void> {
@@ -188,6 +212,23 @@ async function seedPublishedNote(
   await sql(
     `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('pub-${fileId}', '${OWNER}', 'file', '${fileId}', '${slug}', ${allowDownload ? 1 : 0}, 'direct', NULL, NULL, ${ts}, ${ts})`,
   );
+}
+
+async function seedInheritedChildren(): Promise<[string, string]> {
+  const ts = Date.now();
+  await sql(
+    `INSERT INTO folders (id, owner, parent_id, name, created_at, updated_at, deleted_at, trashed_via, starred_at, icon, color, description, status, pinned_at) VALUES ('folder-concurrent', '${OWNER}', NULL, 'Guides', ${ts}, ${ts}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`,
+  );
+  await sql(
+    `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, allow_download, source, public_pin, public_position, created_at, updated_at) VALUES ('pub-folder-concurrent', '${OWNER}', 'folder', 'folder-concurrent', 'guides', 0, 'direct', NULL, NULL, ${ts}, ${ts})`,
+  );
+  const ids = ["note-concurrent-a", "note-concurrent-b"];
+  for (const id of ids) {
+    await sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('${id}', '${OWNER}', 'folder-concurrent', 'Monday', 'notes', 1, 12, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+    );
+  }
+  return [ids[0], ids[1]];
 }
 
 async function livePublication(fileId: string) {
@@ -363,4 +404,38 @@ describe("hosted publication concurrency", () => {
     const live = await livePublication(fileId);
     expect(live).toMatchObject({ slug: "slug-first-next", allowDownload: false });
   });
+
+  it.each([true, false])(
+    "gives two new children distinct inherited slugs when allocation overlaps (first writer %s)",
+    async (firstGoesFirst) => {
+      const [firstId, secondId] = await seedInheritedChildren();
+      await runAfterBothSlugReads(
+        (gated) => inheritNewTarget(gated, OWNER, "file", firstId),
+        (gated) => inheritNewTarget(gated, OWNER, "file", secondId),
+        firstGoesFirst,
+      );
+
+      const firstPub = await findPublication(env, OWNER, "file", firstId);
+      const secondPub = await findPublication(env, OWNER, "file", secondId);
+      expect(firstPub).not.toBeNull();
+      expect(secondPub).not.toBeNull();
+      expect(firstPub?.slug).not.toBe(secondPub?.slug);
+      expect(firstPub?.source).toBe("inherited");
+      expect(secondPub?.source).toBe("inherited");
+      expect(firstPub?.allow_download).toBe(0);
+      expect(secondPub?.allow_download).toBe(0);
+      const firstPublic = await publicationPublic(
+        env,
+        OWNER,
+        firstPub as NonNullable<typeof firstPub>,
+      );
+      const secondPublic = await publicationPublic(
+        env,
+        OWNER,
+        secondPub as NonNullable<typeof secondPub>,
+      );
+      expect(firstPublic?.canonicalPath).toBe(`/${USERNAME}/${firstPub?.slug}`);
+      expect(secondPublic?.canonicalPath).toBe(`/${USERNAME}/${secondPub?.slug}`);
+    },
+  );
 });
