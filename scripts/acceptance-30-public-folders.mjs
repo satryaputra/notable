@@ -321,7 +321,7 @@ async function safeMoveJourney(page, base, check) {
 
   const openMoveDialog = async () => {
     await source.getByRole("button", { name: "More actions for Linked move draft" }).click();
-    await page.getByRole("menuitem", { name: /Move to/ }).click();
+    await page.getByRole("menuitem", { name: /^Move to(?! Trash)/ }).click();
     const dialog = page.getByRole("dialog");
     await dialog.waitFor();
     await dialog
@@ -352,8 +352,10 @@ async function safeMoveJourney(page, base, check) {
   );
 
   const confirmed = await openMoveDialog();
+  const moveResponse = page.waitForResponse((res) => res.url().endsWith("/api/items/move"));
   await confirmed.getByRole("button", { name: "Move and revoke links" }).click();
   await confirmed.waitFor({ state: "hidden" });
+  await moveResponse;
   const moved = await page.request.get(`${base}/api/files/${file.id}/meta`);
   const movedMeta = await moved.json();
   const revokedLink = await page.request.get(`${base}/api/share/${share.token}`);
@@ -382,6 +384,7 @@ async function safeMoveJourney(page, base, check) {
       source: "# Drag move draft\n\nDrag fixture.",
     }),
   });
+  await page.reload();
   const dragSource = page.locator(`[data-item-key="file:${dragFile.id}"]`);
   const dragTarget = page.locator(`[data-item-key="folder:${destination.id}"]`);
   await dragSource.dragTo(dragTarget);
@@ -397,8 +400,10 @@ async function safeMoveJourney(page, base, check) {
 
   await dragSource.dragTo(dragTarget);
   const acceptedDrag = page.getByRole("alertdialog");
+  const dragResponse = page.waitForResponse((res) => res.url().endsWith("/api/items/move"));
   await acceptedDrag.getByRole("button", { name: "Move and publish" }).click();
   await acceptedDrag.waitFor({ state: "hidden" });
+  await dragResponse;
   const dragResult = await page.request.get(`${base}/api/files/${dragFile.id}/meta`);
   check(
     "dragging private work into a Public folder requires and honors confirmation",

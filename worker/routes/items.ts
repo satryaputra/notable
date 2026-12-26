@@ -688,6 +688,26 @@ export async function moveItemsBatch(
           ),
         ]
       : []),
+    // Abort the D1 transaction by colliding with its own guard if a trigger
+    // removed or redirected a root while applying the move.
+    statement(
+      `INSERT INTO hosted_rate_limits (key, window_start, count)
+       SELECT key, window_start, count FROM hosted_rate_limits
+       WHERE key = :guard AND EXISTS (
+         SELECT 1 FROM json_each(:roots) r
+         WHERE CASE json_extract(r.value, '$.type')
+           WHEN 'file' THEN NOT EXISTS (
+             SELECT 1 FROM files WHERE owner = :owner AND deleted_at IS NULL
+               AND id = json_extract(r.value, '$.id') AND folder_id IS :target
+           )
+           ELSE NOT EXISTS (
+             SELECT 1 FROM folders WHERE owner = :owner AND deleted_at IS NULL
+               AND id = json_extract(r.value, '$.id') AND parent_id IS :target
+           )
+         END
+       )`,
+      { guard: guardKey, roots, owner, target },
+    ),
     statement("DELETE FROM hosted_rate_limits WHERE key = :guard", { guard: guardKey }),
   ];
   const results = await env.DB.batch(statements);

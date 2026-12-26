@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
 
 // Worker HTTP acceptance for public folders and inherited access (T10–T14).
@@ -482,6 +482,11 @@ afterAll(async () => {
 });
 
 describe("hosted folder publication (T10 T11 T12)", () => {
+  beforeEach(() => {
+    // Independent scenarios share a local account. Keep the full budget within each test.
+    sql(`DELETE FROM hosted_rate_limits WHERE key IN ('write:${ids.alice}', 'write:${ids.bob}')`);
+  }, 60_000);
+
   it("requires confirmation of scope and future inheritance, and keeps access if canceled", async () => {
     const folderId = await createFolder("Guides");
     const noteId = await createNote("Intro", folderId);
@@ -787,12 +792,14 @@ describe("hosted folder publication (T10 T11 T12)", () => {
         {
           targetId: noteId,
           targetType: "file",
+          access: "share",
           name: "Linked draft",
           linkCount: 1,
         },
         {
           targetId: secondNoteId,
           targetType: "file",
+          access: "share",
           name: "Other linked draft",
           linkCount: 1,
         },
@@ -1342,7 +1349,10 @@ describe("hosted folder publication (T10 T11 T12)", () => {
           }
         ).folderId,
       ).toBeNull();
-      expect((await hosted(`/api/files/${second}/meta`, "user_alice")).status).toBe(404);
+      // The trigger runs in the same transaction, so its deletion rolls back too.
+      const other = await hosted(`/api/files/${second}/meta`, "user_alice");
+      expect(other.status).toBe(200);
+      expect(other.json).toMatchObject({ folderId: null });
     } finally {
       sql("DROP TRIGGER vanish_second_root");
     }
@@ -1387,7 +1397,7 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     });
     expect(created.status).toBe(200);
     const token = (created.json as { token: string }).token;
-    expect((await guest(`/api/share/${token}?permission=download`)).status).toBe(200);
+    expect((await guest(`/api/share/${token}?permission=download`)).status).toBe(204);
 
     const trashed = await hosted(`/api/files/${noteId}`, "user_alice", { method: "DELETE" });
     expect(trashed.status).toBe(200);
