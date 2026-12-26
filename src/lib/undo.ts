@@ -20,7 +20,7 @@ import { createStore, useStore } from "@/lib/store";
 
 export interface UndoEntry {
   label: string;
-  undo: () => Promise<void>;
+  undo: () => Promise<unknown>;
 }
 
 interface StoredEntry extends UndoEntry {
@@ -65,7 +65,8 @@ export function pushUndo(entry: UndoEntry): string {
 async function execute(entry: StoredEntry | undefined): Promise<boolean> {
   if (!entry) return false;
   try {
-    await entry.undo();
+    const completed = await entry.undo();
+    if (completed === false) return false;
     toast.success(`Undone: ${entry.label}`);
     return true;
   } catch (e) {
@@ -89,7 +90,7 @@ export function runUndo(id: string): Promise<boolean> {
 
 export function toastWithUndo(
   message: string,
-  undo: () => Promise<void>,
+  undo: () => Promise<unknown>,
   opts: { label?: string; description?: string } = {},
 ): string {
   const id = pushUndo({ label: opts.label ?? message, undo });

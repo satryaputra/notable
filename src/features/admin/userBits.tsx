@@ -6,6 +6,18 @@ import { userInitials } from "@/lib/user";
 export const SELF_REASON = "You can't change your own role or status, or delete yourself.";
 
 export function Avatar({ user, size = 24 }: { user: AdminUser; size?: number }) {
+  const label = user.username ?? user.githubLogin ?? user.email;
+  if (user.avatarUrl) {
+    return (
+      <img
+        src={user.avatarUrl}
+        alt={`GitHub avatar for ${label}`}
+        width={size}
+        height={size}
+        className="shrink-0 rounded-full object-cover"
+      />
+    );
+  }
   return (
     <span
       aria-hidden

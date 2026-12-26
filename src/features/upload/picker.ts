@@ -1,6 +1,7 @@
 // Hidden file / directory picker. Must be called from a user gesture
 // (click, keydown) so the browser lets `input.click()` open the dialog.
 
+import { hostedMemberFileRestrictionsActive, MEMBER_IMPORT_ACCEPT } from "@/lib/fileCapabilities";
 import { fileListToEntries } from "./collectDrop";
 import { uploadEntries } from "./queue";
 
@@ -19,6 +20,7 @@ export function openUploadPicker(opts: UploadPickerOptions): void {
   input.multiple = true;
   if (opts.directory) input.setAttribute("webkitdirectory", "");
   else if (opts.accept) input.accept = opts.accept;
+  else if (hostedMemberFileRestrictionsActive()) input.accept = MEMBER_IMPORT_ACCEPT;
   input.style.display = "none";
   input.setAttribute("aria-hidden", "true");
 

@@ -18,7 +18,16 @@ import * as filesRepo from "../db/repos/files";
 import * as foldersRepo from "../db/repos/folders";
 import * as sharesRepo from "../db/repos/shares";
 import * as tagsRepo from "../db/repos/tags";
-import { ownerRenderPayload, signRender } from "../lib/crypto";
+import { resolveDeploymentConfig } from "../deployment";
+import {
+  assertMemberMayCreateKind,
+  assertMemberMayUseHtmlSites,
+  filePolicyErrorResponse,
+  inferImportKind,
+  validateImportedDrawio,
+  validateImportedMarkdown,
+} from "../hosted-file-policy";
+import { newId, ownerRenderPayload, signRender } from "../lib/crypto";
 import {
   errorResponse,
   jsonResponse,
@@ -36,12 +45,14 @@ import type { AppEnv } from "../middleware/types";
 import {
   createFile,
   createUploadedFile,
+  FileBlobConflictError,
   MAX_FILE_BYTES,
   MAX_THUMB_BYTES,
   MAX_UPLOAD_BYTES,
   mirrorRenameIntoExcalidrawBlob,
   normalizeImportedExcalidraw,
   putFileBlob,
+  versionMismatchResponse,
 } from "../services/file-blob";
 import {
   getNoteAttachment,
@@ -49,6 +60,12 @@ import {
   streamNoteAttachmentResponse,
   uploadNoteAttachmentResponse,
 } from "../services/note-attachments";
+import { PublicationError } from "../services/publication";
+import {
+  applyMoveInheritance,
+  hostedMode,
+  loadEffectiveVisibility,
+} from "../services/publication-inherit";
 import {
   assertMemberAttachmentSize,
   assertMemberDocumentSize,
@@ -56,9 +73,10 @@ import {
   ensureFileThumbBytes,
   growthBytes,
   largestImageBytes,
-  markThumbBytesUnknown,
+  memberQuotaApplies,
   quotaErrorResponse,
-  setFileThumbBytes,
+  reconcileKnownFile,
+  setFileThumbBytesStatement,
   withQuota,
 } from "../services/quota";
 import {
@@ -172,9 +190,17 @@ r.get("/", async (c) => {
     "file",
     rows.map((r) => r.id),
   );
+  const visibilityMap = await loadEffectiveVisibility(
+    c.env,
+    owner,
+    rows.map((row) => ({ type: "file", id: row.id, parentId: row.folder_id ?? null })),
+  );
 
   const out: FileMeta[] = rows.map((row) =>
-    rowToMeta(row, tagMap.get(row.id) ?? [], { activeShareCount: shareMap.get(row.id) ?? 0 }),
+    rowToMeta(row, tagMap.get(row.id) ?? [], {
+      activeShareCount: shareMap.get(row.id) ?? 0,
+      ...visibilityMap.get(`file:${row.id}`),
+    }),
   );
   return jsonResponse({ files: out });
 });
@@ -197,15 +223,24 @@ r.post("/", async (c) => {
     }
   }
 
-  const meta = await createFile(
-    c.env,
-    owner,
-    folderId,
-    body.name || "Untitled",
-    normalizeFileKind(body.kind),
-    { tags: Array.isArray(body.tags) ? body.tags : undefined },
-  );
-  return jsonResponse(meta);
+  try {
+    const meta = await createFile(
+      c.env,
+      owner,
+      folderId,
+      body.name || "Untitled",
+      normalizeFileKind(body.kind),
+      { tags: Array.isArray(body.tags) ? body.tags : undefined },
+    );
+    return jsonResponse(meta);
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 });
 
 // ─── Import ──────────────────────────────────────────────────────────
@@ -235,23 +270,47 @@ r.post("/import", async (c) => {
   if (buf.byteLength === 0) return errorResponse(400, "empty body");
   if (buf.byteLength > MAX_FILE_BYTES) return errorResponse(413, "file too large");
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder().decode(buf));
-  } catch {
-    return errorResponse(400, "invalid JSON");
-  }
-
   const name = (params.get("name") || "Untitled drawing").slice(0, 200);
-  const blob = normalizeImportedExcalidraw(parsed, name);
-  if (typeof blob === "string") return errorResponse(400, blob);
+  const kind = inferImportKind(name, params.get("kind"));
+  const bytes = new Uint8Array(buf);
 
   try {
+    await assertMemberMayCreateKind(c.env, owner, kind);
+    if (kind === "notes") {
+      const markdownError = validateImportedMarkdown(bytes);
+      if (markdownError) return errorResponse(400, markdownError);
+      const source = new TextDecoder().decode(bytes);
+      const meta = await createFile(c.env, owner, folderId, name, "notes", {
+        seed: { kind: "notes", format: "markdown-v1", source },
+      });
+      return jsonResponse(meta);
+    }
+    if (kind === "drawio") {
+      const xml = new TextDecoder().decode(bytes);
+      const drawioError = validateImportedDrawio(xml);
+      if (drawioError) return errorResponse(400, drawioError);
+      const meta = await createFile(c.env, owner, folderId, name, "drawio", {
+        seed: { kind: "drawio", xml },
+      });
+      return jsonResponse(meta);
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return errorResponse(400, "invalid JSON");
+    }
+    const blob = normalizeImportedExcalidraw(parsed, name);
+    if (typeof blob === "string") return errorResponse(400, blob);
     const meta = await createFile(c.env, owner, folderId, name, "excalidraw", { seed: blob });
     return jsonResponse(meta);
   } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
     const quota = quotaErrorResponse(error);
     if (quota) return quota;
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
     throw error;
   }
 });
@@ -285,18 +344,30 @@ r.post("/upload", async (c) => {
 
   const mime = safeMime(params.get("mime") || c.req.header("content-type"));
   try {
+    await assertMemberMayCreateKind(c.env, owner, "file");
     await assertMemberUploadSize(c.env, owner, size, mime);
   } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
     const quota = quotaErrorResponse(error);
     if (quota) return quota;
     throw error;
   }
-  const meta = await createUploadedFile(c.env, owner, folderId, name, {
-    body: size === 0 ? null : c.req.raw.body,
-    size,
-    mime,
-  });
-  return jsonResponse(meta);
+  try {
+    const meta = await createUploadedFile(c.env, owner, folderId, name, {
+      body: size === 0 ? null : c.req.raw.body,
+      size,
+      mime,
+    });
+    return jsonResponse(meta);
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 });
 
 // ─── Read ────────────────────────────────────────────────────────────
@@ -309,7 +380,15 @@ r.get("/:id/meta", async (c) => {
   if (!row) return errorResponse(404, "file not found");
   const tags = await tagsRepo.listForEntity(c.env, "file", id);
   const shareMap = await sharesRepo.countActiveByTarget(c.env, owner, "file", [id]);
-  return jsonResponse(rowToMeta(row, tags, { activeShareCount: shareMap.get(id) ?? 0 }));
+  const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
+    { type: "file", id, parentId: row.folder_id ?? null },
+  ]);
+  return jsonResponse(
+    rowToMeta(row, tags, {
+      activeShareCount: shareMap.get(id) ?? 0,
+      ...visibilityMap.get(`file:${id}`),
+    }),
+  );
 });
 
 // Raw bytes of an uploaded file, inline, with the stored Content-Type.
@@ -373,12 +452,21 @@ r.post("/:id/attachments/:attachmentId/save", async (c) => {
   const attachment = await getNoteAttachment(c.env, note.id, c.req.param("attachmentId"));
   if (!attachment) return errorResponse(404, "attachment not found");
   const { obj, meta } = attachment;
-  const copy = await createUploadedFile(c.env, owner, note.folder_id, meta.name, {
-    body: obj.body,
-    size: obj.size,
-    mime: meta.mime,
-  });
-  return jsonResponse(copy);
+  try {
+    await assertMemberMayCreateKind(c.env, owner, "file");
+    const copy = await createUploadedFile(c.env, owner, note.folder_id, meta.name, {
+      body: obj.body,
+      size: obj.size,
+      mime: meta.mime,
+    });
+    return jsonResponse(copy);
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    const quota = quotaErrorResponse(error);
+    if (quota) return quota;
+    throw error;
+  }
 });
 
 r.get("/:id/attachments", async (c) => {
@@ -416,6 +504,7 @@ interface PatchFileBody {
   name?: string;
   folderId?: string | null;
   tags?: string[];
+  confirm?: boolean;
 }
 
 r.patch("/:id", async (c) => {
@@ -429,6 +518,7 @@ r.patch("/:id", async (c) => {
 
   let nextName = row.name;
   let nextFolder: string | null = row.folder_id;
+  let moving = false;
 
   if (body.name !== undefined) {
     const trimmed = body.name.trim().slice(0, 200);
@@ -436,6 +526,13 @@ r.patch("/:id", async (c) => {
     nextName = trimmed;
   }
   if (body.folderId !== undefined && body.folderId !== row.folder_id) {
+    moving = true;
+    if (hostedMode(c.env)) {
+      return errorResponse(
+        409,
+        "Use the safe move preview and commit endpoints to move hosted content.",
+      );
+    }
     if (body.folderId === null) {
       nextFolder = null;
     } else {
@@ -458,27 +555,74 @@ r.patch("/:id", async (c) => {
   // add a drawio mirror here without first deciding whether the
   // `<diagram>` attr or any host-app metadata should track renames.
   let nextSizeBytes = row.size_bytes;
+  let nextVersion = row.version;
+  let nextCommittedKey = row.committed_key;
   if (body.name !== undefined && nextName !== row.name) {
-    nextSizeBytes = await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
+    try {
+      const mirrored = await mirrorRenameIntoExcalidrawBlob(c.env, row, nextName);
+      nextSizeBytes = mirrored.sizeBytes;
+      nextVersion = mirrored.version;
+      nextCommittedKey = mirrored.committedKey;
+    } catch (error) {
+      if (error instanceof FileBlobConflictError) {
+        const latest = await filesRepo.findById(c.env, owner, id);
+        return await versionMismatchResponse(c.env, latest ?? row);
+      }
+      throw error;
+    }
   }
 
   const ts = now();
-  await filesRepo.updateMeta(c.env, owner, id, {
-    name: nextName,
-    folder_id: nextFolder,
-    updated_at: ts,
-  });
+  // Omit an unchanged folder_id: a rename-only PATCH must never write back
+  // the previously read parent and undo a concurrent safe move.
+  const patch: Partial<FileRow> = { name: nextName, updated_at: ts };
+  if (moving) patch.folder_id = nextFolder;
+  const renamed = await filesRepo.updateMetaIfUnchanged(
+    c.env,
+    owner,
+    id,
+    { version: nextVersion, size_bytes: nextSizeBytes, committed_key: nextCommittedKey },
+    patch,
+  );
+  if (!renamed) {
+    const latest = await filesRepo.findById(c.env, owner, id);
+    return await versionMismatchResponse(c.env, latest ?? row);
+  }
+  if (moving) {
+    try {
+      await applyMoveInheritance(c.env, owner, [{ type: "file", id }]);
+    } catch (error) {
+      try {
+        await c.env.DB.prepare(
+          `UPDATE files SET folder_id = ?, updated_at = ?
+           WHERE owner = ? AND id = ? AND folder_id IS ? AND deleted_at IS NULL`,
+        )
+          .bind(row.folder_id, now(), owner, id, nextFolder)
+          .run();
+        await applyMoveInheritance(c.env, owner, [{ type: "file", id }]);
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "File move publication failed and could not be rolled back.",
+        );
+      }
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+  }
 
   const tags = Array.isArray(body.tags)
     ? await tagsRepo.replaceForEntity(c.env, owner, "file", id, body.tags)
     : await tagsRepo.listForEntity(c.env, "file", id);
+  const current = (await filesRepo.findById(c.env, owner, id)) ?? {
+    ...row,
+    ...patch,
+  };
+  const visibilityMap = await loadEffectiveVisibility(c.env, owner, [
+    { type: "file", id, parentId: current.folder_id ?? null },
+  ]);
 
-  return jsonResponse(
-    rowToMeta(
-      { ...row, name: nextName, folder_id: nextFolder, size_bytes: nextSizeBytes, updated_at: ts },
-      tags,
-    ),
-  );
+  return jsonResponse(rowToMeta(current, tags, visibilityMap.get(`file:${id}`)));
 });
 
 // PUT /api/files/:id/tags — replace the tag set.
@@ -517,6 +661,69 @@ r.delete("/:id", async (c) => {
 // every successful upload (not just the first). The token is the
 // cache-bust value the client appends to `<img src=...?v=N>`; bumping
 // it on every write is what makes content-addressed URLs work.
+//
+// The R2 object is snapshotted before the overwrite and restored when the
+// atomic metadata + byte-counter commit fails. Leaving the new object in R2
+// with `thumb_bytes = NULL` would make `measureUsage` count it as zero and
+// admit writes past capacity until scheduled reconciliation.
+async function writeThumbWithRollback(
+  env: AppEnv["Bindings"],
+  owner: string,
+  id: string,
+  body: ArrayBuffer,
+  ts: number,
+): Promise<void> {
+  const live = r2ThumbKey(id);
+  const previous = await env.R2.head(live);
+  const recoverKey = `write-recover/thumbs/${id}/${newId()}`;
+  let hasRecoverCopy = false;
+  if (previous) {
+    const obj = await env.R2.get(live);
+    if (obj) {
+      await env.R2.put(recoverKey, obj.body, {
+        httpMetadata: obj.httpMetadata,
+        customMetadata: obj.customMetadata,
+      });
+      hasRecoverCopy = true;
+    }
+  }
+  const written = await env.R2.put(live, body, {
+    httpMetadata: { contentType: "image/svg+xml" },
+  });
+  try {
+    // One D1 transaction: metadata and cached byte count commit together, so
+    // a failed byte-counter update cannot leave a new R2 object uncounted.
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE files SET has_thumb = 1, thumb_updated_at = ? WHERE id = ? AND owner = ?",
+      ).bind(ts, id, owner),
+      setFileThumbBytesStatement(env, id, body.byteLength),
+    ]);
+    if (hasRecoverCopy) await env.R2.delete(recoverKey).catch(() => {});
+  } catch (error) {
+    try {
+      if (hasRecoverCopy) {
+        const obj = await env.R2.get(recoverKey);
+        if (!obj) throw new Error("thumbnail snapshot missing");
+        const restored = await env.R2.put(live, obj.body, {
+          httpMetadata: obj.httpMetadata,
+          customMetadata: obj.customMetadata,
+          ...(written?.etag ? { onlyIf: { etagMatches: written.etag } } : {}),
+        });
+        // `null` means a newer write already replaced `live`; leave it intact.
+        if (restored === null) throw new Error("thumbnail changed during rollback");
+      } else {
+        const current = await env.R2.head(live);
+        if (!current || current.etag === written?.etag) await env.R2.delete(live);
+      }
+      await env.R2.delete(recoverKey).catch(() => {});
+    } catch {
+      // Keep the recovery object if restore itself failed.
+    }
+    throw error;
+  }
+}
+
 r.put("/:id/thumb", async (c) => {
   const owner = c.get("session").userId;
   const id = c.req.param("id");
@@ -528,31 +735,22 @@ r.put("/:id/thumb", async (c) => {
   if (buf.byteLength > MAX_THUMB_BYTES) return errorResponse(413, "thumbnail too large");
 
   try {
+    if (await memberQuotaApplies(c.env, owner)) {
+      await reconcileKnownFile(c.env, owner, row.id);
+    }
     const previousBytes = await ensureFileThumbBytes(c.env, row.id, row.has_thumb);
     return await withQuota(
       c.env,
       owner,
       { bytes: growthBytes(buf.byteLength, previousBytes) },
       async () => {
-        await c.env.R2.put(r2ThumbKey(id), buf, {
-          httpMetadata: { contentType: "image/svg+xml" },
-        });
         // Always update the bust token; conditionally flip `has_thumb`. We do
         // not touch `version` or `updated_at` so list ordering and content
         // versioning are unaffected by thumb activity.
-        const ts = now();
-        try {
-          await filesRepo.updateMeta(c.env, owner, id, {
-            has_thumb: true,
-            thumb_updated_at: ts,
-          });
-          await setFileThumbBytes(c.env, id, buf.byteLength);
-        } catch (error) {
-          await markThumbBytesUnknown(c.env, id).catch(() => {});
-          throw error;
-        }
+        await writeThumbWithRollback(c.env, owner, id, buf, now());
         return jsonResponse({ ok: true });
       },
+      [row.id],
     );
   } catch (error) {
     const quota = quotaErrorResponse(error);
@@ -561,19 +759,27 @@ r.put("/:id/thumb", async (c) => {
   }
 });
 
-// getThumb: served via a content-addressed URL (`?v=<thumbUpdatedAt>`)
-// so the response is safe to mark `immutable` for the browser, and we
-// can store it in the Cloudflare edge cache. New content => new URL =>
-// cold path runs again exactly once.
+// getThumb: in self-hosted mode the content-addressed URL (`?v=<thumbUpdatedAt>`)
+// is immutable and edge-cacheable. In hosted mode suspension must take effect
+// immediately on a warmed URL, so the browser and edge cache must not reuse a
+// prior response: `serveR2WithCache` returns `no-store` and skips the cache.
 //
-// The row lookup re-verifies ownership and hides thumbnails of trashed
-// files (one indexed PK read ahead of the edge-cache lookup).
+// The row lookup re-verifies ownership and suspension on every request and
+// hides thumbnails of trashed files.
 r.get("/:id/thumb", async (c) => {
   const owner = c.get("session").userId;
   const id = c.req.param("id");
   const row = await filesRepo.findById(c.env, owner, id);
   if (!row) return errorResponse(404, "file not found");
-  return await serveR2WithCache(c.env, c.executionCtx ?? null, c.req.raw, r2ThumbKey(id));
+  const deployment = resolveDeploymentConfig(c.env);
+  const hosted = deployment.ok && deployment.config.mode === "hosted";
+  return await serveR2WithCache(
+    c.env,
+    c.executionCtx ?? null,
+    c.req.raw,
+    r2ThumbKey(id),
+    hosted ? { cache: false } : {},
+  );
 });
 
 // ─── Static-site asset endpoints ────────────────────────────────────
@@ -602,6 +808,20 @@ async function loadStaticSite(
   return { row, manifest };
 }
 
+async function rejectMemberSiteWrite(
+  env: AppEnv["Bindings"],
+  owner: string,
+): Promise<Response | null> {
+  try {
+    await assertMemberMayUseHtmlSites(env, owner);
+    return null;
+  } catch (error) {
+    const policy = filePolicyErrorResponse(error);
+    if (policy) return policy;
+    throw error;
+  }
+}
+
 function checkIfMatch(req: Request, row: FileRow): Response | null {
   const ifMatch = req.headers.get("if-match");
   if (ifMatch === null) return null;
@@ -628,6 +848,8 @@ async function siteResponse(
     id: row.id,
     folderId: row.folder_id ?? null,
     name: row.name,
+    visibility: "private",
+    visibilityGrant: null,
     kind: row.kind,
     tags,
     version: committed.version,
@@ -666,6 +888,8 @@ r.get("/:id/manifest", async (c) => {
 // leaves R2 unchanged.
 r.post("/:id/assets", async (c) => {
   const owner = c.get("session").userId;
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const id = c.req.param("id");
   const loaded = await loadStaticSite(c.env, owner, id);
   if (loaded instanceof Response) return loaded;
@@ -734,6 +958,7 @@ r.post("/:id/assets", async (c) => {
         const committed = await upsertStaticSiteAssets(c.env, row, pending, nextManifest);
         return siteResponse(c.env, owner, row, nextManifest, committed);
       },
+      [row.id],
     );
   } catch (error) {
     const quota = quotaErrorResponse(error);
@@ -750,6 +975,8 @@ r.post("/:id/assets", async (c) => {
 // otherwise the shallowest .html file in the new bundle is picked.
 r.post("/:id/assets/zip", async (c) => {
   const owner = c.get("session").userId;
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const id = c.req.param("id");
   const loaded = await loadStaticSite(c.env, owner, id);
   if (loaded instanceof Response) return loaded;
@@ -828,6 +1055,7 @@ r.post("/:id/assets/zip", async (c) => {
         );
         return siteResponse(c.env, owner, row, nextManifest, committed);
       },
+      [row.id],
     );
   } catch (error) {
     const quota = quotaErrorResponse(error);
@@ -849,6 +1077,8 @@ r.delete("/:id/assets/:path{.+}", async (c) => {
   const pathErr = validateAssetPath(path);
   if (pathErr) return errorResponse(400, pathErr);
 
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const loaded = await loadStaticSite(c.env, owner, id);
   if (loaded instanceof Response) return loaded;
   const { row, manifest } = loaded;
@@ -892,6 +1122,8 @@ r.post("/:id/render-session", async (c) => {
 // PUT /api/files/:id/entry — set the entry asset.
 r.put("/:id/entry", async (c) => {
   const owner = c.get("session").userId;
+  const blocked = await rejectMemberSiteWrite(c.env, owner);
+  if (blocked) return blocked;
   const id = c.req.param("id");
   const body = await parseJson<{ path?: unknown }>(c);
   if (body instanceof Response) return body;

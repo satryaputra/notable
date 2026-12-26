@@ -52,6 +52,7 @@ const ids = {
   alice: "user-alice-hosted",
   bob: "user-bob-hosted",
   disabled: "user-disabled-hosted",
+  legacyAdmin: "user-legacy-admin-hosted",
 };
 
 function wranglerEnv(): NodeJS.ProcessEnv {
@@ -426,10 +427,24 @@ beforeAll(async () => {
   seedUser(ids.alice, "alice@hosted-http.test", false);
   seedUser(ids.bob, "bob@hosted-http.test", false);
   seedUser(ids.disabled, "disabled@hosted-http.test", false, true);
+  seedUser(ids.legacyAdmin, "legacy-admin@hosted-http.test", true);
   seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra");
   seedIdentity(ids.alice, "user_alice", "2001", "alice-notes");
   seedIdentity(ids.bob, "user_bob", "2002", "bob-notes");
   seedIdentity(ids.disabled, "user_disabled", "2003", "disabled-notes");
+  const reservedAt = Date.now();
+  sql(
+    `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${reservedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('alice-notes', '${ids.alice}', NULL, ${reservedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('bob-notes', '${ids.bob}', NULL, ${reservedAt})`,
+  );
+  sql(
+    `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('disabled-notes', '${ids.disabled}', NULL, ${reservedAt})`,
+  );
 
   await launchHostedWorker();
 }, 180_000);
@@ -573,17 +588,37 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
     expect(identity).toEqual({ user_id: ids.owner, github_id: OWNER_GITHUB_ID });
   });
 
-  it("denies an admin whose linked GitHub ID differs from the configured Owner", async () => {
+  it("derives hosted admin status only from the verified configured Owner identity", async () => {
     if (!worker) throw new Error("worker missing");
     sql(`UPDATE users SET is_admin = 1 WHERE id = '${ids.alice}'`);
+    sql(`UPDATE users SET is_admin = 0 WHERE id = '${ids.owner}'`);
     try {
-      const me = await request(worker, "/api/me", { host, token: sessionToken("user_alice") });
-      expect(me.status).toBe(403);
-      const owner = await request(worker, "/api/me", { host, token: sessionToken("user_owner") });
+      const member = await request(worker, "/api/me", {
+        host,
+        token: sessionToken("user_alice"),
+      });
+      expect(member.status).toBe(200);
+      expect(member.json).toMatchObject({ id: ids.alice, isAdmin: false });
+      const memberAdminList = await request(worker, "/api/admin/users", {
+        host,
+        token: sessionToken("user_alice"),
+      });
+      expect(memberAdminList.status).toBe(403);
+
+      const owner = await request(worker, "/api/me", {
+        host,
+        token: sessionToken("user_owner"),
+      });
       expect(owner.status).toBe(200);
       expect(owner.json).toMatchObject({ id: ids.owner, isAdmin: true });
+      const ownerAdminList = await request(worker, "/api/admin/users", {
+        host,
+        token: sessionToken("user_owner"),
+      });
+      expect(ownerAdminList.status).toBe(200);
     } finally {
       sql(`UPDATE users SET is_admin = 0 WHERE id = '${ids.alice}'`);
+      sql(`UPDATE users SET is_admin = 1 WHERE id = '${ids.owner}'`);
     }
   });
 
@@ -684,6 +719,398 @@ describe("hosted Clerk GitHub authentication (T02 T03 T04 T06)", () => {
     const ownerMe = await request(worker, "/api/me", { host, token: ownerToken });
     expect(ownerMe.status).toBe(200);
     expect(ownerMe.json).toMatchObject({ id: ids.owner, isAdmin: true });
+  });
+
+  it("limits hosted administration to the Owner and reports account usage", async () => {
+    if (!worker) throw new Error("worker missing");
+    const ts = Date.now();
+    sql(
+      `INSERT INTO hosted_publications (id, owner, target_type, target_id, slug, source, created_at, updated_at)
+       VALUES ('pub-orphan-admin-test', '${ids.alice}', 'file', 'missing-admin-test-file', 'orphan-admin-test', 'direct', ${ts}, ${ts}),
+              ('pub-stale-inherited-admin-test', '${ids.alice}', 'file', 'missing-inherited-admin-test-file', 'stale-inherited-admin-test', 'inherited', ${ts}, ${ts})`,
+    );
+    const baselineList = await request(worker, "/api/admin/users", {
+      host,
+      token: sessionToken("user_owner"),
+    });
+    expect(baselineList.status).toBe(200);
+    const baselineUsers = (baselineList.json as { users: Array<Record<string, unknown>> }).users;
+    const baselineAlice = baselineUsers.find((user) => user.id === ids.alice);
+    if (!baselineAlice) throw new Error("Alice missing from hosted admin inventory");
+    expect(baselineAlice.publicationCount).toBe(0);
+    expect(baselineUsers.find((user) => user.id === ids.owner)?.isAdmin).toBe(true);
+
+    const created = await request(worker, "/api/files", {
+      method: "POST",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+      body: { name: "Published admin inventory note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const saved = await request(worker, `/api/files/${fileId}`, {
+      method: "PUT",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({
+        kind: "notes",
+        format: "markdown-v1",
+        source: "# Published admin inventory note\n\nVisible to readers.",
+      }),
+    });
+    expect(saved.status).toBe(200);
+    const published = await request(worker, `/api/files/${fileId}/publication`, {
+      method: "PUT",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+      body: {},
+    });
+    expect(published.status).toBe(200);
+
+    const memberList = await request(worker, "/api/admin/users", {
+      host,
+      token: sessionToken("user_alice"),
+    });
+    expect(memberList.status).toBe(403);
+    const memberSuspend = await request(worker, `/api/admin/users/${ids.bob}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+      body: { disabled: true },
+    });
+    expect(memberSuspend.status).toBe(403);
+    const memberPromote = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+      body: { isAdmin: true },
+    });
+    expect(memberPromote.status).toBe(403);
+    const ownerRoleChange = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { isAdmin: false },
+    });
+    expect(ownerRoleChange.status).toBe(403);
+    expect(
+      sqlRows<{ is_admin: number }>(`SELECT is_admin FROM users WHERE id = '${ids.alice}'`)[0]
+        ?.is_admin,
+    ).toBe(0);
+
+    const legacyPatch = await request(worker, `/api/admin/users/${ids.legacyAdmin}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { firstName: "Changed legacy admin", disabled: true },
+    });
+    expect(legacyPatch.status).toBe(404);
+    expect(
+      sqlRows<{ first_name: string; disabled: number }>(
+        `SELECT first_name, disabled FROM users WHERE id = '${ids.legacyAdmin}'`,
+      )[0],
+    ).toEqual({ first_name: "Hosted", disabled: 0 });
+
+    const ownerDelete = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "DELETE",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+    });
+    expect(ownerDelete.status).toBe(403);
+
+    const ownerList = await request(worker, "/api/admin/users", {
+      host,
+      token: sessionToken("user_owner"),
+    });
+    expect(ownerList.status).toBe(200);
+    const listed = (ownerList.json as { users: Array<Record<string, unknown>> }).users;
+    expect(listed.find((user) => user.id === ids.alice)).toMatchObject({
+      githubLogin: "alice-notes",
+      username: "alice-notes",
+      avatarUrl: "https://avatars.githubusercontent.com/u/2001",
+      fileCount: expect.any(Number),
+      publicationCount: Number(baselineAlice.publicationCount) + 1,
+      storageBytes: expect.any(Number),
+      lastLoginAt: expect.any(Number),
+    });
+    const aliceAfter = listed.find((user) => user.id === ids.alice);
+    expect(aliceAfter?.fileCount).toBe(Number(baselineAlice.fileCount) + 1);
+    expect(aliceAfter?.publicationCount).toBe(Number(baselineAlice.publicationCount) + 1);
+    expect(Number(aliceAfter?.storageBytes)).toBeGreaterThan(Number(baselineAlice.storageBytes));
+    expect(listed.find((user) => user.id === ids.bob)).toMatchObject({
+      fileCount: 0,
+      publicationCount: 0,
+      storageBytes: 0,
+    });
+
+    const selfSuspend = await request(worker, `/api/admin/users/${ids.owner}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { disabled: true },
+    });
+    expect(selfSuspend.status).toBe(400);
+
+    const suspend = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { disabled: true },
+    });
+    expect(suspend.status).toBe(200);
+    const existingSession = await request(worker, "/api/me", {
+      host,
+      token: sessionToken("user_alice"),
+    });
+    expect(existingSession.status).toBe(401);
+
+    const restore = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { disabled: false },
+    });
+    expect(restore.status).toBe(200);
+    expect(
+      (await request(worker, "/api/me", { host, token: sessionToken("user_alice") })).status,
+    ).toBe(200);
+  });
+
+  it("revalidates a warmed workspace thumbnail URL across suspension", async () => {
+    if (!worker) throw new Error("worker missing");
+    const created = await request(worker, "/api/files", {
+      method: "POST",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+      body: { name: "Suspend thumb", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const thumbBody = "<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+    const putThumb = await request(worker, `/api/files/${fileId}/thumb`, {
+      method: "PUT",
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin, "content-type": "image/svg+xml" },
+      body: thumbBody,
+    });
+    expect(putThumb.status).toBe(200);
+    const thumbUrl = `/api/files/${fileId}/thumb?v=${putThumb.headers.etag ?? "1"}`;
+    const warm = await request(worker, thumbUrl, {
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+    });
+    expect(warm.status).toBe(200);
+    expect(warm.body).toBe(thumbBody);
+    expect(String(warm.headers["cache-control"] ?? "")).toContain("no-store");
+
+    const inventoryBefore = await request(worker, "/api/admin/users", {
+      host,
+      token: sessionToken("user_owner"),
+    });
+    const beforeBytes = Number(
+      (inventoryBefore.json as { users: Array<{ id: string; storageBytes: number }> }).users.find(
+        (user) => user.id === ids.alice,
+      )?.storageBytes,
+    );
+
+    const suspend = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { disabled: true },
+    });
+    expect(suspend.status).toBe(200);
+    // Same URL, same browser/session token: warmed cache must not bypass the
+    // suspension check.
+    const denied = await request(worker, thumbUrl, {
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+    });
+    expect(denied.status).toBe(401);
+
+    const inventorySuspended = await request(worker, "/api/admin/users", {
+      host,
+      token: sessionToken("user_owner"),
+    });
+    expect(
+      (
+        inventorySuspended.json as { users: Array<{ id: string; storageBytes: number }> }
+      ).users.find((user) => user.id === ids.alice)?.storageBytes,
+    ).toBe(beforeBytes);
+
+    const restore = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: sessionToken("user_owner"),
+      headers: { origin },
+      body: { disabled: false },
+    });
+    expect(restore.status).toBe(200);
+    const allowed = await request(worker, thumbUrl, {
+      host,
+      token: sessionToken("user_alice"),
+      headers: { origin },
+    });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toBe(thumbBody);
+  });
+
+  // Proposed #25 HTTP contract: confirmed self-delete/recovery use
+  // POST /api/me/deletion and POST /api/me/deletion/recover; Owner-managed
+  // deletion uses POST /api/admin/users/:id/deletion. The immediate admin
+  // DELETE endpoint remains forbidden as asserted above.
+  it("requests and recovers deletion only for the verified member while preserving suspension", async () => {
+    if (!worker) throw new Error("worker missing");
+    const aliceToken = sessionToken("user_alice");
+    const bobToken = sessionToken("user_bob");
+    const ownerToken = sessionToken("user_owner");
+
+    const created = await request(worker, "/api/files", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: { name: "Account deletion note", kind: "notes" },
+    });
+    expect(created.status).toBe(200);
+    const fileId = (created.json as { id: string }).id;
+    const saved = await request(worker, `/api/files/${fileId}`, {
+      method: "PUT",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: {
+        kind: "notes",
+        format: "markdown-v1",
+        source: "# Account deletion note\n\nThis should disappear while deletion is pending.",
+      },
+    });
+    expect(saved.status).toBe(200);
+    const published = await request(worker, `/api/files/${fileId}/publication`, {
+      method: "PUT",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: {},
+    });
+    expect(published.status).toBe(200);
+    expect((await request(worker, "/alice-notes/account-deletion-note", { host })).status).toBe(
+      200,
+    );
+
+    const unconfirmed = await request(worker, "/api/me/deletion", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+    });
+    expect(unconfirmed.status).toBe(400);
+
+    const deletion = await request(worker, "/api/me/deletion", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(deletion.status).toBe(202);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(401);
+    expect((await request(worker, "/alice-notes/account-deletion-note", { host })).status).toBe(
+      404,
+    );
+
+    const bobRecovery = await request(worker, "/api/me/deletion/recover", {
+      method: "POST",
+      host,
+      token: bobToken,
+      headers: { origin },
+    });
+    expect(bobRecovery.status).toBe(409);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(401);
+
+    const suspended = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { disabled: true },
+    });
+    expect(suspended.status).toBe(200);
+    const recovered = await request(worker, "/api/me/deletion/recover", {
+      method: "POST",
+      host,
+      token: aliceToken,
+      headers: { origin },
+    });
+    expect(recovered.status).toBe(200);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(401);
+
+    const restored = await request(worker, `/api/admin/users/${ids.alice}`, {
+      method: "PATCH",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { disabled: false },
+    });
+    expect(restored.status).toBe(200);
+    expect((await request(worker, "/api/me", { host, token: aliceToken })).status).toBe(200);
+    expect((await request(worker, "/alice-notes/account-deletion-note", { host })).status).toBe(
+      200,
+    );
+  });
+
+  it("allows confirmed Owner-managed deletion but protects the Owner and forbids member management", async () => {
+    if (!worker) throw new Error("worker missing");
+    const ownerToken = sessionToken("user_owner");
+    const bobToken = sessionToken("user_bob");
+
+    const memberManaged = await request(worker, `/api/admin/users/${ids.bob}/deletion`, {
+      method: "POST",
+      host,
+      token: bobToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(memberManaged.status).toBe(403);
+    expect((await request(worker, "/api/me", { host, token: bobToken })).status).toBe(200);
+
+    const ownerDeletion = await request(worker, `/api/admin/users/${ids.alice}/deletion`, {
+      method: "POST",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(ownerDeletion.status).toBe(202);
+    expect(
+      (await request(worker, "/api/me", { host, token: sessionToken("user_alice") })).status,
+    ).toBe(401);
+
+    const protectedOwner = await request(worker, `/api/admin/users/${ids.owner}/deletion`, {
+      method: "POST",
+      host,
+      token: ownerToken,
+      headers: { origin },
+      body: { confirm: true },
+    });
+    expect(protectedOwner.status).toBe(400);
+    expect((await request(worker, "/api/me", { host, token: ownerToken })).status).toBe(200);
   });
 
   it("rejects unlinked GitHub identities while registration is closed", async () => {

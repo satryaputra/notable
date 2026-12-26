@@ -206,6 +206,7 @@ function FileSession({ id }: { id: string }) {
       // refetch of the active file on every save.
       qc.invalidateQueries({ queryKey: ["files", "list"] });
       qc.invalidateQueries({ queryKey: ["folders", "list"] });
+      qc.invalidateQueries({ queryKey: keys.me });
       return { version: m.version };
     },
     [id, qc],
@@ -219,6 +220,7 @@ function FileSession({ id }: { id: string }) {
   const onThumbSaved = useCallback(() => {
     qc.invalidateQueries({ queryKey: ["files", "list"] });
     qc.invalidateQueries({ queryKey: ["folders", "list"] });
+    qc.invalidateQueries({ queryKey: keys.me });
   }, [qc]);
 
   // Back returns to the file's folder with the file selected so the

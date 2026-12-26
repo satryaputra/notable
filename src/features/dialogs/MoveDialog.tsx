@@ -23,6 +23,7 @@ import { useFolders } from "@/data/folders";
 import { descendantFolderIds, folderPathLabel, resolveItems } from "@/features/actions/itemCache";
 import { useRecentDestinations } from "@/features/actions/recentDestinations";
 import { useItemActions } from "@/features/actions/useItemActions";
+import { VisibilityBadge, visibilityDescription } from "@/features/collection/VisibilityBadge";
 import type { FolderMeta, ItemRef } from "@/lib/api/client";
 import { fuzzyFilter } from "@/lib/commands/fuzzy";
 import { isMacPlatform } from "@/lib/commands/keymap";
@@ -340,6 +341,7 @@ export function MoveDialog({ items, onClose }: { items: ItemRef[]; onClose: () =
               );
             }
             const active = r.key === hlKey;
+            const folder = r.id ? all.find((item) => item.id === r.id) : undefined;
             return (
               <div
                 key={r.key}
@@ -347,6 +349,14 @@ export function MoveDialog({ items, onClose }: { items: ItemRef[]; onClose: () =
                 role="option"
                 aria-selected={active}
                 aria-disabled={r.disabled}
+                aria-label={
+                  folder
+                    ? `${r.name}. ${visibilityDescription(
+                        folder.visibility ?? "private",
+                        folder.visibilityGrant?.folderName,
+                      )}`
+                    : r.name
+                }
                 tabIndex={-1}
                 onMouseEnter={() => !r.disabled && setHighlight(r.key)}
                 onClick={() => !r.disabled && setHighlight(r.key)}
@@ -392,6 +402,13 @@ export function MoveDialog({ items, onClose }: { items: ItemRef[]; onClose: () =
                   />
                 )}
                 <span className={cn("truncate", active && "font-medium")}>{r.name}</span>
+                {folder ? (
+                  <VisibilityBadge
+                    access={folder.visibility ?? "private"}
+                    grantingFolder={folder.visibilityGrant?.folderName}
+                    tabbable={false}
+                  />
+                ) : null}
                 {r.current ? (
                   <span className="ml-auto text-[11px] text-muted-foreground">current</span>
                 ) : r.hint ? (

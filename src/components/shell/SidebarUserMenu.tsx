@@ -3,6 +3,8 @@
 
 import {
   ArrowDown01Icon,
+  Copy01Icon,
+  LinkSquare02Icon,
   Logout03Icon,
   Moon02Icon,
   Settings02Icon,
@@ -20,7 +22,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useLogout } from "@/data/auth";
+import { useLogout, useMe } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import type { User } from "@/lib/api/client";
 import { useTheme } from "@/lib/theme";
 import { userDisplayName } from "@/lib/user";
@@ -31,6 +34,11 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
   const hostedSignOut = useHostedSignOut();
   const { resolved, toggle } = useTheme();
   const name = userDisplayName(user);
+  const me = useMe();
+  const config = usePublicConfig();
+  const username = me.data?.username ?? null;
+  const profilePath = username ? `/${username}` : null;
+  const hostedProfile = config.data?.mode === "hosted" && Boolean(profilePath);
 
   async function signOut() {
     let clerkSignOutFailed = false;
@@ -59,7 +67,7 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
         aria-label={`Account menu for ${name}`}
         className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-sidebar-accent"
       >
-        <AccountAvatar id={user.id} />
+        <AccountAvatar user={user} />
         <span className="min-w-0 truncate text-sm font-medium text-foreground">{name}</span>
         <HugeiconsIcon
           icon={ArrowDown01Icon}
@@ -71,10 +79,34 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
         <DropdownMenuLabel>
           <div className="flex flex-col gap-0.5">
             <span className="truncate text-sm font-medium text-foreground">{name}</span>
-            <span className="truncate text-[0.6875rem] text-muted-foreground">{user.email}</span>
+            {user.username ? null : (
+              <span className="truncate text-[0.6875rem] text-muted-foreground">{user.email}</span>
+            )}
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {hostedProfile && profilePath ? (
+          <>
+            <DropdownMenuItem
+              onClick={() => {
+                onNavigate?.();
+                window.open(profilePath, "_blank", "noopener,noreferrer");
+              }}
+            >
+              <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={2} />
+              View public profile
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => {
+                onNavigate?.();
+                void navigator.clipboard.writeText(`${window.location.origin}${profilePath}`);
+              }}
+            >
+              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+              Copy profile link
+            </DropdownMenuItem>
+          </>
+        ) : null}
         <DropdownMenuItem
           onClick={() => {
             onNavigate?.();
@@ -98,7 +130,17 @@ export function SidebarUserMenu({ user, onNavigate }: { user: User; onNavigate?:
   );
 }
 
-function AccountAvatar({ id }: { id: string }) {
+function AccountAvatar({ user }: { user: User }) {
+  if (user.avatarUrl) {
+    return (
+      <img
+        src={user.avatarUrl}
+        alt="GitHub avatar"
+        className="size-7 shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+  const id = user.id;
   const colours = ["#7850c4", "#b188eb", "#dabafa", "#ffdaac"];
   const paths = colours.map(() => "");
   for (let i = 0; i < 256; i++) {

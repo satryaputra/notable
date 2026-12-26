@@ -15,6 +15,17 @@ import { errorResponse, jsonResponse } from "../lib/responses";
 import { requireSession } from "../middleware/auth";
 import { parseJsonOrEmpty } from "../middleware/body";
 import type { AppEnv } from "../middleware/types";
+import {
+  findPublication,
+  makeNotePrivate,
+  PublicationError,
+  switchPublicToShare,
+} from "../services/publication";
+import { makeFolderPrivate } from "../services/publication-folder";
+import {
+  publishedCoveringFolderNames,
+  targetCoveredByPublishedFolder,
+} from "../services/publication-inherit";
 import { loadShareAccess } from "../services/share-access";
 import { rotateShare } from "../services/share-cascade";
 import { type CreateShareBody, createShareRow } from "../services/share-create";
@@ -102,11 +113,15 @@ sharesRoot.post("/:token/rotate", async (c) => {
   // shares CAN — rotating gives the user a fresh URL with the same
   // settings without forcing them to recreate the share from scratch.
   if (row.revoked_at) return errorResponse(410, "share is revoked");
-  const fresh = await rotateShare(c.env, owner, row);
-  return jsonResponse({
-    old: { token: row.token },
-    new: rowToSharePublic(fresh),
-  });
+  try {
+    const fresh = await rotateShare(c.env, owner, row);
+    return jsonResponse({
+      old: { token: row.token },
+      new: rowToSharePublic(fresh),
+    });
+  } catch {
+    return errorResponse(409, "share could not be rotated");
+  }
 });
 
 sharesRoot.delete("/:token", async (c) => {
@@ -127,10 +142,11 @@ async function privateBlockedResponse(
   if (!state)
     return errorResponse(404, targetType === "file" ? "file not found" : "folder not found");
   if (!state.canMakePrivate) {
-    const names = state.inherited.map((g) => g.folderName).join(", ");
+    const published = await publishedCoveringFolderNames(env, owner, targetType, targetId);
+    const names = [...published, ...state.inherited.map((g) => g.folderName)].join(", ");
     return jsonResponse(
       {
-        error: `This item is still available through ${names}. Move it out of that folder to make it Private.`,
+        error: `This item is still available through ${names || "a parent folder"}. Move it out of that folder to make it Private.`,
         inherited: state.inherited,
         access: state.access,
         canMakePrivate: false,
@@ -138,7 +154,34 @@ async function privateBlockedResponse(
       { status: 409 },
     );
   }
-  await sharesRepo.revokeAllForTarget(env, owner, targetType, targetId);
+  if (targetType === "file") {
+    if (await targetCoveredByPublishedFolder(env, owner, "file", targetId)) {
+      const stateNow = await loadShareAccess(env, owner, targetType, targetId);
+      const names = stateNow?.inherited.map((g) => g.folderName).join(", ") || "a parent folder";
+      return jsonResponse(
+        {
+          error: `This item is still available through ${names}. Move it out of that folder to make it Private.`,
+          inherited: stateNow?.inherited ?? [],
+          access: stateNow?.access ?? "public",
+          canMakePrivate: false,
+        },
+        { status: 409 },
+      );
+    }
+    try {
+      await makeNotePrivate(env, owner, targetId);
+    } catch (error) {
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+  } else {
+    try {
+      await makeFolderPrivate(env, owner, targetId);
+    } catch (error) {
+      if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+      throw error;
+    }
+  }
   return jsonResponse({ ok: true, access: "private" });
 }
 
@@ -166,8 +209,43 @@ fileSharesNested.post("/", async (c) => {
   if (!row) return errorResponse(404, "file not found");
   const body = await parseJsonOrEmpty<CreateShareBody>(c);
   if (body.permission === "write") return errorResponse(400, "shares are read-only");
-  const created = await createShareRow(c.env, owner, "file", fileId, body);
-  return jsonResponse(rowToSharePublic(created));
+  const ancestorBlocked =
+    "This item is still available through a parent folder. Move it out of that folder to share it.";
+  try {
+    const publication = await findPublication(c.env, owner, "file", fileId);
+    // Inherited Public can return access "public" with no publication row for
+    // this file, and a direct publication is not enough to make a file
+    // shareable while a live published ancestor still grants Public access.
+    // Refuse before issuing any token, and guard the switch commit.
+    if (
+      publication?.source === "inherited" ||
+      (await targetCoveredByPublishedFolder(c.env, owner, "file", fileId))
+    ) {
+      return errorResponse(409, ancestorBlocked);
+    }
+    const created = publication
+      ? await switchPublicToShare(c.env, owner, fileId, body)
+      : await createShareRow(c.env, owner, "file", fileId, body);
+    return jsonResponse(rowToSharePublic(created));
+  } catch (error) {
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    if (await targetCoveredByPublishedFolder(c.env, owner, "file", fileId)) {
+      return errorResponse(409, ancestorBlocked);
+    }
+    const publication = await findPublication(c.env, owner, "file", fileId);
+    if (publication) {
+      try {
+        const created = await switchPublicToShare(c.env, owner, fileId, body);
+        return jsonResponse(rowToSharePublic(created));
+      } catch (retryError) {
+        if (retryError instanceof PublicationError) {
+          return errorResponse(retryError.status, retryError.message);
+        }
+        throw retryError;
+      }
+    }
+    throw error;
+  }
 });
 
 fileSharesNested.delete("/", async (c) => {
@@ -211,8 +289,29 @@ folderSharesNested.post("/", async (c) => {
   }
   const body = await parseJsonOrEmpty<CreateShareBody>(c);
   if (body.permission === "write") return errorResponse(400, "shares are read-only");
-  const created = await createShareRow(c.env, owner, "folder", folderId, body);
-  return jsonResponse(rowToSharePublic(created));
+  try {
+    const publication = await findPublication(c.env, owner, "folder", folderId);
+    if (
+      publication?.source === "inherited" ||
+      (await targetCoveredByPublishedFolder(c.env, owner, "folder", folderId))
+    ) {
+      return errorResponse(
+        409,
+        "This folder is still available through a parent folder. Move it out of that folder to share it.",
+      );
+    }
+    let created: ShareRow;
+    if (publication) {
+      const { switchFolderPublicToShare } = await import("../services/publication-folder");
+      created = await switchFolderPublicToShare(c.env, owner, folderId, body);
+    } else {
+      created = await createShareRow(c.env, owner, "folder", folderId, body);
+    }
+    return jsonResponse(rowToSharePublic(created));
+  } catch (error) {
+    if (error instanceof PublicationError) return errorResponse(error.status, error.message);
+    throw error;
+  }
 });
 
 folderSharesNested.delete("/", async (c) => {

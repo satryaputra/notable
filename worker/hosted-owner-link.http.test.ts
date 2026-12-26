@@ -6,11 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
+import { legacyNotesBlob, legacyPasswordHash, seedLegacyWorkspace } from "./test/legacy-seed";
 
 // Local migration rehearsal for Owner identity linking (T05, T06, T18).
-// Seeds a self-hosted workspace, applies additive D1 migrations, links
-// twice with registration closed, then proves the same Owner ID opens the
-// original content. Tokens are minted locally; Clerk is a local mock.
+// Seeds a faithful pre-migration self-hosted workspace on the historical
+// 0000-0005 schema, applies the remaining additive D1 migrations, then runs
+// the current Worker before linking twice with registration closed and
+// proving the same Owner ID opens the original content. Tokens are minted
+// locally; Clerk is a local mock.
 
 const ROOT = process.cwd();
 const WRANGLER_BIN = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -488,6 +491,73 @@ beforeAll(async () => {
     ].join("\n"),
   );
 
+  // Seed faithful historical self-hosted data on migrations 0000-0005.
+  // The current Worker cannot write to that schema (0020 adds
+  // `files.committed_key`), so D1 rows use only historical columns and the
+  // current Worker boots only after all migrations have been applied.
+  applyMigrations();
+  const ts = Date.now();
+  ownerId = "owner-link-legacy-owner";
+  folderId = "owner-link-project";
+  fileId = "owner-link-note";
+  trashedFileId = "owner-link-trashed-note";
+  shareToken = "owner-link-keep-share";
+  passwordHash = legacyPasswordHash(ADMIN_PASSWORD);
+  content = "# Original owner note\n\nKeep this content after linking.";
+  const trashedContent = "# Trashed note\n";
+  const tagId = "owner-link-keep-tag";
+
+  seedLegacyWorkspace(
+    sqlRows,
+    {
+      users: [
+        {
+          id: ownerId,
+          email: ADMIN_EMAIL,
+          passwordHash,
+          isAdmin: true,
+        },
+      ],
+      folders: [{ id: folderId, owner: ownerId, parentId: null, name: "Owner Project" }],
+      files: [
+        {
+          id: fileId,
+          owner: ownerId,
+          folderId,
+          name: "Owner Note",
+          kind: "notes",
+          sizeBytes: Buffer.byteLength(legacyNotesBlob(content)),
+        },
+        {
+          id: trashedFileId,
+          owner: ownerId,
+          folderId: null,
+          name: "Trashed Note",
+          kind: "notes",
+          sizeBytes: Buffer.byteLength(legacyNotesBlob(trashedContent)),
+          deletedAt: ts - 60_000,
+        },
+      ],
+      tags: [{ id: tagId, owner: ownerId, name: "keep-tag" }],
+      taggings: [{ tagId, targetType: "file", targetId: fileId, owner: ownerId }],
+      shares: [
+        {
+          token: shareToken,
+          owner: ownerId,
+          targetType: "file",
+          targetId: fileId,
+          permission: "read",
+          allowDownload: true,
+          label: "owner-keep",
+          expiresAt: null,
+          revokedAt: null,
+        },
+      ],
+    },
+    ts,
+  );
+
+  copyMigrations(Number.MAX_SAFE_INTEGER);
   applyMigrations();
   worker = await startSelfHostedWorker();
 
@@ -496,44 +566,21 @@ beforeAll(async () => {
     body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
   });
   expect(login.status).toBe(200);
+  expect((login.json as { id: string }).id).toBe(ownerId);
   const setCookie = login.headers["set-cookie"];
   const first = Array.isArray(setCookie) ? setCookie[0] : setCookie;
   cookie = (first ?? "").split(";")[0];
-  ownerId = (login.json as { id: string }).id;
-  passwordHash =
-    sqlRows<{ password_hash: string }>("SELECT password_hash FROM users LIMIT 1")[0]
-      ?.password_hash ?? "";
-  expect(passwordHash.length).toBeGreaterThan(10);
+  expect(
+    sqlRows<{ password_hash: string }>("SELECT password_hash FROM users LIMIT 1")[0]?.password_hash,
+  ).toBe(passwordHash);
 
-  const createdFolder = await request(worker, "/api/folders", {
-    method: "POST",
-    cookie,
-    body: { name: "Owner Project" },
-  });
-  expect(createdFolder.status).toBe(200);
-  folderId = (createdFolder.json as { id: string }).id;
-
-  const createdFile = await request(worker, "/api/files", {
-    method: "POST",
-    cookie,
-    body: { name: "Owner Note", kind: "notes", folderId },
-  });
-  expect(createdFile.status).toBe(200);
-  fileId = (createdFile.json as { id: string }).id;
-  content = "# Original owner note\n\nKeep this content after linking.";
+  // Restore the historical canonical note blob through the upgraded Worker.
   const saved = await request(worker, `/api/files/${fileId}`, {
     method: "PUT",
     cookie,
     body: { kind: "notes", format: "markdown-v1", source: content },
   });
   expect(saved.status).toBe(200);
-
-  const tagged = await request(worker, `/api/files/${fileId}/tags`, {
-    method: "PUT",
-    cookie,
-    body: { tags: ["keep-tag"] },
-  });
-  expect(tagged.status).toBe(200);
 
   const image = Buffer.from(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
@@ -548,32 +595,12 @@ beforeAll(async () => {
   expect(uploaded.status).toBe(200);
   attachmentId = (uploaded.json as { id: string }).id;
 
-  const share = await request(worker, `/api/files/${fileId}/shares`, {
-    method: "POST",
-    cookie,
-    body: { allowDownload: true, label: "owner-keep" },
-  });
-  expect(share.status).toBe(200);
-  shareToken = (share.json as { token: string }).token;
-
-  const trashed = await request(worker, "/api/files", {
-    method: "POST",
-    cookie,
-    body: { name: "Trashed Note", kind: "notes" },
-  });
-  expect(trashed.status).toBe(200);
-  trashedFileId = (trashed.json as { id: string }).id;
-  const trash = await request(worker, "/api/items/trash", {
-    method: "POST",
-    cookie,
-    body: { items: [{ type: "file", id: trashedFileId }] },
-  });
-  expect(trash.status).toBe(200);
+  const shared = await request(worker, `/api/share/${shareToken}`);
+  expect(shared.status).toBe(200);
 
   await worker.stop();
   worker = null;
 
-  copyMigrations(Number.MAX_SAFE_INTEGER);
   applyMigrations();
   await startClerkApi();
   accounts.set(OWNER_CLERK_ID, {

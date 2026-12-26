@@ -68,7 +68,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useMe } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import { useFolders } from "@/data/folders";
+import { useShareAccess } from "@/data/shares";
 import { folderPath } from "@/features/folders/FolderTree";
 import type { FileKind } from "@/lib/api/client";
 import { expiresPhrase } from "@/lib/format";
@@ -359,6 +361,7 @@ export function EditorHeader(props: EditorHeaderProps) {
           </nav>
 
           {isVisitor ? null : <SaveControl bridge={bridge} version={file.version} />}
+          {isVisitor ? null : <PublicStatus fileId={file.id} kind={file.kind} />}
 
           {isVisitor ? <VisitorChip visitor={visitor} /> : null}
         </div>
@@ -750,6 +753,30 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
       />
       <span className="hidden sm:inline">Saved</span>
     </output>
+  );
+}
+
+function PublicStatus({ fileId, kind }: { fileId: string; kind: FileKind }) {
+  const config = usePublicConfig();
+  const access = useShareAccess(
+    "file",
+    fileId,
+    config.data?.mode === "hosted" &&
+      (kind === "notes" ||
+        kind === "excalidraw" ||
+        kind === "drawio" ||
+        kind === "static-site" ||
+        kind === "file"),
+  );
+  if (access.data?.access !== "public") return null;
+  return (
+    <span
+      data-testid="editor-public-status"
+      className="hidden shrink-0 items-center rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground sm:inline-flex"
+      title="This item is Public. Autosave updates the live page."
+    >
+      Public
+    </span>
   );
 }
 

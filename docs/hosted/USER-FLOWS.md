@@ -17,8 +17,8 @@
 - Use the GitHub avatar and add **View public profile** and **Copy profile link** to the hosted user menu. Open the profile preview in a new tab. Only its owner sees **Edit profile layout**, which returns to the Public tab.
 - Keep Files ordered as **All files**, **Starred**, **Shared**, **Public**, **Trash** in hosted mode. All files includes all live items regardless of access. Shared lists active token shares. Public lists publications and provides public pinning and manual ordering. Keep private workspace pins and sorting independent.
 - Private items have no badge. A link marks Share and a globe marks Public. Indicate inherited access with an accessible explanation identifying the granting folder. Show Public status in the editor while autosaving.
-- Hosted Settings displays storage, file count and folder count. Show a dashboard warning at 80% storage and explain how to reclaim space. Replace password management with hosted account controls, including deletion confirmation and recovery information.
-- Only the hosted Owner sees administration. Show avatar, username, usage, files, publication count, last login, aggregate storage and actions to suspend, restore or delete a member. Do not offer hosted invites or promotion to admin. Keep self-hosted admin and invites unchanged.
+- Hosted Settings displays storage, file count and folder count. Show a dashboard warning at 80% storage and explain how to reclaim space. Replace password management with hosted account controls, including explicit deletion confirmation, immediate access withdrawal, and the recovery deadline. Provide `/account-recovery` so the same verified GitHub identity can recover through the exact 30-day deadline; recovery does not lift a separate suspension.
+- Only the hosted Owner sees administration. Show avatar, username, usage, files, publication count, last login, aggregate storage and actions to suspend, restore or request deletion of a member. Confirm Owner-managed deletion separately from the legacy immediate-delete route. Do not offer hosted invites or promotion to admin. Keep self-hosted admin and invites unchanged.
 
 ## Changing visibility
 

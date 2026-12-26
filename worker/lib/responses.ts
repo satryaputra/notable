@@ -9,6 +9,7 @@
 import { zipSync } from "fflate";
 import { isStaticSiteBlob, r2StaticSiteAssetKey } from "../services/static-site";
 import type { FileBlob, FileKind, FileRow } from "../types";
+import { newId } from "./crypto";
 import { assertNever } from "./util";
 
 export function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -94,7 +95,7 @@ export async function streamFileResponse(
       { headers: fileHeaders(row, opts.includeFolderId) },
     );
   }
-  const obj = await env.R2.get(r2FileKey(row.id));
+  const obj = await readCommittedBlob(env, row);
   if (!obj) return errorResponse(404, "file blob missing in R2");
   const headers: Record<string, string> = {
     "content-type": "application/json; charset=utf-8",
@@ -310,6 +311,70 @@ export async function streamRawFile(
 // product vocabulary; the storage layout is unchanged.
 export function r2FileKey(id: string): string {
   return `scenes/${id}.json`;
+}
+// Unique, immutable committed blob for one save. A save writes this key
+// before advancing the D1 row and records it in `files.committed_key` in the
+// same CAS commit. Because each attempt gets a fresh key, a failed staging
+// cleanup cannot block subsequent saves; because the row points at the exact
+// object, readers never serve a stale canonical mirror.
+export function stagedCommittedBlobKey(id: string, nonce = newId()): string {
+  return `committed/${id}/${nonce}.json`;
+}
+export function committedBlobPrefix(id: string): string {
+  return `committed/${id}/`;
+}
+export function thumbRecoveryPrefix(id: string): string {
+  return `write-recover/thumbs/${id}/`;
+}
+// Authoritative blob read for a row. A row with `committed_key` reads ONLY
+// that exact object — a missing key must never fall back to a stale canonical
+// mirror. Legacy rows without a pointer (uploads, static-site manifests,
+// pre-migration saves) still read the canonical `scenes/{id}.json` object.
+export async function readCommittedBlob(
+  env: { R2: R2Bucket },
+  row: { id: string; committed_key?: string | null },
+): Promise<R2ObjectBody | null> {
+  if (row.committed_key) return await env.R2.get(row.committed_key);
+  return await env.R2.get(r2FileKey(row.id));
+}
+// Delete every object under an R2 prefix in bounded batches. Used for
+// complete cleanup of committed blobs and thumbnail recovery snapshots on
+// purge and account deletion — never on live saves, where a prefix sweep
+// could delete another in-flight save's staged or committed blob.
+// List, delete and pagination failures propagate so the caller can retry.
+export async function deleteKeysWithPrefix(
+  env: { R2: R2Bucket },
+  prefix: string,
+  keep: readonly string[] = [],
+): Promise<string[]> {
+  const keepSet = new Set(keep);
+  const deleted: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.R2.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+    const keys = page.objects
+      .map((obj: { key: string }) => obj.key)
+      .filter((key) => !keepSet.has(key));
+    for (let i = 0; i < keys.length; i += 1000) {
+      const batch = keys.slice(i, i + 1000);
+      await env.R2.delete(batch);
+      deleted.push(...batch);
+    }
+    if (page.truncated) {
+      if (!page.cursor) throw new Error(`R2 listing did not return a cursor for ${prefix}`);
+      cursor = page.cursor;
+    } else {
+      cursor = undefined;
+    }
+  } while (cursor);
+  return deleted;
+}
+export async function deleteCommittedBlobs(
+  env: { R2: R2Bucket },
+  id: string,
+  keep: readonly string[] = [],
+): Promise<void> {
+  await deleteKeysWithPrefix(env, committedBlobPrefix(id), keep);
 }
 export function r2ThumbKey(id: string): string {
   return `thumbs/${id}.svg`;

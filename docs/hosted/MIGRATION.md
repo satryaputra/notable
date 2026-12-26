@@ -23,11 +23,18 @@ The hosted Owner must land in the existing workspace after the first GitHub logi
 
 ## 3. Switch identity without moving content
 
-- [ ] The current deployment workflow applies remote D1 migrations before deploying the Worker. Ship compatible additions first. Preserve legacy credentials for self-hosting and reject them at the hosted API. Do not delete the original user or recreate the workspace.
+- [ ] After verifying the backup and receiving Owner approval, apply compatible D1 additions manually and verify the migration ledger. The hosted workflow never runs migrations. Preserve legacy credentials for self-hosting and reject them at the hosted API. Do not delete the original user or recreate the workspace.
 - [ ] Reserve satryaputra and the route namespace before accepting any general claim. Bind the configured, independently verified GitHub provider ID and authenticated Clerk subject to exactly the original D1 user in an idempotent operation. Retain owner privileges. Abort on collisions, mismatches or an ambiguous account.
 - [ ] Keep registration closed to other new accounts. Confirm hosted password and invite endpoints cannot establish sessions. Ignore old local session cookies on hosted requests.
 - [ ] Keep legacy tokens readable under their existing expiry and download policy. Enforce read-only at the server and convert stored write grants without issuing replacement URLs. Preserve all older valid links until explicit replacement, revocation or expiry.
 - [ ] Confirm the database still references the original R2 objects. No bulk move or file rewrite is required for the authentication change.
+
+### Manual hosted release
+
+- Configure the production environment to allow only the main branch and require Owner review. Keep bypass disabled. Check the active workflow revision before merging. An older workflow may still deploy on push.
+- Provide `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `HOSTED_CLERK_PUBLISHABLE_KEY`, `HOSTED_CLERK_SECRET_KEY`, `HOSTED_CLERK_ISSUER` and `HOSTED_OWNER_GITHUB_ID` through GitHub Actions secrets. Use a verified numeric GitHub provider ID. The optional `HOSTED_CLERK_JWT_KEY` must match the production instance. Verify any pre-existing key too, since omitted Worker secrets persist.
+- Dispatch Deploy (hosted production) on main with the full current commit SHA. Confirm the restored backup, closed registration and completed manual migrations only after verifying each. Review the workflow run and SHA before approving the production job. If main moves, revalidate the new commit before dispatching again.
+- Keep registration closed throughout verification. The self-hosted `pnpm deploy:production` command targets the same Worker and must stay out of this flow.
 
 ## 4. Verify and open
 

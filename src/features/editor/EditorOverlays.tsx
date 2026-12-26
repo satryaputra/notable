@@ -26,6 +26,7 @@ import { CommandPalette } from "@/components/shell/CommandPalette";
 import { ShortcutSheet } from "@/components/shell/ShortcutSheet";
 import { openPalette, openShortcutSheet } from "@/components/shell/shellStore";
 import { useMe } from "@/data/auth";
+import { useHostedMemberFileRestrictions } from "@/data/fileCapabilities";
 import { registerAppCommands, setCommandNavigate } from "@/features/actions/itemCommands";
 import { bindItemActionsRuntime } from "@/features/actions/useItemActions";
 import { DialogHost } from "@/features/dialogs/DialogHost";
@@ -45,6 +46,7 @@ export function EditorOverlays({ file, overrides }: EditorOverlaysProps) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const me = useMe();
+  useHostedMemberFileRestrictions();
   const isAdminRef = useRef(false);
   isAdminRef.current = !!me.data?.isAdmin;
 

@@ -1,50 +1,50 @@
 // Multi-write share operations: rotate (revoke + reissue).
 
-import { and, eq } from "drizzle-orm";
-import { getDb, t } from "../db/client";
+import * as sharesRepo from "../db/repos/shares";
+import { resolveDeploymentConfig } from "../deployment";
 import { newToken } from "../lib/crypto";
 import { now } from "../lib/util";
 import type { Env, ShareRow } from "../types";
 
-// Rotate: revoke the current row and insert a fresh one with the same
-// settings. Returns the fresh row. Caller has already validated that
-// the share exists, is owned by the caller, and is not revoked.
-//
-// Two writes batched via `db.batch` to keep them atomic where supported;
-// even on partial failure the worst case is a new row alongside an
-// active old row, which the user can manually revoke.
+function hostedMode(env: Env): boolean {
+  const deployment = resolveDeploymentConfig(env);
+  return deployment.ok && deployment.config.mode === "hosted";
+}
+
+// Rotate: insert a fresh token only while the current grant is still
+// active and, in hosted mode, the target is not publicly listed. The
+// previous row is revoked in the same batch so a concurrent publication
+// cannot revive a token beside a public listing.
 export async function rotateShare(env: Env, owner: string, current: ShareRow): Promise<ShareRow> {
   const ts = now();
   const newTokenStr = newToken();
-  const db = getDb(env);
-  await db.batch([
-    db
-      .update(t.shares)
-      .set({ revoked_at: ts })
-      .where(and(eq(t.shares.token, current.token), eq(t.shares.owner, owner))),
-    db.insert(t.shares).values({
-      token: newTokenStr,
-      owner,
-      target_type: current.target_type,
-      target_id: current.target_id,
-      permission: "read",
-      allow_download: current.allow_download,
-      label: current.label,
-      created_at: ts,
-      expires_at: current.expires_at,
-    }),
+  const publicationGuard = hostedMode(env)
+    ? `AND NOT EXISTS (
+           SELECT 1 FROM hosted_publications
+           WHERE owner = shares.owner
+             AND target_type = shares.target_type
+             AND target_id = shares.target_id
+         )`
+    : "";
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO shares (
+         token, owner, target_type, target_id, permission, allow_download,
+         label, created_at, expires_at, revoked_at, last_accessed_at
+       )
+       SELECT ?, owner, target_type, target_id, 'read', allow_download,
+              label, ?, expires_at, NULL, NULL
+       FROM shares
+       WHERE token = ? AND owner = ? AND revoked_at IS NULL
+         ${publicationGuard}`,
+    ).bind(newTokenStr, ts, current.token, owner),
+    env.DB.prepare(
+      `UPDATE shares SET revoked_at = ?
+       WHERE token = ? AND owner = ? AND revoked_at IS NULL
+         AND EXISTS (SELECT 1 FROM shares WHERE token = ? AND owner = ?)`,
+    ).bind(ts, current.token, owner, newTokenStr, owner),
   ]);
-  return {
-    token: newTokenStr,
-    owner,
-    target_type: current.target_type,
-    target_id: current.target_id,
-    permission: "read",
-    allow_download: current.allow_download,
-    label: current.label,
-    created_at: ts,
-    expires_at: current.expires_at,
-    revoked_at: null,
-    last_accessed_at: null,
-  };
+  const created = await sharesRepo.findByTokenForOwner(env, owner, newTokenStr);
+  if (created) return created;
+  throw new Error("could not rotate share");
 }

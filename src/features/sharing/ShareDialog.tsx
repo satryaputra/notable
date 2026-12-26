@@ -1,5 +1,5 @@
-// Private / Share dialog: one place to see effective access, copy or
-// regenerate the stable link, change expiry and downloads, or stop sharing.
+// Private / Share / Public dialog: one place to see effective access, copy or
+// regenerate the stable link, publish a Note, or stop external access.
 //
 // PUBLIC CONTRACT (unchanged; mounted by DialogHost's "share" entry)
 //   <ShareDialog open onOpenChange targetType targetId targetName targetKind? />
@@ -12,7 +12,10 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useMe } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import { invalidations } from "@/data/invalidations";
 import { useCreateShare, useRotateShare, useShareAccess, useUpdateShare } from "@/data/shares";
 import { confirmDialog } from "@/features/dialogs/dialogStore";
@@ -21,7 +24,8 @@ import type { FileKind, Share, ShareTargetType } from "@/lib/api/client";
 import { files, folders } from "@/lib/api/client";
 import { copyToClipboard } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
-import { shareUrl } from "@/lib/url";
+import { canPublishHostedFile } from "@/lib/hosted-publication";
+import { publicItemUrl, shareUrl } from "@/lib/url";
 import { cn } from "@/lib/utils";
 import { AllowDownloadField } from "./fields/AllowDownloadField";
 import { ExpiryChips, type ExpiryChoice } from "./fields/ExpiryChips";
@@ -36,10 +40,19 @@ interface ShareDialogProps {
   targetKind?: FileKind;
 }
 
+type AccessChoice = "private" | "share" | "public";
+
 export async function copyShareLink(token: string, message = "Link copied") {
   const ok = await copyToClipboard(shareUrl(token));
   if (ok) toast.success(message);
   else toast.error("Couldn't access the clipboard", { description: shareUrl(token) });
+}
+
+export async function copyPublicLink(canonicalPath: string, message = "Link copied") {
+  const url = publicItemUrl(canonicalPath);
+  const ok = await copyToClipboard(url);
+  if (ok) toast.success(message);
+  else toast.error("Couldn't access the clipboard", { description: url });
 }
 
 function expiryChoiceFrom(share: Share | null): ExpiryChoice {
@@ -57,6 +70,8 @@ export function ShareDialog({
 }: ShareDialogProps) {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const config = usePublicConfig();
+  const me = useMe();
   const access = useShareAccess(targetType, targetId, open);
   const create = useCreateShare(targetType, targetId);
   const update = useUpdateShare(targetType, targetId);
@@ -67,26 +82,57 @@ export function ShareDialog({
   const primary = active[0] ?? null;
   const inherited = access.data?.inherited ?? [];
   const canMakePrivate = access.data?.canMakePrivate ?? inherited.length === 0;
+  const publication = access.data?.publication ?? null;
+  const hosted = config.data?.mode === "hosted";
+  const canPublish =
+    hosted &&
+    (targetType === "folder" ||
+      (targetType === "file" && canPublishHostedFile(targetKind, me.data?.capabilities)));
+  // Public access through a published ancestor is still Public even when
+  // this target has no publication row. URL controls are gated on
+  // `publication` separately; switching to Share or Private stays blocked
+  // until the item is moved out of the published folder.
+  const effectivePublic = access.data?.access === "public";
+  const inheritedPublic =
+    effectivePublic && (!canMakePrivate || publication?.source === "inherited");
   const effectiveShare = access.data?.access === "share" || !!primary || inherited.length > 0;
 
-  const [choice, setChoice] = useState<"private" | "share">("private");
-  // Shared items must not flash Private while local choice catches up
-  // after the access query resolves.
-  const viewing = effectiveShare ? "share" : choice;
+  const [choice, setChoice] = useState<AccessChoice>("private");
+  const viewing: AccessChoice = effectivePublic ? "public" : effectiveShare ? "share" : choice;
   const [expiry, setExpiry] = useState<ExpiryChoice>("7d");
   const [customAt, setCustomAt] = useState<number | null>(null);
   const [allowDownload, setAllowDownload] = useState(true);
+  const [slugDraft, setSlugDraft] = useState("");
+  const [publishing, setPublishing] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setChoice(effectiveShare ? "share" : "private");
+    setChoice(effectivePublic ? "public" : effectiveShare ? "share" : "private");
     setExpiry(expiryChoiceFrom(primary));
     setCustomAt(primary?.expiresAt ?? null);
-    setAllowDownload(primary?.allowDownload ?? true);
-  }, [open, effectiveShare, primary]);
+    setAllowDownload(publication?.allowDownload ?? primary?.allowDownload ?? true);
+    setSlugDraft(publication?.slug ?? "");
+  }, [open, effectivePublic, effectiveShare, primary, publication]);
 
   async function shareNow() {
     if (create.isPending) return;
+    if (inheritedPublic) {
+      toast.error(
+        "This item is public through a parent folder. Move it out of that folder to share it.",
+      );
+      return;
+    }
+    if (effectivePublic) {
+      const ok = await confirmDialog({
+        title:
+          targetType === "folder" ? "Switch this folder to Share?" : "Switch this item to Share?",
+        description: publication
+          ? "The public URL stops working. A new share link is created."
+          : "A new share link is created.",
+        confirmLabel: "Switch to Share",
+      });
+      if (!ok) return;
+    }
     try {
       const created = await create.mutateAsync({
         allowDownload: true,
@@ -101,22 +147,103 @@ export function ShareDialog({
     }
   }
 
+  async function publishNow() {
+    if (!canPublish || publishing) return;
+    if (inheritedPublic) {
+      toast.error(
+        "This item is public through a parent folder. Move it out of that folder to change its access.",
+      );
+      return;
+    }
+    if (targetType === "folder") {
+      let preview: Awaited<ReturnType<typeof folders.publicationPreview>>;
+      try {
+        preview = await folders.publicationPreview(targetId);
+      } catch (e) {
+        toast.error(errorMessage(e, "could not load publication scope"));
+        return;
+      }
+      const ok = await confirmDialog({
+        title: "Publish this folder?",
+        description: `This publishes ${preview.descendantFiles} files and ${preview.descendantFolders} folders. Future items added here inherit public access.`,
+        confirmLabel: "Publish folder",
+        destructive: false,
+      });
+      if (!ok) return;
+      let confirmConflicts = false;
+      if (preview.conflicts.length > 0) {
+        const resolve = await confirmDialog({
+          title: "Replace existing share links?",
+          description:
+            "Some items in this folder already have share links. Publishing withdraws those links.",
+          confirmLabel: "Publish and withdraw links",
+        });
+        if (!resolve) return;
+        confirmConflicts = true;
+      }
+      setPublishing(true);
+      try {
+        const published = await folders.publish(targetId, {
+          allowDownload: true,
+          confirm: true,
+          confirmConflicts,
+        });
+        invalidations.shareMutated(qc, targetType, targetId);
+        setChoice("public");
+        setAllowDownload(published.publication.allowDownload);
+        setSlugDraft(published.publication.slug);
+        toast.success("Folder is Public");
+      } catch (e) {
+        toast.error(errorMessage(e, "could not publish this folder"));
+      } finally {
+        setPublishing(false);
+      }
+      return;
+    }
+    if (primary || active.length > 0) {
+      const ok = await confirmDialog({
+        title: "Publish this item?",
+        description: "Previous direct share links stop working immediately.",
+        confirmLabel: "Publish",
+      });
+      if (!ok) return;
+    }
+    setPublishing(true);
+    try {
+      const published = await files.publish(targetId, {
+        allowDownload: true,
+        confirm: Boolean(primary || active.length > 0),
+      });
+      invalidations.shareMutated(qc, targetType, targetId);
+      setChoice("public");
+      setAllowDownload(published.publication.allowDownload);
+      setSlugDraft(published.publication.slug);
+      toast.success("Item is Public");
+    } catch (e) {
+      toast.error(errorMessage(e, "could not publish this item"));
+    } finally {
+      setPublishing(false);
+    }
+  }
+
   async function makePrivate() {
     if (!canMakePrivate) {
       toast.error(
         inherited[0]
           ? `This item is still available through ${inherited[0].folderName}. Move it out of that folder to make it Private.`
-          : "This item is still available through a parent folder.",
+          : "This item is still available through a parent folder. Move it out of that folder to make it Private.",
       );
       return;
     }
-    if (active.length === 0 && inherited.length === 0) {
+    if (active.length === 0 && inherited.length === 0 && !effectivePublic) {
       setChoice("private");
       return;
     }
     const ok = await confirmDialog({
       title: "Make this item Private?",
-      description: "Every direct share link stops working immediately.",
+      description: effectivePublic
+        ? "The public URL and every direct share link stop working immediately."
+        : "Every direct share link stops working immediately.",
       confirmLabel: "Make Private",
     });
     if (!ok) return;
@@ -140,9 +267,34 @@ export function ShareDialog({
     }
   }
 
+  async function saveSlug() {
+    if (!publication || slugDraft === publication.slug) return;
+    const ok = await confirmDialog({
+      title: "Change this public URL?",
+      description: "The previous address stops working immediately.",
+      confirmLabel: "Change URL",
+    });
+    if (!ok) {
+      setSlugDraft(publication.slug);
+      return;
+    }
+    try {
+      const updated =
+        targetType === "folder"
+          ? await folders.updatePublication(targetId, { slug: slugDraft, confirm: true })
+          : await files.updatePublication(targetId, { slug: slugDraft, confirm: true });
+      invalidations.shareMutated(qc, targetType, targetId);
+      setSlugDraft(updated.publication.slug);
+      toast.success("Public URL updated");
+    } catch (e) {
+      setSlugDraft(publication.slug);
+      toast.error(errorMessage(e, "could not change the public URL"));
+    }
+  }
+
   const manageAll = () => {
     onOpenChange(false);
-    navigate("/files/shared");
+    navigate(effectivePublic ? "/files/public" : "/files/shared");
   };
 
   return (
@@ -174,7 +326,7 @@ export function ShareDialog({
           </div>
         ) : (
           <>
-            <div className="mt-4 grid grid-cols-2 gap-2">
+            <div className={cn("mt-4 grid gap-2", canPublish ? "grid-cols-3" : "grid-cols-2")}>
               <button
                 type="button"
                 aria-pressed={viewing === "private"}
@@ -206,6 +358,29 @@ export function ShareDialog({
                 <div className="font-medium">Share</div>
                 <div className="text-xs text-muted-foreground">Anyone with the link can view.</div>
               </button>
+              {canPublish ? (
+                <button
+                  type="button"
+                  aria-pressed={viewing === "public"}
+                  onClick={() => {
+                    if (effectivePublic) setChoice("public");
+                    else void publishNow();
+                  }}
+                  className={cn(
+                    "rounded-lg border px-3 py-2 text-left text-sm",
+                    viewing === "public"
+                      ? "border-primary bg-accent text-foreground"
+                      : "border-border text-muted-foreground hover:bg-muted/60",
+                  )}
+                >
+                  <div className="font-medium">Public</div>
+                  <div className="text-xs text-muted-foreground">
+                    {targetType === "folder"
+                      ? "Anyone can browse this folder."
+                      : "Anyone can read this item."}
+                  </div>
+                </button>
+              ) : null}
             </div>
 
             {inherited.length > 0 ? (
@@ -213,6 +388,68 @@ export function ShareDialog({
                 Inherited access from {inherited.map((g) => g.folderName).join(", ")}. This item
                 stays shared until you move it out of that folder.
               </p>
+            ) : null}
+
+            {inheritedPublic ? (
+              <p className="mt-3 text-sm text-foreground">
+                This item is public through a parent folder. Move it out of that folder to change
+                its access.
+              </p>
+            ) : null}
+
+            {viewing === "public" && publication ? (
+              <div className="mt-4 flex flex-col gap-3">
+                <label
+                  htmlFor="public-note-slug"
+                  className="flex flex-col gap-1 text-xs text-muted-foreground"
+                >
+                  Public URL
+                  <Input
+                    id="public-note-slug"
+                    value={slugDraft}
+                    onChange={(e) => setSlugDraft(e.target.value)}
+                    onBlur={() => void saveSlug()}
+                    aria-label="Public slug"
+                  />
+                </label>
+                <div className="flex items-center gap-2">
+                  <HugeiconsIcon icon={Link04Icon} strokeWidth={1.8} className="size-4" />
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                    {publicItemUrl(publication.canonicalPath)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="outline"
+                    onClick={() => void copyPublicLink(publication.canonicalPath)}
+                  >
+                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                    Copy link
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      onOpenChange(false);
+                      navigate(publication.canonicalPath);
+                    }}
+                  >
+                    View public page
+                  </Button>
+                </div>
+                <div className="grid grid-cols-[110px_1fr] items-center gap-x-3 gap-y-2.5">
+                  <span className="text-xs text-muted-foreground">Allow downloads</span>
+                  <AllowDownloadField
+                    value={allowDownload}
+                    onChange={(next) => {
+                      setAllowDownload(next);
+                      void (targetType === "folder" ? folders : files)
+                        .updatePublication(targetId, { allowDownload: next })
+                        .then(() => invalidations.shareMutated(qc, targetType, targetId))
+                        .catch((e) => toast.error(errorMessage(e, "could not update downloads")));
+                    }}
+                  />
+                </div>
+              </div>
             ) : null}
 
             {viewing === "share" && primary ? (
@@ -346,7 +583,7 @@ export function ShareDialog({
             onClick={manageAll}
             className="text-xs text-primary underline-offset-4 hover:underline"
           >
-            All shared links →
+            {effectivePublic ? "All public files →" : "All shared links →"}
           </button>
         </div>
       </DialogContent>

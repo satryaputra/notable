@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { NotableSplash } from "@/components/NotableLogo";
+import { usePublicConfig } from "@/data/config";
 import { keys } from "@/lib/api/query-keys";
 import { isPublicVisitorPath } from "@/lib/hosted-navigation";
 
@@ -38,7 +39,8 @@ function ClerkAccountBoundary({ children }: { children: ReactNode }) {
   const identity = userId ?? null;
   const identityChanged =
     isLoaded && previous.current !== undefined && previous.current !== identity;
-  const visitor = isPublicVisitorPath(location.pathname);
+  const config = usePublicConfig();
+  const visitor = isPublicVisitorPath(location.pathname, config.data?.mode ?? "hosted");
   const actions = useMemo(
     () => ({
       signOut: async () => {

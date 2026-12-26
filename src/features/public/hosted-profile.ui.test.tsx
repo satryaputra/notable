@@ -1,0 +1,685 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "@/app/App";
+import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
+import { HostedAuthGate } from "@/app/providers";
+import { SidebarUserMenu } from "@/components/shell/SidebarUserMenu";
+import { FilesTabs } from "@/features/pages/FilesPage";
+import { PublicTab } from "@/features/sharing/PublicPage";
+import { ThemeProvider } from "@/lib/theme";
+
+const clerkAuth = {
+  isLoaded: true,
+  isSignedIn: false,
+  userId: null as string | null,
+};
+
+vi.mock("@clerk/react", () => ({
+  ClerkProvider: ({ children }: { children: ReactNode }) => children,
+  AuthenticateWithRedirectCallback: () => null,
+  useAuth: () => clerkAuth,
+  useClerk: () => ({ signOut: vi.fn(async () => undefined) }),
+}));
+
+vi.mock("@clerk/react/legacy", () => ({
+  useSignIn: () => ({
+    isLoaded: true,
+    signIn: { authenticateWithRedirect: vi.fn(async () => undefined) },
+  }),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+}
+
+let container: HTMLDivElement;
+let root: Root;
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function render(ui: ReactNode, path = "/") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <ThemeProvider>
+          <MemoryRouter key={path} initialEntries={[path]}>
+            {ui}
+            <LocationProbe />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+  });
+  return client;
+}
+
+async function waitForText(text: string) {
+  const started = Date.now();
+  while (Date.now() - started < 4000) {
+    if (document.body.textContent?.includes(text)) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+  throw new Error(`missing text: ${text}\n${document.body.textContent}`);
+}
+
+const ownerProfile = {
+  username: "satryaputra",
+  avatarUrl: "https://avatars.githubusercontent.com/u/9001",
+  canonicalPath: "/satryaputra",
+  items: [],
+};
+
+const aliceProfile = {
+  username: "alice-notes",
+  avatarUrl: "https://avatars.githubusercontent.com/u/2001",
+  canonicalPath: "/alice-notes",
+  items: [
+    {
+      type: "folder",
+      name: "Incident runbooks",
+      slug: "incident-runbooks",
+      kind: "folder",
+      sizeBytes: null,
+      itemCount: 2,
+      updatedAt: Date.now(),
+      previewUrl: null,
+    },
+    {
+      type: "file",
+      name: "Receipt runbook",
+      slug: "receipt-runbook",
+      kind: "notes",
+      sizeBytes: 503,
+      itemCount: null,
+      updatedAt: Date.now(),
+      previewUrl: null,
+    },
+  ],
+};
+
+const incompleteMe = {
+  id: "user-new-hosted",
+  email: "hosted.4001@users.noreply.notable.invalid",
+  firstName: "New-Member",
+  lastName: "",
+  isAdmin: false,
+  expiresAt: Date.now() + 60_000,
+  username: null,
+  onboardingComplete: false,
+  suggestedUsername: "new-member",
+  avatarUrl: "https://avatars.githubusercontent.test/u/4001",
+  githubLogin: "New-Member",
+};
+
+const memberMe = {
+  id: "user-alice",
+  email: "alice@hosted.test",
+  firstName: "Alice",
+  lastName: "Notes",
+  isAdmin: false,
+  expiresAt: Date.now() + 60_000,
+  username: "alice-notes",
+  onboardingComplete: true,
+  avatarUrl: "https://avatars.githubusercontent.test/u/2001",
+};
+
+describe("hosted public profile UI", () => {
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    clerkAuth.isLoaded = true;
+    clerkAuth.isSignedIn = false;
+    clerkAuth.userId = null;
+    fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(ownerProfile);
+      if (url.includes("/api/public/satryaputra")) return json(ownerProfile);
+      if (url.includes("/api/public/home")) {
+        return json({
+          username: "home",
+          avatarUrl: "https://avatars.githubusercontent.com/u/2004",
+          canonicalPath: "/home",
+          items: [],
+        });
+      }
+      if (url.includes("/api/public/alice-notes/items/receipt-runbook")) {
+        return json({
+          username: "alice-notes",
+          avatarUrl: aliceProfile.avatarUrl,
+          slug: "receipt-runbook",
+          name: "Receipt runbook",
+          type: "file",
+          kind: "notes",
+          canonicalPath: "/alice-notes/receipt-runbook",
+          allowDownload: true,
+          updatedAt: Date.now(),
+          markdownSource: "# Receipt runbook\n\nHello public readers.",
+          markdownHtml: "<h1>Receipt runbook</h1><p>Hello public readers.</p>",
+        });
+      }
+      if (url.includes("/api/public/alice-notes")) return json(aliceProfile);
+      if (url.includes("/api/public/missing-user")) {
+        return json({ error: "This page is unavailable" }, 404);
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows hosted Files tabs in the required order", async () => {
+    await render(<FilesTabs active="public" hosted />);
+    expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual([
+      "All files",
+      "Starred",
+      "Shared",
+      "Public",
+      "Trash",
+    ]);
+  });
+
+  it("shows the Owner public profile on the hosted home page for guests", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("satryaputra");
+    expect(container.textContent).toContain("No public files yet.");
+    expect(container.textContent).toContain("Try free");
+    expect(container.textContent).toContain("Self hosted");
+    expect(container.textContent).toContain("View architecture");
+    expect(container.textContent).toContain("Sign in");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === "/api/public")).toBe(true);
+  });
+
+  it("loads a claimed username home from its own profile address", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/home",
+    );
+    await waitForText("home's public files");
+    expect(container.textContent).toContain("No public files yet.");
+    expect(container.textContent).not.toContain("satryaputra's public files");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]) === "/api/public/home")).toBe(true);
+  });
+
+  it("lets an incomplete member keep browsing a public profile", async () => {
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_new";
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json(incompleteMe);
+      if (url.includes("/api/public/alice-notes")) return json(aliceProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes",
+    );
+    await waitForText("Receipt runbook");
+    expect(container.textContent).not.toContain("Choose your username");
+  });
+
+  it("shows Dashboard for a signed-in member and keeps the public collection", async () => {
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json(memberMe);
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(ownerProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Dashboard");
+    expect(container.textContent).toContain("satryaputra");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/");
+  });
+
+  it("shows a published item title from its stable public address", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes/receipt-runbook",
+    );
+    await waitForText("Receipt runbook");
+    expect(container.textContent).toContain("alice-notes");
+    expect(container.textContent).toContain("Hello public readers.");
+    expect(container.textContent).toContain("Copy link");
+    expect(container.textContent).not.toContain("Try free");
+  });
+
+  it("rechecks Allow downloads before a public Note keyboard export", async () => {
+    let allowDownload = true;
+    const click = vi.fn();
+    const createObjectURL = vi.fn(() => "blob:public-note");
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(click);
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url.includes("/api/public/alice-notes/items/receipt-runbook")) {
+        return json({
+          username: "alice-notes",
+          avatarUrl: aliceProfile.avatarUrl,
+          slug: "receipt-runbook",
+          name: "Receipt runbook",
+          type: "file",
+          kind: "notes",
+          canonicalPath: "/alice-notes/receipt-runbook",
+          allowDownload,
+          updatedAt: Date.now(),
+          markdownSource: "# Receipt runbook\n\nHello public readers.",
+          markdownHtml: "<h1>Receipt runbook</h1><p>Hello public readers.</p>",
+        });
+      }
+      if (url.includes("/api/public/alice-notes")) return json(aliceProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes/receipt-runbook",
+    );
+    await waitForText("Hello public readers.");
+    expect(container.textContent).toContain("Download");
+
+    allowDownload = false;
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "S",
+          code: "KeyS",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(click).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Hello public readers.");
+  });
+
+  it("switches the public collection between Grid and List", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes",
+    );
+    await waitForText("Receipt runbook");
+    const list = [...container.querySelectorAll("a,button")].find(
+      (el) => el.getAttribute("aria-label") === "List view",
+    );
+    await act(async () => {
+      (list as HTMLElement | undefined)?.click();
+    });
+    await waitForText("Modified");
+    expect(container.textContent).toContain("503 B");
+  });
+
+  it("keeps the ordered array in nested Grid and List after hydration", async () => {
+    const nestedItems = [
+      {
+        type: "file" as const,
+        name: "Pinned note",
+        slug: "pinned-note",
+        kind: "notes",
+        sizeBytes: 64,
+        itemCount: null,
+        updatedAt: Date.now(),
+        previewUrl: null,
+      },
+      {
+        type: "folder" as const,
+        name: "Nested folder",
+        slug: "nested-folder",
+        kind: "folder",
+        sizeBytes: null,
+        itemCount: 1,
+        updatedAt: Date.now(),
+        previewUrl: null,
+      },
+    ];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url.includes("/api/public/alice-notes/items/curated-parent")) {
+        return json({
+          username: "alice-notes",
+          avatarUrl: aliceProfile.avatarUrl,
+          slug: "curated-parent",
+          name: "Curated parent",
+          type: "folder",
+          kind: "folder",
+          canonicalPath: "/alice-notes/curated-parent",
+          allowDownload: true,
+          updatedAt: Date.now(),
+          markdownHtml: null,
+          markdownSource: null,
+          breadcrumbs: [],
+          items: nestedItems,
+          parentPath: null,
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    for (const [path, expected] of [
+      ["/alice-notes/curated-parent", "Grid view"],
+      ["/alice-notes/curated-parent?view=list", "List view"],
+    ] as const) {
+      await render(
+        <HostedAuthGate>
+          <App />
+        </HostedAuthGate>,
+        path,
+      );
+      await waitForText("Pinned note");
+      const links = [...container.querySelectorAll("main a")].map((link) =>
+        link.getAttribute("href"),
+      );
+      const query = expected === "List view" ? "?view=list" : "";
+      const pinned = links.indexOf(`/alice-notes/pinned-note${query}`);
+      expect(pinned).toBeGreaterThanOrEqual(0);
+      expect(pinned).toBeLessThan(links.indexOf(`/alice-notes/nested-folder${query}`));
+      expect(container.textContent).toContain(expected === "Grid view" ? "1 item" : "Modified");
+    }
+  });
+
+  it("lets a creator pin and reorder publications from the Public tab", async () => {
+    const layoutUpdates: Array<{
+      items: Array<{
+        type: "file" | "folder";
+        id: string;
+        pinned: boolean;
+        position: number;
+      }>;
+    }> = [];
+    let publicItems = [
+      {
+        id: "folder-guides",
+        type: "folder" as const,
+        name: "Guides",
+        kind: "folder",
+        slug: "guides",
+        allowDownload: true,
+        updatedAt: 20,
+        canonicalPath: "/alice-notes/guides",
+        pinned: false,
+        position: null as number | null,
+      },
+      {
+        id: "note-newer",
+        type: "file" as const,
+        name: "Newer note",
+        kind: "notes",
+        slug: "newer-note",
+        allowDownload: true,
+        updatedAt: 20,
+        canonicalPath: "/alice-notes/newer-note",
+        pinned: false,
+        position: null as number | null,
+      },
+      {
+        id: "note-older",
+        type: "file" as const,
+        name: "Older note",
+        kind: "notes",
+        slug: "older-note",
+        allowDownload: true,
+        updatedAt: 10,
+        canonicalPath: "/alice-notes/older-note",
+        pinned: false,
+        position: null as number | null,
+      },
+    ];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/publications" || url.endsWith("/api/publications")) {
+        return json({ publications: publicItems });
+      }
+      if (url.endsWith("/api/publications/layout") && init?.method === "PATCH") {
+        const update = JSON.parse(String(init.body)) as (typeof layoutUpdates)[number];
+        layoutUpdates.push(update);
+        publicItems = publicItems
+          .map((item) => {
+            const layout = update.items.find(
+              (entry) => entry.id === item.id && entry.type === item.type,
+            );
+            return layout ? { ...item, ...layout } : item;
+          })
+          .sort((a, b) => {
+            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+            return (
+              (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER)
+            );
+          });
+        return json({ ok: true });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(<PublicTab />, "/files/public");
+    await waitForText("Older note");
+
+    const moveUp = [...container.querySelectorAll("button")].find(
+      (button) => button.getAttribute("aria-label") === "Move Older note up",
+    );
+    await act(async () => {
+      (moveUp as HTMLButtonElement | undefined)?.click();
+    });
+    const pin = [...container.querySelectorAll("button")].find(
+      (button) => button.getAttribute("aria-label") === "Pin Older note on profile",
+    );
+    await act(async () => {
+      (pin as HTMLButtonElement | undefined)?.click();
+    });
+
+    expect(layoutUpdates).toHaveLength(2);
+    expect(layoutUpdates[0]?.items.map((item) => item.id)).toEqual([
+      "folder-guides",
+      "note-older",
+      "note-newer",
+    ]);
+    expect(layoutUpdates[1]?.items.find((item) => item.id === "note-older")).toMatchObject({
+      pinned: true,
+    });
+  });
+
+  it("offers profile layout editing only to the profile creator", async () => {
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_alice";
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json(memberMe);
+      if (url.includes("/api/public/alice-notes")) return json(aliceProfile);
+      if (url.includes("/api/public/satryaputra")) return json(ownerProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes",
+    );
+    await waitForText("Edit profile layout");
+    expect(
+      [...container.querySelectorAll("a")]
+        .find((link) => link.textContent?.includes("Edit profile layout"))
+        ?.getAttribute("href"),
+    ).toBe("/files/public");
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/satryaputra",
+    );
+    await waitForText("satryaputra's public files");
+    expect(container.textContent).not.toContain("Edit profile layout");
+  });
+
+  it("adds View public profile and Copy profile link to the hosted member menu", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json(memberMe);
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <SidebarUserMenu
+          user={{
+            id: "user-alice",
+            email: "alice@hosted.test",
+            firstName: "Alice",
+            lastName: "Notes",
+            isAdmin: false,
+          }}
+        />
+        <Routes>
+          <Route path="/dashboard" element={<div>Dashboard home</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/dashboard",
+    );
+    const trigger = container.querySelector('[aria-label="Account menu for Alice Notes"]');
+    await act(async () => {
+      (trigger as HTMLButtonElement | null)?.click();
+    });
+    await waitForText("View public profile");
+    expect(document.body.textContent).toContain("Copy profile link");
+    const view = [...document.body.querySelectorAll("[role='menuitem'], button, a")].find((el) =>
+      el.textContent?.includes("View public profile"),
+    );
+    await act(async () => {
+      (view as HTMLElement | undefined)?.click();
+    });
+    expect(open).toHaveBeenCalledWith("/alice-notes", "_blank", "noopener,noreferrer");
+    const triggerAgain = container.querySelector('[aria-label="Account menu for Alice Notes"]');
+    await act(async () => {
+      (triggerAgain as HTMLButtonElement | null)?.click();
+    });
+    const copy = [...document.body.querySelectorAll("[role='menuitem'], button, a")].find((el) =>
+      el.textContent?.includes("Copy profile link"),
+    );
+    await act(async () => {
+      (copy as HTMLElement | undefined)?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith("http://localhost:3000/alice-notes");
+  });
+});

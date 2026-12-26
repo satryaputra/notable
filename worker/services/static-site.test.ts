@@ -127,6 +127,7 @@ function siteRow(id = "site1"): FileRow {
     kind: "static-site",
     version: 1,
     size_bytes: 12,
+    committed_key: null,
     mime: null,
     has_thumb: false,
     thumb_updated_at: 0,

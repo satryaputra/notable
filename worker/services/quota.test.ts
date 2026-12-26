@@ -10,6 +10,7 @@ import {
   memberDocumentCapBytes,
   SAFETY_DOCUMENT_BYTES,
   SAFETY_UPLOAD_BYTES,
+  storageWarningDue,
 } from "./quota";
 
 describe("hosted quota helpers", () => {
@@ -58,5 +59,12 @@ describe("hosted quota helpers", () => {
     expect(isImageMime("IMAGE/JPEG")).toBe(true);
     expect(isImageMime("text/plain")).toBe(false);
     expect(isImageMime(null)).toBe(false);
+  });
+
+  it("warns at 80 percent of the storage limit", () => {
+    expect(storageWarningDue(799_999, 1_000_000)).toBe(false);
+    expect(storageWarningDue(800_000, 1_000_000)).toBe(true);
+    expect(storageWarningDue(1_000_000, 1_000_000)).toBe(true);
+    expect(storageWarningDue(0, 0)).toBe(false);
   });
 });

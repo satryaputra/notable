@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { CollectionPreview, KindIcon } from "./CollectionPreview";
 import { COLLECTION_MENU_IDS } from "./menus";
 import { type CollectionItem, formatBytes, kindLabel } from "./model";
+import { VisibilityBadge } from "./VisibilityBadge";
 
 export interface ItemHandlers {
   onItemClick(item: CollectionItem, e: MouseEvent): void;
@@ -190,6 +191,10 @@ export const FolderCard = memo(function FolderCard(props: ItemProps) {
         <div className="flex items-center gap-1.5">
           <span className="truncate text-[13.5px] font-medium text-foreground">{item.name}</span>
           <StarBadge item={item} />
+          <VisibilityBadge
+            access={item.visibility ?? "private"}
+            grantingFolder={item.visibilityGrant?.folderName}
+          />
         </div>
         <div className="truncate text-xs text-muted-foreground">
           {n} {n === 1 ? "item" : "items"}
@@ -225,6 +230,10 @@ export const FileCard = memo(function FileCard(props: ItemProps) {
               {item.name}
             </span>
             <StarBadge item={item} />
+            <VisibilityBadge
+              access={item.visibility ?? "private"}
+              grantingFolder={item.visibilityGrant?.folderName}
+            />
           </div>
           <div
             className={cn(
@@ -281,6 +290,10 @@ export const ListRow = memo(function ListRow(props: ItemProps & { withLocation: 
         )}
         <span className="truncate font-medium text-foreground">{item.name}</span>
         <StarBadge item={item} />
+        <VisibilityBadge
+          access={item.visibility ?? "private"}
+          grantingFolder={item.visibilityGrant?.folderName}
+        />
       </div>
       {withLocation ? (
         <span className="hidden truncate text-muted-foreground md:block">

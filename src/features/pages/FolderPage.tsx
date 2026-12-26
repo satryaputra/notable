@@ -28,6 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useHostedMemberFileRestrictions } from "@/data/fileCapabilities";
 import { useFiles } from "@/data/files";
 import { useFolders } from "@/data/folders";
 import { itemActions } from "@/features/actions/useItemActions";
@@ -53,6 +54,7 @@ export function FolderPage() {
   const { folderId = "" } = useParams<{ folderId: string }>();
   const folders = useFolders();
   const files = useFiles({ folderId });
+  const restricted = useHostedMemberFileRestrictions();
 
   const folder = folders.data?.find((f) => f.id === folderId);
   const subfolders = useMemo(
@@ -220,7 +222,11 @@ export function FolderPage() {
           empty={
             <EmptyState
               title="Nothing here yet"
-              body="Start with a note or a whiteboard, or drop files anywhere on this page to upload."
+              body={
+                restricted
+                  ? "Start with a note or a whiteboard, or drop a supported import anywhere on this page."
+                  : "Start with a note or a whiteboard, or drop files anywhere on this page to upload."
+              }
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   <Button onClick={() => runCommand("file.new.notes")}>
@@ -233,7 +239,7 @@ export function FolderPage() {
                   </Button>
                   <Button variant="outline" onClick={() => runCommand("file.upload")}>
                     <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.8} />
-                    Upload
+                    {restricted ? "Import" : "Upload"}
                   </Button>
                 </div>
               }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { relTime } from "./format";
+import { fmtBytes, relTime } from "./format";
 
 const NOW = new Date(2026, 10, 3, 15, 0, 0).getTime();
 const H = 3_600_000;
@@ -22,5 +22,13 @@ describe("relTime", () => {
     expect(relTime(lastYear.getTime(), NOW)).toBe(
       lastYear.toLocaleDateString(undefined, { ...short, year: "numeric" }),
     );
+  });
+});
+
+describe("fmtBytes", () => {
+  it("formats storage counters for Settings", () => {
+    expect(fmtBytes(512)).toBe("512 B");
+    expect(fmtBytes(1024)).toBe("1 KB");
+    expect(fmtBytes(1.5 * 1024 * 1024)).toBe("1.5 MB");
   });
 });

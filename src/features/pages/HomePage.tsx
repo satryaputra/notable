@@ -11,6 +11,7 @@ import { type Project, usePinnedProjects, useProjects, useRecentFiles } from "@/
 import { ItemCollection, toCollectionItems } from "@/features/collection";
 import { openProjectDialog } from "@/features/projects/projectDialogStore";
 import { QuickCreatePage } from "./QuickCreatePage";
+import { StorageWarning } from "./StorageWarning";
 
 function greeting() {
   const h = new Date().getHours();
@@ -99,6 +100,7 @@ export function HomePage() {
 
   return (
     <QuickCreatePage title={first ? `${greeting()}, ${first}` : greeting()} subtitle={today}>
+      <StorageWarning />
       {recent.isPending || continueItems.length > 0 ? (
         <section aria-labelledby="home-continue" className="mt-10">
           <SectionHeader id="home-continue" title="Recent files" to="/recents" label="View all" />

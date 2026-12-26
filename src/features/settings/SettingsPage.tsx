@@ -1,4 +1,4 @@
-// Settings at /settings — one calm page: Profile · Appearance · Admin
+// Settings at /settings — one calm page: Profile · Usage · Appearance · Admin
 // (admins only) · About. `#anchor` and `/settings/:section` both scroll to
 // the matching card; a small pill nav at the top jumps between them.
 
@@ -11,8 +11,9 @@ import { cn } from "@/lib/utils";
 import { AboutSection } from "./sections/AboutSection";
 import { AppearanceSection } from "./sections/AppearanceSection";
 import { ProfileSection } from "./sections/ProfileSection";
+import { UsageSection } from "./sections/UsageSection";
 
-const SECTIONS = ["profile", "appearance", "admin", "about"] as const;
+const SECTIONS = ["profile", "usage", "appearance", "admin", "about"] as const;
 type SectionId = (typeof SECTIONS)[number];
 
 // Retired section ids from the old multi-pane Settings.
@@ -47,7 +48,8 @@ export function SettingsPage() {
   }
   if (!me.data) return null;
 
-  const nav = SECTIONS.filter((s) => s !== "admin" || isAdmin);
+  const showUsage = !!me.data.usage;
+  const nav = SECTIONS.filter((s) => (s !== "admin" || isAdmin) && (s !== "usage" || showUsage));
 
   return (
     <PageContainer className="relative max-w-[760px]">
@@ -69,6 +71,7 @@ export function SettingsPage() {
       </nav>
       <div className="grid gap-5">
         <ProfileSection user={me.data} />
+        {me.data.usage ? <UsageSection usage={me.data.usage} /> : null}
         <AppearanceSection />
         {isAdmin ? <AdminSection selfId={me.data.id} /> : null}
         <AboutSection />

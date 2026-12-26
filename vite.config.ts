@@ -58,6 +58,7 @@ export default defineConfig(({ mode }) => {
         "/api": proxyTarget,
         "/sites": proxyTarget,
         "/shared": proxyTarget,
+        "/public-sites": proxyTarget,
       },
     },
     define: {

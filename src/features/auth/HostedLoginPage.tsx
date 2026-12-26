@@ -3,9 +3,10 @@ import { useSignIn } from "@clerk/react/legacy";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import { AuthShell } from "@/features/auth/AuthShell";
 import { ApiError } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
@@ -16,6 +17,7 @@ export function HostedLoginPage() {
   const { isLoaded: signInLoaded, signIn } = useSignIn();
   const clerk = useClerk();
   const me = useMe();
+  const config = usePublicConfig();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = safeInternalPath(params.get("next"), "hosted");
@@ -33,6 +35,10 @@ export function HostedLoginPage() {
   useEffect(() => {
     if (!isLoaded || !isSignedIn || signOutFailed) return;
     if (me.data) {
+      if (me.data.onboardingComplete === false) {
+        navigate(`/onboarding?next=${encodeURIComponent(next)}`, { replace: true });
+        return;
+      }
       navigate(next, { replace: true });
       return;
     }
@@ -96,7 +102,13 @@ export function HostedLoginPage() {
     <AuthShell
       title="Sign in"
       description="Continue with GitHub to open your Notable workspace."
-      footer={<p>Registration is closed. Connected accounts can still sign in.</p>}
+      footer={
+        <p>
+          {config.data?.registrationEnabled
+            ? "New GitHub accounts can join and choose a username."
+            : "Registration is closed. Connected accounts can still sign in."}
+        </p>
+      }
     >
       <div className="flex flex-col gap-4">
         {err ? (
@@ -126,6 +138,12 @@ export function HostedLoginPage() {
             {signOutFailed ? "Retry sign out" : "Use a different GitHub account"}
           </Button>
         ) : null}
+        <Link
+          to="/account-recovery"
+          className="text-center text-sm text-primary underline underline-offset-4"
+        >
+          Recover an account pending deletion
+        </Link>
       </div>
     </AuthShell>
   );

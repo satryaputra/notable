@@ -60,5 +60,7 @@ MAX_ATTACHMENT_MB = "5"
 MAX_FILES = "500"
 MAX_FOLDERS = "100"
 
+# Daily at 04:00 UTC: purge expired Trash and reconcile a bounded batch of
+# hosted file storage counters (`scheduled` in worker/index.ts).
 [triggers]
 crons = ["0 4 * * *"]

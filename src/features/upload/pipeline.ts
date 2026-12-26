@@ -4,6 +4,8 @@
 
 import type { FileKind, FileMeta } from "@/lib/api/client";
 import { files as filesApi, staticSites } from "@/lib/api/client";
+import { hostedMemberFileRestrictionsActive } from "@/lib/fileCapabilities";
+import { isDrawioDocument } from "./drawio";
 import {
   type ExcalidrawScene,
   parseExcalidrawScene,
@@ -11,6 +13,7 @@ import {
   sceneToStoredBlob,
 } from "./excalidraw";
 import { imageToThumbSvg, isThumbnailableImage } from "./imageThumb";
+import { validateImportedMarkdownBytes } from "./memberMarkdown";
 import { normalizeMarkdownSource } from "./textBlocks";
 import type { PlannedJob } from "./types";
 
@@ -38,13 +41,20 @@ export async function prepareJob(job: PlannedJob): Promise<Prepared> {
     case "drawio": {
       const xml = await first.text();
       if (!xml.trim()) throw new UploadError("Empty diagram");
-      if (!/<mxfile[\s>]|<mxGraphModel[\s>]/.test(xml)) {
+      if (!isDrawioDocument(xml)) {
         throw new UploadError("Not a draw.io diagram");
       }
       return { kind, xml };
     }
-    case "notes":
+    case "notes": {
+      if (hostedMemberFileRestrictionsActive()) {
+        const bytes = new Uint8Array(await first.arrayBuffer());
+        const markdownError = validateImportedMarkdownBytes(bytes);
+        if (markdownError) throw new UploadError(markdownError);
+        return { kind, source: normalizeMarkdownSource(new TextDecoder("utf-8").decode(bytes)) };
+      }
       return { kind, source: normalizeMarkdownSource(await first.text()) };
+    }
     case "file":
       return { kind, file: first };
     case "static-site": {
@@ -99,6 +109,17 @@ export async function createForJob(
   if (prepared.kind === "file") {
     // Generic files are created and written in one raw upload.
     const meta = await filesApi.uploadRaw(prepared.file, { name, folderId });
+    return { id: meta.id, version: meta.version, name: meta.name, written: true, meta };
+  }
+  if (
+    hostedMemberFileRestrictionsActive() &&
+    (prepared.kind === "notes" || prepared.kind === "drawio")
+  ) {
+    const body =
+      prepared.kind === "notes"
+        ? new Blob([prepared.source], { type: "text/markdown" })
+        : new Blob([prepared.xml], { type: "application/xml" });
+    const meta = await filesApi.importDocument(body, { name, folderId, kind: prepared.kind });
     return { id: meta.id, version: meta.version, name: meta.name, written: true, meta };
   }
   const meta = await filesApi.create({ name, folderId, kind: prepared.kind });
