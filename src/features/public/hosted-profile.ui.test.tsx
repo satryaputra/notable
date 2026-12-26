@@ -71,7 +71,7 @@ async function render(ui: ReactNode, path = "/") {
     root.render(
       <QueryClientProvider client={client}>
         <ThemeProvider>
-          <MemoryRouter initialEntries={[path]}>
+          <MemoryRouter key={path} initialEntries={[path]}>
             {ui}
             <LocationProbe />
           </MemoryRouter>
@@ -472,10 +472,10 @@ describe("hosted public profile UI", () => {
       const links = [...container.querySelectorAll("main a")].map((link) =>
         link.getAttribute("href"),
       );
-      expect(links.indexOf("/alice-notes/pinned-note")).toBeGreaterThanOrEqual(0);
-      expect(links.indexOf("/alice-notes/pinned-note")).toBeLessThan(
-        links.indexOf("/alice-notes/nested-folder"),
-      );
+      const query = expected === "List view" ? "?view=list" : "";
+      const pinned = links.indexOf(`/alice-notes/pinned-note${query}`);
+      expect(pinned).toBeGreaterThanOrEqual(0);
+      expect(pinned).toBeLessThan(links.indexOf(`/alice-notes/nested-folder${query}`));
       expect(container.textContent).toContain(expected === "Grid view" ? "1 item" : "Modified");
     }
   });
