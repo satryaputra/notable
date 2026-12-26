@@ -325,7 +325,14 @@ export async function hostedOnboardingAndImportJourney(base, fx, fixture, opts) 
     await importFiles(resume, [files.html, files.pdf, files.fakeDrawio, files.incompleteDrawio]);
     await waitForUploadText(resume, "HTML sites are not available for hosted members");
     await waitForUploadText(resume, "This file type is not available for hosted members");
-    await waitForUploadText(resume, "Not a draw.io diagram");
+    const uploads = resume.getByRole("region", { name: "Uploads" });
+    for (const file of [files.fakeDrawio, files.incompleteDrawio]) {
+      await uploads
+        .getByRole("listitem")
+        .filter({ has: resume.getByText(path.basename(file), { exact: true }) })
+        .getByText("Not a draw.io diagram", { exact: true })
+        .waitFor();
+    }
     const tray = await resume.getByRole("region", { name: "Uploads" }).innerText();
     check(
       "[hosted member] rejected imports show visible feedback",
