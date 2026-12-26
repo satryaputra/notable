@@ -287,7 +287,7 @@ export async function creatorJourney(base, fx, fixture, opts) {
     const dialog = await openShareDialog(creator);
     check(
       "Share dialog offers Private, Share and Public for a hosted Note",
-      (await dialog.getByText("Anyone can read this Note.").count()) === 1,
+      (await dialog.getByText("Anyone can read this item.").count()) === 1,
     );
     await dialog.getByRole("button", { name: /Anyone with the link can view/ }).click();
     await dialog.getByRole("button", { name: "Copy link" }).waitFor();
@@ -302,8 +302,8 @@ export async function creatorJourney(base, fx, fixture, opts) {
       `status ${shareLive.status}`,
     );
 
-    await dialog.getByRole("button", { name: /Anyone can read this Note/ }).click();
-    await cancelConfirm(creator, "Publish this Note?");
+    await dialog.getByRole("button", { name: /Anyone can read this item/ }).click();
+    await cancelConfirm(creator, "Publish this item?");
     const afterCancelAccess = await request(base, `/api/files/${fileId}/shares`, {
       headers: hostedHeaders("user_alice"),
     });
@@ -321,8 +321,8 @@ export async function creatorJourney(base, fx, fixture, opts) {
       `status ${shareStillLive.status}`,
     );
 
-    await dialog.getByRole("button", { name: /Anyone can read this Note/ }).click();
-    await confirmAction(creator, "Publish this Note?", "Publish");
+    await dialog.getByRole("button", { name: /Anyone can read this item/ }).click();
+    await confirmAction(creator, "Publish this item?", "Publish");
     await dialog.getByLabel("Public slug").waitFor();
     const slug = await dialog.getByLabel("Public slug").inputValue();
     check(
@@ -429,7 +429,7 @@ export async function creatorJourney(base, fx, fixture, opts) {
     const secondNote = await request(base, "/api/files", {
       method: "POST",
       headers: hostedHeaders("user_alice"),
-      body: { name: "Secondary layout note", kind: "notes" },
+      json: { name: "Secondary layout note", kind: "notes" },
     });
     const secondNoteId = secondNote.json?.id;
     const secondPublication =
@@ -437,7 +437,7 @@ export async function creatorJourney(base, fx, fixture, opts) {
         ? await request(base, `/api/files/${secondNoteId}/publication`, {
             method: "PUT",
             headers: hostedHeaders("user_alice"),
-            body: {},
+            json: {},
           })
         : null;
     check(
@@ -498,8 +498,12 @@ export async function creatorJourney(base, fx, fixture, opts) {
     });
     check(
       "public curation leaves private workspace order unchanged",
-      JSON.stringify((privateOrderAfter.json?.files ?? []).map((file) => file.id)) ===
-        JSON.stringify(privateFileIdsBefore),
+      privateOrderBefore.status === 200 &&
+        privateOrderAfter.status === 200 &&
+        privateFileIdsBefore.includes(fileId) &&
+        privateFileIdsBefore.includes(secondNoteId) &&
+        JSON.stringify((privateOrderAfter.json?.files ?? []).map((file) => file.id)) ===
+          JSON.stringify(privateFileIdsBefore),
     );
     await profilePreview.reload();
     await profilePreview.getByRole("link", { name: noteTitle }).waitFor();
@@ -511,7 +515,10 @@ export async function creatorJourney(base, fx, fixture, opts) {
     const listOrder = await profilePreview
       .locator("tbody a")
       .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
-    check("List profile keeps the curated order after reload", listOrder[0]?.endsWith(`/${slug}`));
+    check(
+      "List profile keeps the curated order after reload",
+      listOrder[0]?.endsWith(`/${slug}?view=list`),
+    );
     await profilePreview.getByRole("button", { name: "Grid view" }).click();
     await profilePreview.getByRole("link", { name: "Edit profile layout" }).click();
     await profilePreview.waitForURL("**/files/public");
