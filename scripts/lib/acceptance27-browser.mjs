@@ -426,6 +426,107 @@ export async function creatorJourney(base, fx, fixture, opts) {
     );
     await guest.screenshot({ path: path.join(shotsDir, "guest-public-note.png"), fullPage: true });
 
+    const secondNote = await request(base, "/api/files", {
+      method: "POST",
+      headers: hostedHeaders("user_alice"),
+      body: { name: "Secondary layout note", kind: "notes" },
+    });
+    const secondNoteId = secondNote.json?.id;
+    const secondPublication =
+      typeof secondNoteId === "string"
+        ? await request(base, `/api/files/${secondNoteId}/publication`, {
+            method: "PUT",
+            headers: hostedHeaders("user_alice"),
+            body: {},
+          })
+        : null;
+    check(
+      "creator can publish another item for profile layout",
+      secondNote.status === 200 && secondPublication?.status === 200,
+    );
+    const privateOrderBefore = await request(base, "/api/files", {
+      headers: hostedHeaders("user_alice"),
+    });
+    const privateFileIdsBefore = (privateOrderBefore.json?.files ?? []).map((file) => file.id);
+
+    const controlsPage = await creatorContext.newPage();
+    attachErrors(controlsPage, pageErrors, redactor);
+    await controlsPage.goto(`${base}/dashboard`);
+    const accountMenu = controlsPage.locator('button[aria-label^="Account menu for"]').first();
+    await accountMenu.click();
+    const [profilePreview] = await Promise.all([
+      creatorContext.waitForEvent("page"),
+      controlsPage.getByRole("menuitem", { name: "View public profile" }).click(),
+    ]);
+    await profilePreview.waitForLoadState("domcontentloaded");
+    await profilePreview.getByRole("link", { name: "Edit profile layout" }).waitFor();
+    check(
+      "creator opens the public profile preview in a new tab",
+      new URL(profilePreview.url()).pathname === `/${fx.alice.username}`,
+    );
+    await profilePreview.getByRole("button", { name: "List view" }).click();
+    await profilePreview.getByRole("link", { name: noteTitle }).waitFor();
+    check("creator preview supports List layout", profilePreview.url().includes("view=list"));
+    await profilePreview.getByRole("button", { name: "Grid view" }).click();
+    check("creator preview supports Grid layout", !profilePreview.url().includes("view=list"));
+
+    await controlsPage.goto(`${base}/files/public`);
+    await controlsPage.getByRole("heading", { name: "Files" }).waitFor();
+    const reorderResponse = controlsPage.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/publications/layout") &&
+        response.request().method() === "PATCH",
+    );
+    await controlsPage.getByRole("button", { name: `Move ${noteTitle} up` }).click();
+    const savedOrder = await reorderResponse;
+    const reordered = await request(base, `/api/public/${fx.alice.username}`);
+    check(
+      "Public tab persists an independent manual order",
+      savedOrder.ok() && reordered.status === 200 && reordered.json?.items?.[0]?.slug === slug,
+      `items ${(reordered.json?.items ?? []).map((item) => item.slug).join(", ")}`,
+    );
+    const pinResponse = controlsPage.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/publications/layout") &&
+        response.request().method() === "PATCH",
+    );
+    await controlsPage.getByRole("button", { name: `Pin ${noteTitle} on profile` }).click();
+    const savedPin = await pinResponse;
+    check("Public tab persists a profile pin", savedPin.ok(), `status ${savedPin.status()}`);
+    const privateOrderAfter = await request(base, "/api/files", {
+      headers: hostedHeaders("user_alice"),
+    });
+    check(
+      "public curation leaves private workspace order unchanged",
+      JSON.stringify((privateOrderAfter.json?.files ?? []).map((file) => file.id)) ===
+        JSON.stringify(privateFileIdsBefore),
+    );
+    await profilePreview.reload();
+    await profilePreview.getByRole("link", { name: noteTitle }).waitFor();
+    const gridOrder = await profilePreview
+      .locator(`main a[href^="/${fx.alice.username}/"]`)
+      .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+    check("Grid profile keeps the curated order after reload", gridOrder[0]?.endsWith(`/${slug}`));
+    await profilePreview.getByRole("button", { name: "List view" }).click();
+    const listOrder = await profilePreview
+      .locator("tbody a")
+      .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+    check("List profile keeps the curated order after reload", listOrder[0]?.endsWith(`/${slug}`));
+    await profilePreview.getByRole("button", { name: "Grid view" }).click();
+    await profilePreview.getByRole("link", { name: "Edit profile layout" }).click();
+    await profilePreview.waitForURL("**/files/public");
+    check(
+      "Edit profile layout returns to the Public tab",
+      profilePreview.url().endsWith("/files/public"),
+    );
+
+    await guest.goto(`${base}/${fx.alice.username}`);
+    await guest.getByRole("heading", { name: `${fx.alice.username}'s public files` }).waitFor();
+    check(
+      "visitor cannot see creator-only profile layout controls",
+      (await guest.getByRole("link", { name: "Edit profile layout" }).count()) === 0,
+    );
+
     await openShareDialog(creator);
     const publicDialog = shareDialog(creator);
     await publicDialog.getByLabel("Public slug").waitFor();

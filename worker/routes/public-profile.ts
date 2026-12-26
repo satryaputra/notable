@@ -9,6 +9,8 @@ import {
   publicProfileJson,
   resolvePublicProfileOwner,
 } from "../hosted-profile";
+import { isPublicCanvasKind, publicCanvasDownload } from "../hosted-public-canvas";
+import { mintPublicSiteSession } from "../hosted-public-sites";
 import { normalizeHostedUsername } from "../hosted-username";
 import {
   errorResponse,
@@ -16,6 +18,7 @@ import {
   r2ThumbKey,
   serveR2WithCache,
   streamFileResponse,
+  streamRawFile,
 } from "../lib/responses";
 import type { AppEnv } from "../middleware/types";
 import { streamNoteAttachmentResponse } from "../services/note-attachments";
@@ -59,6 +62,8 @@ r.get("/:username/items/:slug", async (c) => {
     updatedAt: item.updatedAt,
     markdownHtml: item.markdownHtml,
     markdownSource: item.markdownSource,
+    whiteboard: item.whiteboard,
+    diagramXml: item.diagramXml,
     breadcrumbs: item.breadcrumbs,
     items: item.items.map((child) => ({
       type: child.type,
@@ -71,6 +76,9 @@ r.get("/:username/items/:slug", async (c) => {
       previewUrl: child.hasThumb ? `/api/public/${item.username}/thumbs/${child.id}` : null,
     })),
     parentPath: item.parentPath,
+    mime: item.mime,
+    sizeBytes: item.sizeBytes,
+    siteEntry: item.siteEntry,
   });
   response.headers.set("cache-control", "public, max-age=0, must-revalidate");
   return response;
@@ -95,6 +103,23 @@ r.get("/:username/notes/:slug/attachments/:attachmentId", async (c) => {
   return response;
 });
 
+r.get("/:username/items/:slug/download", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+  const item = await loadPublicPublishedItem(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+    c.req.param("slug"),
+  );
+  if (!item?.fileId || !isPublicCanvasKind(item.kind)) return unavailable();
+  if (!item.allowDownload) return errorResponse(403, "downloads disabled for this publication");
+  if (!item.whiteboard && item.diagramXml === null) return unavailable();
+  return publicCanvasDownload(item.name, {
+    whiteboard: item.whiteboard,
+    diagramXml: item.diagramXml,
+  });
+});
+
 r.get("/:username/notes/:slug/download", async (c) => {
   const deployment = resolveDeploymentConfig(c.env);
   if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
@@ -113,6 +138,65 @@ r.get("/:username/notes/:slug/download", async (c) => {
   const file = await filesRepo.findById(c.env, owner.userId, item.fileId);
   if (!file) return unavailable();
   const response = await streamFileResponse(c.env, file, { download: true });
+  response.headers.set("cache-control", "no-store");
+  return response;
+});
+
+r.post("/:username/:slug/render-session", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+  const session = await mintPublicSiteSession(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+    c.req.param("slug"),
+  );
+  if (!session) return unavailable();
+  const response = jsonResponse(session);
+  response.headers.set("cache-control", "no-store");
+  return response;
+});
+
+r.get("/:username/files/:slug/raw", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+  const item = await loadPublicPublishedItem(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+    c.req.param("slug"),
+  );
+  if (item?.kind !== "file" || !item.fileId) return unavailable();
+  const owner = await resolvePublicProfileOwner(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+  );
+  if (!owner) return unavailable();
+  const file = await filesRepo.findById(c.env, owner.userId, item.fileId);
+  if (file?.kind !== "file") return unavailable();
+  const response = await streamRawFile(c.env, file, { request: c.req.raw });
+  response.headers.delete("x-file-id");
+  response.headers.set("cache-control", "no-store");
+  return response;
+});
+
+r.get("/:username/files/:slug/download", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+  const item = await loadPublicPublishedItem(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+    c.req.param("slug"),
+  );
+  if (item?.kind !== "file" || !item.fileId) return unavailable();
+  if (!item.allowDownload) return errorResponse(403, "downloads disabled for this publication");
+  const owner = await resolvePublicProfileOwner(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+  );
+  if (!owner) return unavailable();
+  const file = await filesRepo.findById(c.env, owner.userId, item.fileId);
+  if (file?.kind !== "file") return unavailable();
+  const response = await streamRawFile(c.env, file, { download: true, request: c.req.raw });
+  response.headers.delete("x-file-id");
   response.headers.set("cache-control", "no-store");
   return response;
 });

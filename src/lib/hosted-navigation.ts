@@ -23,6 +23,7 @@ const HOSTED_APP_PATHS = new Set([
   "account-recovery",
   "admin",
   "dashboard",
+  "drawio",
   "f",
   "files",
   "folders",
@@ -31,6 +32,7 @@ const HOSTED_APP_PATHS = new Set([
   "login",
   "onboarding",
   "projects",
+  "public-sites",
   "recent",
   "recents",
   "s",
@@ -54,6 +56,7 @@ export function isHostedPublicProfilePath(pathname: string): boolean {
 
 export function isPublicVisitorPath(pathname: string, mode?: DeploymentMode): boolean {
   if (pathname.startsWith("/share/")) return true;
+  if (pathname.startsWith("/public-sites/")) return true;
   return mode === "hosted" && isHostedPublicProfilePath(pathname);
 }
 

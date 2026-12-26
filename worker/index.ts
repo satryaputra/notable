@@ -10,19 +10,15 @@
 import { Hono } from "hono";
 import { isHostAllowed, isOriginAllowed, resolveDeploymentConfig } from "./deployment";
 import { runHostedAccountDeletionCleanup } from "./hosted-account";
-import {
-  hostedPublicPath,
-  loadPublicProfile,
-  loadPublicPublishedItem,
-  parseProfileView,
-} from "./hosted-profile";
+import { hostedPublicPath, loadPublicProfile, parseProfileView } from "./hosted-profile";
 import {
   injectSpaBoot,
   publicHtmlResponse,
-  renderPublicItemHtml,
   renderPublicProfileHtml,
   renderUnavailableHtml,
 } from "./hosted-profile-html";
+import { serveHostedPublicSlug } from "./hosted-public-dispatch";
+import { publicSites } from "./hosted-public-sites";
 import { errorResponse } from "./lib/responses";
 import { cors } from "./middleware/cors";
 import type { AppEnv } from "./middleware/types";
@@ -86,6 +82,7 @@ app.route("/api/public", publicProfileRoutes);
 // access-control invariants that depend on this split.
 app.route("/sites", ownerSites);
 app.route("/shared", sharedSites);
+app.route("/public-sites", publicSites);
 // Nested share routers under file/folder owner namespaces. These mount
 // AFTER the resource routers so unrelated method+path combos within
 // the resource don't get shadowed.
@@ -204,7 +201,8 @@ export default {
     if (
       url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/sites/") ||
-      url.pathname.startsWith("/shared/")
+      url.pathname.startsWith("/shared/") ||
+      url.pathname.startsWith("/public-sites/")
     ) {
       return await app.fetch(req, env, ctx);
     }
@@ -214,19 +212,18 @@ export default {
       if (publicPath) {
         const origin = deployment.config.hostedOrigin ?? url.origin;
         if (publicPath.slug) {
-          const item = publicPath.username
-            ? await loadPublicPublishedItem(env, publicPath.username, publicPath.slug)
-            : null;
-          if (!item) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
-          return hostedPublicHtml(
+          if (!publicPath.username) {
+            return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+          }
+          return serveHostedPublicSlug({
             req,
             env,
-            renderPublicItemHtml({
-              item,
-              origin,
-              view: parseProfileView(url.searchParams.get("view")),
-            }),
-          );
+            username: publicPath.username,
+            slug: publicPath.slug,
+            origin,
+            view: parseProfileView(url.searchParams.get("view")),
+            html: hostedPublicHtml,
+          });
         }
         const profile = await loadPublicProfile(env, publicPath.username);
         if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);

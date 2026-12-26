@@ -758,13 +758,22 @@ function SaveControl({ bridge, version }: { bridge: EditorHeaderBridge; version:
 
 function PublicStatus({ fileId, kind }: { fileId: string; kind: FileKind }) {
   const config = usePublicConfig();
-  const access = useShareAccess("file", fileId, config.data?.mode === "hosted" && kind === "notes");
+  const access = useShareAccess(
+    "file",
+    fileId,
+    config.data?.mode === "hosted" &&
+      (kind === "notes" ||
+        kind === "excalidraw" ||
+        kind === "drawio" ||
+        kind === "static-site" ||
+        kind === "file"),
+  );
   if (access.data?.access !== "public") return null;
   return (
     <span
       data-testid="editor-public-status"
       className="hidden shrink-0 items-center rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground sm:inline-flex"
-      title="This Note is Public. Autosave updates the live page."
+      title="This item is Public. Autosave updates the live page."
     >
       Public
     </span>

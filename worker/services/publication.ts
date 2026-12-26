@@ -1,4 +1,5 @@
-// Hosted Note publication and direct grant transitions.
+// Hosted file publication and direct grant transitions. Notes, Whiteboards
+// and Diagrams share the same atomic slug, Share and withdrawal rules.
 //
 // Public listing and an active direct token are never simultaneous.
 // Transitions commit in one D1 batch so a failed or cancelled change
@@ -11,6 +12,11 @@ import * as filesRepo from "../db/repos/files";
 import * as sharesRepo from "../db/repos/shares";
 import { resolveDeploymentConfig } from "../deployment";
 import { hostedUsernameForUser } from "../hosted-onboarding";
+import { slugFallbackForKind } from "../hosted-public-canvas";
+import {
+  assertOwnerMayPublishFile,
+  PublicationEligibilityError,
+} from "../hosted-publication-eligibility";
 import { nextAvailableSlug, slugFromTitle, validateHostedSlug } from "../hosted-slug";
 import { newId, newToken } from "../lib/crypto";
 import { now } from "../lib/util";
@@ -40,6 +46,13 @@ export interface PublicationRow {
   slug: string;
   allow_download: number | boolean;
   source: "direct" | "inherited";
+}
+
+export interface PublicLayoutItem {
+  type: ShareTargetType;
+  id: string;
+  pinned: boolean;
+  position: number;
 }
 
 export class PublicationError extends Error {
@@ -209,6 +222,7 @@ async function allocateSlug(
   targetId: string,
   requested: string | null,
   title: string,
+  fallback: string,
 ): Promise<string> {
   const taken = await takenSlugs(env, owner, targetType, targetId);
   if (requested) {
@@ -225,13 +239,20 @@ async function allocateSlug(
     .bind(owner, targetType, targetId)
     .first<{ slug: string }>();
   if (ownRetired?.slug && !taken.has(ownRetired.slug)) return ownRetired.slug;
-  return nextAvailableSlug(slugFromTitle(title), taken);
+  return nextAvailableSlug(slugFromTitle(title, fallback), taken);
 }
 
-async function requireLiveNote(env: Env, owner: string, fileId: string): Promise<FileRow> {
+async function requirePublishableFile(env: Env, owner: string, fileId: string): Promise<FileRow> {
   const file = await filesRepo.findById(env, owner, fileId);
   if (!file) throw new PublicationError(404, "file not found");
-  if (file.kind !== "notes") throw new PublicationError(400, "only Notes can be published");
+  try {
+    await assertOwnerMayPublishFile(env, owner, file.kind);
+  } catch (error) {
+    if (error instanceof PublicationEligibilityError) {
+      throw new PublicationError(error.status, error.message);
+    }
+    throw error;
+  }
   return file;
 }
 
@@ -357,20 +378,20 @@ async function publishedPublic(
   fileId: string,
 ): Promise<PublicationPublic> {
   const created = await findPublication(env, owner, "file", fileId);
-  if (!created) throw new PublicationError(409, "Could not publish this Note.");
+  if (!created) throw new PublicationError(409, "Could not publish this item.");
   const pub = await publicationPublic(env, owner, created);
   if (!pub) throw new PublicationError(403, "username required");
   return pub;
 }
 
-export async function publishNote(
+export async function publishFile(
   env: Env,
   owner: string,
   fileId: string,
   body: { allowDownload?: boolean; confirm?: boolean; slug?: string },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  const file = await requireLiveNote(env, owner, fileId);
+  const file = await requirePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (existing) {
     if (existing.source === "inherited") {
@@ -396,14 +417,16 @@ export async function publishNote(
     return pub;
   }
 
-  // A legacy BlockNote blob has no public Markdown rendering. Refuse
-  // publication explicitly instead of listing a note that opens empty.
-  const source = await loadNotePublicationSource(env, file);
-  if (source.state === "unsupported") {
-    throw new PublicationError(
-      409,
-      "This Note uses an older format. Open and save it once before publishing.",
-    );
+  // Only Notes need a Markdown projection. A legacy BlockNote blob has no
+  // public Markdown rendering, so refuse instead of listing an empty article.
+  if (file.kind === "notes") {
+    const source = await loadNotePublicationSource(env, file);
+    if (source.state === "unsupported") {
+      throw new PublicationError(
+        409,
+        "This Note uses an older format. Open and save it once before publishing.",
+      );
+    }
   }
 
   const active = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
@@ -415,7 +438,15 @@ export async function publishNote(
   const allowDownload = body.allowDownload !== false;
   const confirm = body.confirm === true;
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const slug = await allocateSlug(env, owner, "file", fileId, requested, file.name);
+    const slug = await allocateSlug(
+      env,
+      owner,
+      "file",
+      fileId,
+      requested,
+      file.name,
+      slugFallbackForKind(file.kind),
+    );
     const ts = now();
     const statements = [
       reclaimOwnRetiredSlugIfFreeStmt(env, owner, fileId, slug, confirm, ts),
@@ -449,8 +480,10 @@ export async function publishNote(
     }
     if (requested) throw new PublicationError(409, "That slug is already in use.");
   }
-  throw new PublicationError(409, "Could not publish this Note.");
+  throw new PublicationError(409, "Could not publish this item.");
 }
+
+export const publishNote = publishFile;
 
 export async function updatePublication(
   env: Env,
@@ -459,7 +492,7 @@ export async function updatePublication(
   body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLiveNote(env, owner, fileId);
+  await requirePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (!existing) throw new PublicationError(404, "publication not found");
 
@@ -600,7 +633,7 @@ export async function switchPublicToShare(
   body: { allowDownload?: boolean; expiresAt?: number | null; label?: string | null },
 ): Promise<ShareRow> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLiveNote(env, owner, fileId);
+  await requirePublishableFile(env, owner, fileId);
 
   const blocked =
     "This item is still available through a parent folder. Move it out of that folder to share it.";
@@ -618,7 +651,7 @@ export async function switchPublicToShare(
         continue;
       }
     }
-    // A directly published Note under a published folder is still Public
+    // A directly published file under a published folder is still Public
     // through that ancestor. Switching it to Share must not retire its
     // direct listing while the parent continues to grant access.
     if (await parentPublic()) throw new PublicationError(409, blocked);
@@ -670,7 +703,8 @@ export async function switchPublicToShare(
       ]);
     } catch (error) {
       // A parent folder may have been published between the pre-check and
-      // the commit. The guard statement rolls the whole batch back.
+      // the commit. The guard statement rolls the whole batch back for any
+      // file type so a live ancestor Public listing is never lost.
       if (await parentPublic()) throw new PublicationError(409, blocked);
       const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
       if (winner && !(await findPublication(env, owner, "file", fileId))) return winner;
@@ -681,7 +715,7 @@ export async function switchPublicToShare(
     const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
     if (winner && !(await findPublication(env, owner, "file", fileId))) return winner;
   }
-  throw new PublicationError(409, "Could not switch this Note to Share.");
+  throw new PublicationError(409, "Could not switch this item to Share.");
 }
 
 export async function makeNotePrivate(env: Env, owner: string, fileId: string): Promise<void> {
@@ -704,59 +738,142 @@ export async function makeNotePrivate(env: Env, owner: string, fileId: string): 
   await env.DB.batch(statements);
 }
 
+export const makeFilePrivate = makeNotePrivate;
+
 export async function listOwnerPublications(env: Env, owner: string) {
   if (!hostedMode(env)) return [];
   const username = await hostedUsernameForUser(env, owner);
   const files = await env.DB.prepare(
-    `SELECT p.slug, p.allow_download, p.target_id, f.name, f.kind, f.updated_at
+    `SELECT p.slug, p.allow_download, p.target_id, p.public_pin, p.public_position,
+            f.name, f.kind, f.updated_at
      FROM hosted_publications p
      JOIN files f ON f.id = p.target_id AND f.owner = p.owner
      WHERE p.owner = ? AND p.target_type = 'file' AND p.source = 'direct'
        AND f.deleted_at IS NULL
-     ORDER BY f.updated_at DESC`,
+     `,
   )
     .bind(owner)
     .all<{
       slug: string;
       allow_download: number;
       target_id: string;
+      public_pin: number | null;
+      public_position: number | null;
       name: string;
       kind: string;
       updated_at: number;
     }>();
   const folders = await env.DB.prepare(
-    `SELECT p.slug, p.allow_download, p.target_id, f.name, f.updated_at
+    `SELECT p.slug, p.allow_download, p.target_id, p.public_pin, p.public_position,
+            f.name, f.updated_at
      FROM hosted_publications p
      JOIN folders f ON f.id = p.target_id AND f.owner = p.owner
      WHERE p.owner = ? AND p.target_type = 'folder' AND p.source = 'direct'
        AND f.deleted_at IS NULL
-     ORDER BY f.updated_at DESC`,
+     `,
   )
     .bind(owner)
     .all<{
       slug: string;
       allow_download: number;
       target_id: string;
+      public_pin: number | null;
+      public_position: number | null;
       name: string;
       updated_at: number;
     }>();
   const fileItems = (files.results ?? []).map((row) => ({
     id: row.target_id,
+    type: "file" as const,
     name: row.name,
     kind: row.kind,
     slug: row.slug,
     allowDownload: row.allow_download === 1,
     updatedAt: row.updated_at,
     canonicalPath: username ? `/${username}/${row.slug}` : null,
+    pinned: row.public_pin !== null,
+    position: row.public_position,
   }));
   const folderItems = (folders.results ?? []).map((row) => ({
     id: row.target_id,
+    type: "folder" as const,
     name: row.name,
     kind: "folder",
     slug: row.slug,
     allowDownload: row.allow_download === 1,
     updatedAt: row.updated_at,
     canonicalPath: username ? `/${username}/${row.slug}` : null,
+    pinned: row.public_pin !== null,
+    position: row.public_position,
   }));
-  return [...folderItems, ...fileItems].sort((a, b) => b.updatedAt - a.updatedAt);
+  return [...folderItems, ...fileItems].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.position != null || b.position != null) {
+      const byPosition =
+        (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER);
+      if (byPosition !== 0) return byPosition;
+    }
+    if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+    return b.updatedAt - a.updatedAt || a.name.localeCompare(b.name);
+  });
+}
+
+export async function updateOwnerPublicLayout(
+  env: Env,
+  owner: string,
+  items: PublicLayoutItem[],
+): Promise<void> {
+  if (!hostedMode(env)) throw new PublicationError(404, "publication not found");
+  if (!(await hostedUsernameForUser(env, owner))) {
+    throw new PublicationError(404, "publication not found");
+  }
+
+  const live = await env.DB.prepare(
+    `SELECT p.target_type, p.target_id
+     FROM hosted_publications p
+     LEFT JOIN files f
+       ON p.target_type = 'file' AND f.id = p.target_id AND f.owner = p.owner
+     LEFT JOIN folders d
+       ON p.target_type = 'folder' AND d.id = p.target_id AND d.owner = p.owner
+     WHERE p.owner = ? AND p.source = 'direct'
+       AND ((p.target_type = 'file' AND f.deleted_at IS NULL)
+         OR (p.target_type = 'folder' AND d.deleted_at IS NULL))`,
+  )
+    .bind(owner)
+    .all<{ target_type: ShareTargetType; target_id: string }>();
+  const owned = new Set((live.results ?? []).map((row) => `${row.target_type}:${row.target_id}`));
+  if (items.some((item) => !owned.has(`${item.type}:${item.id}`))) {
+    throw new PublicationError(404, "publication not found");
+  }
+  if (items.length === 0) return;
+
+  await env.DB.prepare(
+    `WITH requested AS (
+       SELECT json_extract(value, '$.type') AS target_type,
+              json_extract(value, '$.id') AS target_id,
+              json_extract(value, '$.pinned') AS pinned,
+              json_extract(value, '$.position') AS position
+       FROM json_each(?)
+     )
+     UPDATE hosted_publications
+     SET public_pin = CASE WHEN (
+           SELECT pinned FROM requested
+           WHERE requested.target_type = hosted_publications.target_type
+             AND requested.target_id = hosted_publications.target_id
+         ) = 1 THEN 1 ELSE NULL END,
+         public_position = (
+           SELECT position FROM requested
+           WHERE requested.target_type = hosted_publications.target_type
+             AND requested.target_id = hosted_publications.target_id
+         ),
+         updated_at = ?
+     WHERE owner = ? AND source = 'direct'
+       AND EXISTS (
+         SELECT 1 FROM requested
+         WHERE requested.target_type = hosted_publications.target_type
+           AND requested.target_id = hosted_publications.target_id
+       )`,
+  )
+    .bind(JSON.stringify(items), now(), owner)
+    .run();
 }

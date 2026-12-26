@@ -40,7 +40,7 @@ export function FilesTabs({ active, hosted }: { active: TabId; hosted: boolean }
               : "border-transparent text-muted-foreground hover:text-foreground",
           )}
         >
-          {t.label}
+          {t.id === "all" && hosted ? "All files" : t.label}
         </Link>
       ))}
     </div>
@@ -51,7 +51,7 @@ const SUBTITLES: Record<TabId, string> = {
   all: "Everything you own, across projects.",
   starred: "Files and folders you starred.",
   shared: "Links you have shared with others.",
-  public: "Notes listed on your public profile.",
+  public: "Items listed on your public profile.",
   trash: "Deleted items you can still restore.",
 };
 
