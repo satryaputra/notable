@@ -1,10 +1,31 @@
-name: Deploy
+name: Deploy (hosted production)
 
+# Hosted production deploy is manual and main-only. There is no automatic
+# push trigger: a release is dispatched by hand with the exact commit SHA to
+# deploy and explicit confirmations that backup, closed registration and
+# manual migrations are all in place.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Full 40-character git SHA on main to deploy'
+        required: true
+        type: string
+      confirm_backup:
+        description: 'I confirm production D1 and R2 backups are complete and verified'
+        required: true
+        type: boolean
+        default: false
+      confirm_registration_closed:
+        description: 'I confirm hosted registration is closed (REGISTRATION_ENABLED=false)'
+        required: true
+        type: boolean
+        default: false
+      confirm_migrations_applied:
+        description: 'I confirm production D1 migrations were applied manually before this deploy'
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +36,7 @@ concurrency:
 
 jobs:
   checks:
+    if: github.ref == 'refs/heads/main' && inputs.ref == github.sha && inputs.confirm_backup && inputs.confirm_registration_closed && inputs.confirm_migrations_applied
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -52,15 +74,25 @@ jobs:
 
   deploy:
     needs: checks
-    name: Deploy to Cloudflare (notable.satryaputra.com)
+    name: Deploy hosted production (notable.satryaputra.com)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
       name: production
       url: https://notable.satryaputra.com
     steps:
-      - name: Check out repository
+      - name: Check out the tested commit
         uses: actions/checkout@v4
+
+      - name: Verify the approved revision still heads main
+        env:
+          EXPECTED_SHA: ${{ inputs.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -80,19 +112,37 @@ jobs:
       - name: Fetch draw.io assets
         run: pnpm drawio:assets
 
-      # Production stays on the existing self-hosted mode/bindings/routing.
-      # Hosted deployment is disabled; wrangler.hosted.toml is local-only.
-      - name: Build self-hosted application
-        run: pnpm build
+      - name: Build hosted application
+        run: pnpm build:hosted
 
-      - name: Apply production D1 migrations
-        run: pnpm db:migrate:production:remote
+      # No remote migrations here. Production D1 migrations are a manual
+      # prerequisite applied before dispatch (`pnpm db:migrations:list:*`,
+      # `pnpm db:migrate:production:remote`), confirmed by the gate above.
+      - name: Deploy hosted production Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Deploy production Worker (self-hosted mode)
-        run: pnpm exec wrangler deploy --config wrangler.production.toml
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLERK_PUBLISHABLE_KEY: ${{ secrets.HOSTED_CLERK_PUBLISHABLE_KEY }}
+          CLERK_SECRET_KEY: ${{ secrets.HOSTED_CLERK_SECRET_KEY }}
+          CLERK_JWT_KEY: ${{ secrets.HOSTED_CLERK_JWT_KEY }}
+          CLERK_ISSUER: ${{ secrets.HOSTED_CLERK_ISSUER }}
+          OWNER_GITHUB_ID: ${{ secrets.HOSTED_OWNER_GITHUB_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CLERK_ISSUER" == "https://clerk.notable.satryaputra.com" ]]
+          [[ "$CLERK_PUBLISHABLE_KEY" == "pk_live_Y2xlcmsubm90YWJsZS5zYXRyeWFwdXRyYS5jb20k" ]]
+          [[ "$CLERK_SECRET_KEY" == sk_live_?* && "$OWNER_GITHUB_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ -n "$CLOUDFLARE_ACCOUNT_ID" && -n "$CLOUDFLARE_API_TOKEN" ]]
+          [[ "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          # Ship credentials with this version. Omitted Worker secrets are retained.
+          umask 077
+          file="$(mktemp "$RUNNER_TEMP/hosted-XXXXXX.json")"
+          trap 'rm -f -- "$file"' EXIT
+          node -e '
+            const {CLERK_SECRET_KEY, CLERK_JWT_KEY, CLERK_ISSUER, CLERK_PUBLISHABLE_KEY, OWNER_GITHUB_ID} = process.env;
+            const bindings = {CLERK_SECRET_KEY, CLERK_ISSUER, CLERK_PUBLISHABLE_KEY, OWNER_GITHUB_ID};
+            if (CLERK_JWT_KEY) bindings.CLERK_JWT_KEY = CLERK_JWT_KEY;
+            process.stdout.write(JSON.stringify(bindings));
+          ' > "$file"
+          pnpm exec wrangler deploy --config wrangler.hosted.production.toml --secrets-file "$file"

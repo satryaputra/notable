@@ -193,8 +193,7 @@ is unchanged.
 - Existing production deployments use the explicit `wrangler.production.toml`
   (the original self-hosted bindings and `notable.satryaputra.com` custom
   domain, pinned to `DEPLOYMENT_MODE = "self-hosted"`). `pnpm deploy:production`
-  and the automatic deploy workflow use that config, never the placeholder
-  values in `wrangler.toml`.
+  uses that config, never the placeholder values in `wrangler.toml`.
 - Admin bootstrap, invitations, password changes, Home and all file types work
   without Clerk credentials or network calls.
 - `GET /api/config` publishes only safe client configuration:
@@ -209,7 +208,7 @@ stay in place. Only development and migration rehearsals use isolated resources.
 This checkout implements [hosted GitHub sign-in](https://github.com/satryaputra/notable/issues/18)
 and [Owner identity linking](https://github.com/satryaputra/notable/issues/19)
 against isolated local data. The live production site still uses local login
-because hosted production config is pending. Switching production now would
+because the hosted production switch is pending. Switching production now would
 lock the Owner out.
 
 Before opening registration:
@@ -232,9 +231,9 @@ Before opening registration:
   `REGISTRATION_ENABLED = "false"`, with placeholder local D1/R2 bindings. It
   declares no route or custom domain and references no production Worker,
   database, bucket or domain. `pnpm deploy:hosted` is a guard that exits with an
-  error, and there are no remote hosted migration scripts. The automatic `main`
-  deployment workflow only deploys `wrangler.production.toml` in self-hosted
-  mode.
+  error, and there are no remote hosted migration scripts. Hosted production
+  deploys use `wrangler.hosted.production.toml` through a manual, main-only
+  release workflow (`.github/workflows/deploy.yml`); there is no automatic push.
 - The Worker enforces `HOSTED_DOMAIN` before routing, including the SPA and its
   assets. Wrong scheme, host, port or `Host` receives `403`, and a mismatched
   `Origin` on hosted `/api/*` receives `403`. Missing/invalid hosted config
