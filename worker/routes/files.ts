@@ -71,7 +71,9 @@ import {
   growthBytes,
   largestImageBytes,
   markThumbBytesUnknown,
+  memberQuotaApplies,
   quotaErrorResponse,
+  reconcileKnownFile,
   setFileThumbBytes,
   withQuota,
 } from "../services/quota";
@@ -634,6 +636,9 @@ r.put("/:id/thumb", async (c) => {
   if (buf.byteLength > MAX_THUMB_BYTES) return errorResponse(413, "thumbnail too large");
 
   try {
+    if (await memberQuotaApplies(c.env, owner)) {
+      await reconcileKnownFile(c.env, owner, row.id);
+    }
     const previousBytes = await ensureFileThumbBytes(c.env, row.id, row.has_thumb);
     return await withQuota(
       c.env,
@@ -659,6 +664,7 @@ r.put("/:id/thumb", async (c) => {
         }
         return jsonResponse({ ok: true });
       },
+      [row.id],
     );
   } catch (error) {
     const quota = quotaErrorResponse(error);
@@ -856,6 +862,7 @@ r.post("/:id/assets", async (c) => {
         const committed = await upsertStaticSiteAssets(c.env, row, pending, nextManifest);
         return siteResponse(c.env, owner, row, nextManifest, committed);
       },
+      [row.id],
     );
   } catch (error) {
     const quota = quotaErrorResponse(error);
@@ -952,6 +959,7 @@ r.post("/:id/assets/zip", async (c) => {
         );
         return siteResponse(c.env, owner, row, nextManifest, committed);
       },
+      [row.id],
     );
   } catch (error) {
     const quota = quotaErrorResponse(error);

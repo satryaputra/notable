@@ -380,6 +380,7 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
           updatedAt: ts,
         } satisfies FileMeta);
       },
+      [row.id],
     );
   } catch (error) {
     if (error instanceof FilePolicyError) return errorResponse(error.status, error.message);
@@ -609,6 +610,7 @@ export async function mirrorRenameIntoExcalidrawBlob(
         await filesRepo.updateMeta(env, row.owner, row.id, { size_bytes: encoded.byteLength });
       }
     },
+    [row.id],
   );
   return encoded.byteLength;
 }

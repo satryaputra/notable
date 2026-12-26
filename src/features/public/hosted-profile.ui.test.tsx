@@ -310,6 +310,68 @@ describe("hosted public profile UI", () => {
     expect(container.textContent).not.toContain("Try free");
   });
 
+  it("rechecks Allow downloads before a public Note keyboard export", async () => {
+    let allowDownload = true;
+    const click = vi.fn();
+    const createObjectURL = vi.fn(() => "blob:public-note");
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(click);
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url.includes("/api/public/alice-notes/items/receipt-runbook")) {
+        return json({
+          username: "alice-notes",
+          avatarUrl: aliceProfile.avatarUrl,
+          slug: "receipt-runbook",
+          name: "Receipt runbook",
+          type: "file",
+          kind: "notes",
+          canonicalPath: "/alice-notes/receipt-runbook",
+          allowDownload,
+          updatedAt: Date.now(),
+          markdownSource: "# Receipt runbook\n\nHello public readers.",
+          markdownHtml: "<h1>Receipt runbook</h1><p>Hello public readers.</p>",
+        });
+      }
+      if (url.includes("/api/public/alice-notes")) return json(aliceProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes/receipt-runbook",
+    );
+    await waitForText("Hello public readers.");
+    expect(container.textContent).toContain("Download");
+
+    allowDownload = false;
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "S",
+          code: "KeyS",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(click).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Hello public readers.");
+  });
+
   it("switches the public collection between Grid and List", async () => {
     await render(
       <HostedAuthGate>

@@ -7,6 +7,8 @@ export const HOSTED_REGISTRATION_LIMIT = 5;
 export const HOSTED_REGISTRATION_WINDOW_MS = 10 * 60 * 1000;
 export const HOSTED_NAME_CHECK_LIMIT = 30;
 export const HOSTED_NAME_CHECK_WINDOW_MS = 60 * 1000;
+export const HOSTED_WRITE_LIMIT = 80;
+export const HOSTED_WRITE_WINDOW_MS = 60 * 1000;
 
 export function hostedClientIp(req: Request): string {
   const connecting = req.headers.get("cf-connecting-ip")?.trim();

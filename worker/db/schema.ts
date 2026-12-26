@@ -336,6 +336,18 @@ export const fileStorageBytes = sqliteTable("file_storage_bytes", {
   attachment_bytes: integer("attachment_bytes"),
 });
 
+// ─── hosted_quota_reconcile_cursor ────────────────────────────────────
+// Singleton progress marker for hosted scheduled storage reconciliation.
+export const hostedQuotaReconcileCursor = sqliteTable(
+  "hosted_quota_reconcile_cursor",
+  {
+    id: integer("id").primaryKey(),
+    last_owner: text("last_owner"),
+    last_file_id: text("last_file_id"),
+  },
+  (t) => [check("hosted_quota_reconcile_cursor_singleton", sql`${t.id} = 1`)],
+);
+
 // ─── tags ─────────────────────────────────────────────────────────────
 // One tag namespace per user; `name` is normalized in app code.
 export const tags = sqliteTable(

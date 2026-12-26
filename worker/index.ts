@@ -45,7 +45,7 @@ import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/share
 import tagsRoutes from "./routes/tags";
 import trashRoutes from "./routes/trash";
 import usernameRoutes from "./routes/usernames";
-import { QuotaError } from "./services/quota";
+import { QuotaError, reconcileHostedStorage } from "./services/quota";
 import { purgeExpired } from "./services/trash";
 
 const app = new Hono<AppEnv>();
@@ -248,8 +248,9 @@ export default {
   },
 
   // Daily cron (`0 4 * * *`): permanently delete Trash entries older than
-  // the 30-day retention window. `waitUntil` lets the purge (D1 + R2)
-  // finish after the handler returns.
+  // the 30-day retention window, then reconcile a bounded batch of hosted
+  // storage counters. `waitUntil` lets the work finish after the handler
+  // returns.
   async scheduled(
     _event: ScheduledController,
     env: AppEnv["Bindings"],
@@ -257,6 +258,9 @@ export default {
   ): Promise<void> {
     ctx.waitUntil(
       purgeExpired(env, Date.now()).catch((e) => console.error("purgeExpired failed", e)),
+    );
+    ctx.waitUntil(
+      reconcileHostedStorage(env).catch((e) => console.error("reconcileHostedStorage failed", e)),
     );
   },
 };
