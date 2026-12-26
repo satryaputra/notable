@@ -23,7 +23,7 @@ import { useFolders } from "@/data/folders";
 import { descendantFolderIds, folderPathLabel, resolveItems } from "@/features/actions/itemCache";
 import { useRecentDestinations } from "@/features/actions/recentDestinations";
 import { useItemActions } from "@/features/actions/useItemActions";
-import { visibilityDescription, VisibilityBadge } from "@/features/collection/VisibilityBadge";
+import { VisibilityBadge, visibilityDescription } from "@/features/collection/VisibilityBadge";
 import type { FolderMeta, ItemRef } from "@/lib/api/client";
 import { fuzzyFilter } from "@/lib/commands/fuzzy";
 import { isMacPlatform } from "@/lib/commands/keymap";

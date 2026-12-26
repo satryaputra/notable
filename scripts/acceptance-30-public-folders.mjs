@@ -372,8 +372,23 @@ async function safeMoveJourney(page, base, check) {
       (await publicBadge.getAttribute("aria-label"))?.includes("Safe move destination"),
   );
 
+  // All files lists documents only. A project displays both drag endpoints.
+  const project = await (
+    await page.request.post(`${base}/api/folders`, {
+      data: { name: "Drag project" },
+    })
+  ).json();
+  const target = await (
+    await page.request.post(`${base}/api/folders`, {
+      data: { name: "Drag destination", parentId: project.id },
+    })
+  ).json();
+  const publish = await page.request.put(`${base}/api/folders/${target.id}/publication`, {
+    data: { confirm: true, allowDownload: true },
+  });
+  check("drag destination is public", publish.ok(), `status ${publish.status()}`);
   const dragCreated = await page.request.post(`${base}/api/files`, {
-    data: { name: "Drag move draft", kind: "notes" },
+    data: { name: "Drag move draft", kind: "notes", folderId: project.id },
   });
   const dragFile = await dragCreated.json();
   await page.request.put(`${base}/api/files/${dragFile.id}`, {
@@ -384,9 +399,9 @@ async function safeMoveJourney(page, base, check) {
       source: "# Drag move draft\n\nDrag fixture.",
     }),
   });
-  await page.reload();
+  await page.goto(`${base}/folders/${project.id}`);
   const dragSource = page.locator(`[data-item-key="file:${dragFile.id}"]`);
-  const dragTarget = page.locator(`[data-item-key="folder:${destination.id}"]`);
+  const dragTarget = page.locator(`[data-item-key="folder:${target.id}"]`);
   await dragSource.dragTo(dragTarget);
   const dragConfirmation = page.getByRole("alertdialog");
   await dragConfirmation.waitFor();
@@ -395,7 +410,7 @@ async function safeMoveJourney(page, base, check) {
   const stillPrivate = await page.request.get(`${base}/api/files/${dragFile.id}/meta`);
   check(
     "canceling a drag preview leaves its item at the original parent",
-    (await stillPrivate.json()).folderId === null,
+    (await stillPrivate.json()).folderId === project.id,
   );
 
   await dragSource.dragTo(dragTarget);
@@ -407,7 +422,7 @@ async function safeMoveJourney(page, base, check) {
   const dragResult = await page.request.get(`${base}/api/files/${dragFile.id}/meta`);
   check(
     "dragging private work into a Public folder requires and honors confirmation",
-    (await dragResult.json()).folderId === destination.id,
+    (await dragResult.json()).folderId === target.id,
   );
 }
 
