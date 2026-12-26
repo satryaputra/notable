@@ -13,6 +13,7 @@ import {
   rewriteNoteAttachmentUrl,
 } from "./hosted-note-html";
 import { hostedUsernameForUser } from "./hosted-onboarding";
+import { loadPublicCanvasProjection, type PublicWhiteboardPayload } from "./hosted-public-canvas";
 import { normalizeHostedUsername, validateHostedUsername } from "./hosted-username";
 import { parseStoredFileBlob, r2FileKey } from "./lib/responses";
 import { publishableKinds } from "./services/publication-inherit";
@@ -61,6 +62,8 @@ export interface PublicPublishedItem {
   updatedAt: number;
   markdownHtml: string | null;
   markdownSource: string | null;
+  whiteboard: PublicWhiteboardPayload | null;
+  diagramXml: string | null;
   fileId: string | null;
   breadcrumbs: PublicBreadcrumb[];
   items: PublicProfileItem[];
@@ -80,6 +83,7 @@ const APP_PATHS = new Set([
   "api",
   "assets",
   "dashboard",
+  "drawio",
   "f",
   "favicon.svg",
   "favicon",
@@ -555,6 +559,8 @@ export async function loadPublicPublishedItem(
       updatedAt: folder.updated_at,
       markdownHtml: null,
       markdownSource: null,
+      whiteboard: null,
+      diagramXml: null,
       fileId: null,
       breadcrumbs,
       items: folderListingItems(
@@ -578,6 +584,7 @@ export async function loadPublicPublishedItem(
     return null;
   }
   const note = file.kind === "notes" ? await loadNoteMarkdown(env, file.id) : null;
+  const canvas = await loadPublicCanvasProjection(env, file.id, file.kind);
   const attachmentPrefix = `/api/public/${encodeURIComponent(resolved.username)}/notes/${encodeURIComponent(pub.slug)}/attachments`;
   const publicSource = note ? rewriteMarkdownAttachmentUrls(note, file.id, attachmentPrefix) : null;
   const breadcrumbs = visibleBreadcrumbs(
@@ -605,6 +612,8 @@ export async function loadPublicPublishedItem(
           imageUrl: (src) => rewriteNoteAttachmentUrl(file.id, attachmentPrefix, src),
         })
       : null,
+    whiteboard: canvas.whiteboard,
+    diagramXml: canvas.diagramXml,
     fileId: file.id,
     breadcrumbs,
     items: [],

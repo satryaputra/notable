@@ -12,6 +12,8 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { relTime } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { publicItemUrl } from "@/lib/url";
+import { PublicCanvasStage } from "./viewers/PublicCanvasStage";
+import type { PublicWhiteboardScene } from "./viewers/PublicWhiteboardViewer";
 
 interface PublicProfileItem {
   type: "file" | "folder";
@@ -413,6 +415,8 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
         updatedAt: number;
         markdownHtml: string | null;
         markdownSource: string | null;
+        whiteboard: PublicWhiteboardScene | null;
+        diagramXml: string | null;
         breadcrumbs: Array<{ name: string; slug: string }>;
         items: PublicProfileItem[];
         parentPath: string | null;
@@ -428,6 +432,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
       event.preventDefault();
       void fetch(`/api/public/${encodeURIComponent(username)}/items/${encodeURIComponent(slug)}`, {
         credentials: "include",
+        cache: "no-store",
       })
         .then(async (resp) => {
           if (!resp.ok) {
@@ -436,14 +441,23 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
           }
           const latest = (await resp.json()) as {
             name: string;
+            kind: string;
             allowDownload: boolean;
             markdownSource: string | null;
           };
-          if (!latest.allowDownload || !latest.markdownSource) {
-            toast.error("Downloads are disabled for this Note");
+          if (!latest.allowDownload) {
+            toast.error("Downloads are disabled for this item");
             return;
           }
-          downloadPublicNote(latest.name, latest.markdownSource);
+          if (latest.kind === "notes" && latest.markdownSource) {
+            downloadPublicNote(latest.name, latest.markdownSource);
+            return;
+          }
+          if (latest.kind === "excalidraw" || latest.kind === "drawio") {
+            window.location.href = `/api/public/${encodeURIComponent(username)}/items/${encodeURIComponent(slug)}/download`;
+            return;
+          }
+          toast.error("Downloads are disabled for this item");
         })
         .catch(() => {
           toast.error("Could not verify download permissions. Please try again.");
@@ -474,7 +488,12 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
   }
 
   const signedIn = Boolean(me.data);
-  const downloadHref = `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`;
+  const downloadHref =
+    item.data.allowDownload && item.data.kind === "notes"
+      ? `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`
+      : item.data.allowDownload && (item.data.kind === "excalidraw" || item.data.kind === "drawio")
+        ? `/api/public/${encodeURIComponent(item.data.username)}/items/${encodeURIComponent(slug)}/download`
+        : null;
   const itemHref = (childSlug: string) =>
     `/${item.data.username}/${childSlug}${view === "list" ? "?view=list" : ""}`;
   const folders = (item.data.items ?? []).filter((entry) => entry.type === "folder");
@@ -513,7 +532,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
           >
             Copy link
           </Button>
-          {item.data.allowDownload && item.data.kind === "notes" ? (
+          {downloadHref ? (
             <Button
               variant="outline"
               size="sm"
@@ -550,7 +569,22 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
             ))}
           </nav>
         ) : null}
-        {item.data.type === "folder" ? (
+        {item.data.kind === "excalidraw" || item.data.kind === "drawio" ? (
+          <div className="relative flex h-[calc(100dvh-110px)] min-h-[420px] flex-col">
+            <div className="pb-3">
+              <h1 className="text-xl font-semibold">{item.data.name}</h1>
+              <p className="text-sm text-muted-foreground">
+                {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
+              </p>
+            </div>
+            <PublicCanvasStage
+              kind={item.data.kind}
+              name={item.data.name}
+              whiteboard={item.data.whiteboard}
+              diagramXml={item.data.diagramXml}
+            />
+          </div>
+        ) : item.data.type === "folder" ? (
           <div>
             <div className="mb-4 flex items-center justify-between gap-3">
               <h1 className="text-3xl font-semibold">{item.data.name}</h1>

@@ -115,6 +115,7 @@ footer.foot{display:flex;justify-content:space-between;gap:12px;padding:24px 0 3
 .unavailable{min-height:100dvh;display:grid;place-items:center;padding:24px;text-align:center}
 article{max-width:72ch}article h1{font-size:32px;line-height:1.2;margin:0 0 8px}
 article p,article li{font-size:16px;line-height:1.65}article img{display:block;margin:16px 0;border-radius:10px}
+.canvas-shell{min-height:60dvh;border:1px solid var(--border);border-radius:14px;padding:16px;background:var(--sidebar)}
 article pre{overflow:auto;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--sidebar)}
 article code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
 @media (max-width:860px){
@@ -307,6 +308,25 @@ function folderCollectionHtml(item: PublicPublishedItem, view: PublicProfileView
     : gridItems(profile, view, Date.now());
 }
 
+function publicDownloadHref(item: PublicPublishedItem): string | null {
+  if (!item.allowDownload) return null;
+  if (item.kind === "notes") {
+    return `/api/public/${encodeURIComponent(item.username)}/notes/${encodeURIComponent(item.slug)}/download`;
+  }
+  if (item.kind === "excalidraw" || item.kind === "drawio") {
+    return `/api/public/${encodeURIComponent(item.username)}/items/${encodeURIComponent(item.slug)}/download`;
+  }
+  return null;
+}
+
+function renderPublicCanvasBody(item: PublicPublishedItem): string {
+  return `<section class="canvas-shell" data-public-kind="${escapeHtml(item.kind)}">
+    <h1>${escapeHtml(item.name)}</h1>
+    <p class="sub">${escapeHtml(kindLabel(item.kind))} · Updated ${escapeHtml(new Date(item.updatedAt).toISOString())}</p>
+    <p class="sub">Open this page with JavaScript to pan, zoom and enter fullscreen.</p>
+  </section>`;
+}
+
 export function renderPublicItemHtml(opts: {
   item: PublicPublishedItem;
   origin: string;
@@ -316,13 +336,14 @@ export function renderPublicItemHtml(opts: {
   const description = `${opts.item.name} by ${opts.item.username} on Notable.`;
   const canonical = `${opts.origin}${opts.item.canonicalPath}`;
   const view = opts.view ?? "grid";
-  const download =
-    opts.item.allowDownload && opts.item.kind === "notes"
-      ? `<a class="btn btn-outline" href="/api/public/${encodeURIComponent(opts.item.username)}/notes/${encodeURIComponent(opts.item.slug)}/download">Download</a>`
-      : "";
+  const downloadHref = publicDownloadHref(opts.item);
+  const download = downloadHref
+    ? `<a class="btn btn-outline" href="${escapeHtml(downloadHref)}">Download</a>`
+    : "";
   const back = opts.item.parentPath
     ? `<a class="btn btn-ghost" href="${escapeHtml(`${opts.item.parentPath}${view === "list" ? "?view=list" : ""}`)}">Back</a>`
     : "";
+  const canvas = opts.item.kind === "excalidraw" || opts.item.kind === "drawio";
   const content =
     opts.item.type === "folder"
       ? `${breadcrumbHtml(opts.item, view)}
@@ -332,7 +353,9 @@ export function renderPublicItemHtml(opts: {
     <a href="${escapeHtml(`${opts.item.canonicalPath}?view=list`)}" aria-label="List view"${view === "list" ? ' aria-current="page"' : ""}>☰</a>
   </div>
   ${folderCollectionHtml(opts.item, view)}`
-      : `<article>
+      : canvas
+        ? renderPublicCanvasBody(opts.item)
+        : `<article>
     ${breadcrumbHtml(opts.item, view)}
     <h1>${escapeHtml(opts.item.name)}</h1>
     <p class="sub">${escapeHtml(kindLabel(opts.item.kind))} · Updated ${escapeHtml(new Date(opts.item.updatedAt).toISOString())}</p>

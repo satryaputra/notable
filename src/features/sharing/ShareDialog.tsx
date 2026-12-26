@@ -82,8 +82,11 @@ export function ShareDialog({
   const publication = access.data?.publication ?? null;
   const hosted = config.data?.mode === "hosted";
   const canPublish =
-    hosted && (targetType === "folder" || (targetType === "file" && targetKind === "notes"));
-  const effectivePublic = access.data?.access === "public";
+    hosted &&
+    (targetType === "folder" ||
+      (targetType === "file" &&
+        (targetKind === "notes" || targetKind === "excalidraw" || targetKind === "drawio")));
+  const effectivePublic = access.data?.access === "public" && !!publication;
   const effectiveShare =
     access.data?.access === "share" || !!primary || inherited.length > 0 || effectivePublic;
 
@@ -109,7 +112,7 @@ export function ShareDialog({
     if (effectivePublic) {
       const ok = await confirmDialog({
         title:
-          targetType === "folder" ? "Switch this folder to Share?" : "Switch this Note to Share?",
+          targetType === "folder" ? "Switch this folder to Share?" : "Switch this item to Share?",
         description: "The public URL stops working. A new share link is created.",
         confirmLabel: "Switch to Share",
       });
@@ -353,7 +356,7 @@ export function ShareDialog({
                   <div className="text-xs text-muted-foreground">
                     {targetType === "folder"
                       ? "Anyone can browse this folder."
-                      : "Anyone can read this Note."}
+                      : "Anyone can read this item."}
                   </div>
                 </button>
               ) : null}

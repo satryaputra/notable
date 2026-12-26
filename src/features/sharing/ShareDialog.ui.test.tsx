@@ -233,4 +233,76 @@ describe("ShareDialog hosted Public choice", () => {
     expect(pageText()).toContain("/alice-notes/meeting-notes");
     expect(document.querySelector('[aria-label="Public slug"]')).toBeTruthy();
   });
+
+  it("offers the Public choice for a Private hosted Whiteboard", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: false,
+          clerkPublishableKey: null,
+        });
+      }
+      if (url.includes(`/api/files/${FILE_ID}/shares`)) {
+        return json({
+          tokens: [],
+          access: "private",
+          inherited: [],
+          canMakePrivate: true,
+          publication: null,
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <ShareDialog
+        open
+        onOpenChange={() => undefined}
+        targetType="file"
+        targetId={FILE_ID}
+        targetName="Architecture sketch"
+        targetKind="excalidraw"
+      />,
+    );
+    await waitFor(() => pageText().includes("Anyone can read"), "whiteboard public choice");
+    expect(pageText()).toContain("Public");
+  });
+
+  it("offers the Public choice for a Private hosted Diagram", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: false,
+          clerkPublishableKey: null,
+        });
+      }
+      if (url.includes(`/api/files/${FILE_ID}/shares`)) {
+        return json({
+          tokens: [],
+          access: "private",
+          inherited: [],
+          canMakePrivate: true,
+          publication: null,
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <ShareDialog
+        open
+        onOpenChange={() => undefined}
+        targetType="file"
+        targetId={FILE_ID}
+        targetName="Service map"
+        targetKind="drawio"
+      />,
+    );
+    await waitFor(() => pageText().includes("Anyone can read"), "diagram public choice");
+    expect(pageText()).toContain("Public");
+  });
 });

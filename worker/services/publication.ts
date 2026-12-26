@@ -1,4 +1,5 @@
-// Hosted Note publication and direct grant transitions.
+// Hosted file publication and direct grant transitions. Notes, Whiteboards
+// and Diagrams share the same atomic slug, Share and withdrawal rules.
 //
 // Public listing and an active direct token are never simultaneous.
 // Transitions commit in one D1 batch so a failed or cancelled change
@@ -11,6 +12,7 @@ import * as filesRepo from "../db/repos/files";
 import * as sharesRepo from "../db/repos/shares";
 import { resolveDeploymentConfig } from "../deployment";
 import { hostedUsernameForUser } from "../hosted-onboarding";
+import { isPublishableFileKind, slugFallbackForKind } from "../hosted-public-canvas";
 import { nextAvailableSlug, slugFromTitle, validateHostedSlug } from "../hosted-slug";
 import { newId, newToken } from "../lib/crypto";
 import { now } from "../lib/util";
@@ -207,6 +209,7 @@ async function allocateSlug(
   targetId: string,
   requested: string | null,
   title: string,
+  fallback: string,
 ): Promise<string> {
   const taken = await takenSlugs(env, owner, targetType, targetId);
   if (requested) {
@@ -223,13 +226,19 @@ async function allocateSlug(
     .bind(owner, targetType, targetId)
     .first<{ slug: string }>();
   if (ownRetired?.slug && !taken.has(ownRetired.slug)) return ownRetired.slug;
-  return nextAvailableSlug(slugFromTitle(title), taken);
+  return nextAvailableSlug(slugFromTitle(title, fallback), taken);
 }
 
-async function requireLiveNote(env: Env, owner: string, fileId: string): Promise<FileRow> {
+async function requireLivePublishableFile(
+  env: Env,
+  owner: string,
+  fileId: string,
+): Promise<FileRow> {
   const file = await filesRepo.findById(env, owner, fileId);
   if (!file) throw new PublicationError(404, "file not found");
-  if (file.kind !== "notes") throw new PublicationError(400, "only Notes can be published");
+  if (!isPublishableFileKind(file.kind)) {
+    throw new PublicationError(400, "this file type cannot be published");
+  }
   return file;
 }
 
@@ -355,20 +364,20 @@ async function publishedPublic(
   fileId: string,
 ): Promise<PublicationPublic> {
   const created = await findPublication(env, owner, "file", fileId);
-  if (!created) throw new PublicationError(409, "Could not publish this Note.");
+  if (!created) throw new PublicationError(409, "Could not publish this item.");
   const pub = await publicationPublic(env, owner, created);
   if (!pub) throw new PublicationError(403, "username required");
   return pub;
 }
 
-export async function publishNote(
+export async function publishFile(
   env: Env,
   owner: string,
   fileId: string,
   body: { allowDownload?: boolean; confirm?: boolean; slug?: string },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  const file = await requireLiveNote(env, owner, fileId);
+  const file = await requireLivePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (existing) {
     if (existing.source === "inherited") {
@@ -403,7 +412,15 @@ export async function publishNote(
   const allowDownload = body.allowDownload !== false;
   const confirm = body.confirm === true;
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const slug = await allocateSlug(env, owner, "file", fileId, requested, file.name);
+    const slug = await allocateSlug(
+      env,
+      owner,
+      "file",
+      fileId,
+      requested,
+      file.name,
+      slugFallbackForKind(file.kind),
+    );
     const ts = now();
     const statements = [
       reclaimOwnRetiredSlugIfFreeStmt(env, owner, fileId, slug, confirm, ts),
@@ -437,8 +454,10 @@ export async function publishNote(
     }
     if (requested) throw new PublicationError(409, "That slug is already in use.");
   }
-  throw new PublicationError(409, "Could not publish this Note.");
+  throw new PublicationError(409, "Could not publish this item.");
 }
+
+export const publishNote = publishFile;
 
 export async function updatePublication(
   env: Env,
@@ -447,7 +466,7 @@ export async function updatePublication(
   body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
 ): Promise<PublicationPublic> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLiveNote(env, owner, fileId);
+  await requireLivePublishableFile(env, owner, fileId);
   const existing = await findPublication(env, owner, "file", fileId);
   if (!existing) throw new PublicationError(404, "publication not found");
 
@@ -588,7 +607,7 @@ export async function switchPublicToShare(
   body: { allowDownload?: boolean; expiresAt?: number | null; label?: string | null },
 ): Promise<ShareRow> {
   if (!hostedMode(env)) throw new PublicationError(404, "not found");
-  await requireLiveNote(env, owner, fileId);
+  await requireLivePublishableFile(env, owner, fileId);
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const existing = await findPublication(env, owner, "file", fileId);
@@ -648,7 +667,7 @@ export async function switchPublicToShare(
     const winner = await sharesRepo.findActiveDirect(env, owner, "file", fileId);
     if (winner && !(await findPublication(env, owner, "file", fileId))) return winner;
   }
-  throw new PublicationError(409, "Could not switch this Note to Share.");
+  throw new PublicationError(409, "Could not switch this item to Share.");
 }
 
 export async function makeNotePrivate(env: Env, owner: string, fileId: string): Promise<void> {
@@ -670,6 +689,8 @@ export async function makeNotePrivate(env: Env, owner: string, fileId: string): 
   statements.push(revokeSharesStmt(env, owner, fileId, ts));
   await env.DB.batch(statements);
 }
+
+export const makeFilePrivate = makeNotePrivate;
 
 export async function listOwnerPublications(env: Env, owner: string) {
   if (!hostedMode(env)) return [];

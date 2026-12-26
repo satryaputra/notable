@@ -9,6 +9,7 @@ import {
   publicProfileJson,
   resolvePublicProfileOwner,
 } from "../hosted-profile";
+import { isPublicCanvasKind, publicCanvasDownload } from "../hosted-public-canvas";
 import { normalizeHostedUsername } from "../hosted-username";
 import {
   errorResponse,
@@ -59,6 +60,8 @@ r.get("/:username/items/:slug", async (c) => {
     updatedAt: item.updatedAt,
     markdownHtml: item.markdownHtml,
     markdownSource: item.markdownSource,
+    whiteboard: item.whiteboard,
+    diagramXml: item.diagramXml,
     breadcrumbs: item.breadcrumbs,
     items: item.items.map((child) => ({
       type: child.type,
@@ -93,6 +96,23 @@ r.get("/:username/notes/:slug/attachments/:attachmentId", async (c) => {
   );
   response.headers.set("cache-control", "public, max-age=0, must-revalidate");
   return response;
+});
+
+r.get("/:username/items/:slug/download", async (c) => {
+  const deployment = resolveDeploymentConfig(c.env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return unavailable();
+  const item = await loadPublicPublishedItem(
+    c.env,
+    normalizeHostedUsername(c.req.param("username")),
+    c.req.param("slug"),
+  );
+  if (!item?.fileId || !isPublicCanvasKind(item.kind)) return unavailable();
+  if (!item.allowDownload) return errorResponse(403, "downloads disabled for this publication");
+  if (!item.whiteboard && item.diagramXml === null) return unavailable();
+  return publicCanvasDownload(item.name, {
+    whiteboard: item.whiteboard,
+    diagramXml: item.diagramXml,
+  });
 });
 
 r.get("/:username/notes/:slug/download", async (c) => {
