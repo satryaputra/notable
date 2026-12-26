@@ -150,6 +150,33 @@ export async function updateMeta(
     .run();
 }
 
+// Compare-and-swap metadata commit: a replacement save only commits if the
+// row still has the exact version and size_bytes the reservation was based on.
+// Returns false when a concurrent write changed either value.
+export async function updateMetaIfUnchanged(
+  env: Env,
+  owner: string,
+  id: string,
+  expected: { version: number; size_bytes: number },
+  patch: Partial<FileRow>,
+): Promise<boolean> {
+  const db = getDb(env);
+  const result = await db
+    .update(t.files)
+    .set(patch)
+    .where(
+      and(
+        eq(t.files.id, id),
+        eq(t.files.owner, owner),
+        eq(t.files.version, expected.version),
+        eq(t.files.size_bytes, expected.size_bytes),
+        notTrashed(t.files),
+      ),
+    )
+    .run();
+  return result.meta.changes > 0;
+}
+
 // ─── Convenience: serialize a row to FileMeta with optional extras ────
 //
 // This exists because most route response paths follow the same pattern:

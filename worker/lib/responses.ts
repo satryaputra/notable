@@ -94,7 +94,13 @@ export async function streamFileResponse(
       { headers: fileHeaders(row, opts.includeFolderId) },
     );
   }
-  const obj = await env.R2.get(r2FileKey(row.id));
+  // Committed saves are stored at a version-scoped key before the D1 row
+  // advances, so a reader that loaded `row` only ever serves bytes from that
+  // exact committed version. Legacy rows and creation/copy paths without a
+  // version-scoped blob fall back to the canonical key.
+  const obj =
+    (await env.R2.get(committedBlobKey(row.id, row.version))) ??
+    (await env.R2.get(r2FileKey(row.id)));
   if (!obj) return errorResponse(404, "file blob missing in R2");
   const headers: Record<string, string> = {
     "content-type": "application/json; charset=utf-8",
@@ -310,6 +316,12 @@ export async function streamRawFile(
 // product vocabulary; the storage layout is unchanged.
 export function r2FileKey(id: string): string {
   return `scenes/${id}.json`;
+}
+// Immutable blob for a single committed row version. A save writes this key
+// with `onlyIf: { etagDoesNotMatch: "*" }`, then commits the D1 version; a
+// failed commit deletes the key without ever touching the live object.
+export function committedBlobKey(id: string, version: number): string {
+  return `committed/${id}/v${version}.json`;
 }
 export function r2ThumbKey(id: string): string {
   return `thumbs/${id}.svg`;

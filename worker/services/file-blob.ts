@@ -14,7 +14,7 @@ import {
   FilePolicyError,
 } from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
-import { errorResponse, jsonResponse, r2FileKey } from "../lib/responses";
+import { committedBlobKey, errorResponse, jsonResponse, r2FileKey } from "../lib/responses";
 import { assertNever, now } from "../lib/util";
 import type {
   DrawioFileBlob,
@@ -31,6 +31,7 @@ import { rowToMeta } from "../types";
 import {
   assertMemberDocumentSize,
   assertMemberUploadSize,
+  growthBytes,
   initFileStorageBytes,
   QuotaError,
   withQuota,
@@ -222,81 +223,62 @@ export async function writeR2Blob(
   });
 }
 
-function r2BlobRecoverKey(id: string, token: string): string {
-  return `write-recover/${id}/${token}/blob`;
+class BlobVersionConflictError extends Error {
+  constructor() {
+    super("file version changed before commit");
+    this.name = "BlobVersionConflictError";
+  }
 }
 
-async function copyR2Object(
-  env: Env,
-  from: string,
-  to: string,
-  onlyIfEtag?: string,
-): Promise<"copied" | "missing" | "precondition_failed"> {
-  const obj = await env.R2.get(from);
-  if (!obj) return "missing";
-  const put = await env.R2.put(to, obj.body, {
-    httpMetadata: obj.httpMetadata,
-    customMetadata: obj.customMetadata,
-    ...(onlyIfEtag ? { onlyIf: { etagMatches: onlyIfEtag } } : {}),
-  });
-  return put === null ? "precondition_failed" : "copied";
+async function versionMismatchResponse(env: Env, row: FileRow): Promise<Response> {
+  const tags = await tagsRepo.listForEntity(env, "file", row.id);
+  return jsonResponse(
+    { error: "version mismatch", current: rowToMeta(row, tags) },
+    { status: 409 },
+  );
 }
 
-interface BlobWriteSnapshot {
-  restore: (writtenEtag?: string) => Promise<void>;
-  discard: () => Promise<void>;
-}
-
-async function snapshotFileBlob(env: Env, id: string): Promise<BlobWriteSnapshot> {
-  const live = r2FileKey(id);
-  const recoverKey = r2BlobRecoverKey(id, newId());
-  const hadPrevious = (await copyR2Object(env, live, recoverKey)) === "copied";
-  return {
-    async restore(writtenEtag?: string) {
-      if (hadPrevious) {
-        const result = await copyR2Object(env, recoverKey, live, writtenEtag);
-        if (result === "missing") throw new Error("file blob snapshot missing");
-        // `precondition_failed` means a newer write already replaced `live`;
-        // leave the newer write intact.
-        return;
-      }
-      if (writtenEtag) {
-        const current = await env.R2.head(live);
-        if (!current || current.etag !== writtenEtag) return;
-      }
-      await env.R2.delete(live);
-    },
-    async discard() {
-      if (hadPrevious) await env.R2.delete(recoverKey).catch(() => {});
-    },
-  };
-}
-
+// Two-phase commit for an autosave:
+//   1. Claim an immutable, version-scoped R2 key with `etagDoesNotMatch: "*"`
+//      so two saves racing on the same next version cannot overwrite each
+//      other and no anonymous reader ever sees an uncommitted blob.
+//   2. Commit the D1 row with CAS on the measured version and size_bytes.
+//   3. Best-effort mirror to the canonical key for legacy/copy/rename paths.
+// A failed D1 commit deletes the claimed key; the live key and every
+// committed version remain untouched.
 async function commitFileBlobWrite(
   env: Env,
   row: FileRow,
   body: ArrayBuffer | Uint8Array,
   patch: { version: number; size_bytes: number; updated_at: number },
 ): Promise<void> {
-  const snapshot = await snapshotFileBlob(env, row.id);
-  let written: R2Object | null = null;
-  let blobWritten = false;
+  const live = r2FileKey(row.id);
+  const previousLive = await env.R2.head(live);
+  const committed = committedBlobKey(row.id, patch.version);
+  const claim = await env.R2.put(committed, body, {
+    httpMetadata: { contentType: "application/json" },
+    onlyIf: { etagDoesNotMatch: "*" },
+  });
+  if (claim === null) throw new BlobVersionConflictError();
   try {
-    written = await writeR2Blob(env, row.id, body);
-    blobWritten = true;
-    await filesRepo.updateMeta(env, row.owner, row.id, patch);
-    await snapshot.discard();
+    const updated = await filesRepo.updateMetaIfUnchanged(
+      env,
+      row.owner,
+      row.id,
+      { version: row.version, size_bytes: row.size_bytes },
+      patch,
+    );
+    if (!updated) throw new BlobVersionConflictError();
   } catch (error) {
-    try {
-      if (blobWritten) {
-        await snapshot.restore(written?.etag);
-      }
-      await snapshot.discard();
-    } catch {
-      // Leave the recovery copy if restore itself fails.
-    }
+    await env.R2.delete(committed).catch(() => {});
     throw error;
   }
+  await env.R2.put(live, body, {
+    httpMetadata: { contentType: "application/json" },
+    ...(previousLive?.etag
+      ? { onlyIf: { etagMatches: previousLive.etag } }
+      : { onlyIf: { etagDoesNotMatch: "*" } }),
+  }).catch(() => {});
 }
 
 // ─── Owner PUT pipeline ─────────────────────────────────────────
@@ -323,13 +305,7 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
   const ifMatch = req.headers.get("if-match");
   if (ifMatch !== null) {
     const wanted = ifMatch.replace(/^"|"$/g, "");
-    if (wanted !== String(row.version)) {
-      const tags = await tagsRepo.listForEntity(env, "file", row.id);
-      return jsonResponse(
-        { error: "version mismatch", current: rowToMeta(row, tags) },
-        { status: 409 },
-      );
-    }
+    if (wanted !== String(row.version)) return await versionMismatchResponse(env, row);
   }
 
   const buf = await req.arrayBuffer();
@@ -345,38 +321,61 @@ export async function putFileBlob(env: Env, row: FileRow, req: Request): Promise
   const validationError = validateBlobForKind(row.kind, parsed);
   if (validationError) return errorResponse(400, validationError);
 
+  const reservedGrowth = growthBytes(buf.byteLength, row.size_bytes);
   try {
     await assertMemberStoredDocument(env, row.owner, parsed);
     await assertMemberDocumentSize(env, row.owner, buf.byteLength, row.size_bytes);
     return await withQuota(
       env,
       row.owner,
-      { bytes: Math.max(0, buf.byteLength - row.size_bytes) },
+      { bytes: reservedGrowth },
       async () => {
+        // Recheck under the live quota hold. A concurrent shrink of this file
+        // can free space that another upload reserves before this replacement
+        // commits with a zero-byte reservation; CAS on both version and
+        // size_bytes makes the measured growth and the commit atomic.
+        const current = await filesRepo.findById(env, row.owner, row.id);
+        if (!current) return errorResponse(404, "file not found");
+        if (current.version !== row.version) {
+          return await versionMismatchResponse(env, current);
+        }
+        await assertMemberDocumentSize(env, row.owner, buf.byteLength, current.size_bytes);
+        if (growthBytes(buf.byteLength, current.size_bytes) > reservedGrowth) {
+          throw new QuotaError(413, "storage quota exceeded");
+        }
+
         const ts = now();
-        const nextVersion = row.version + 1;
-        await commitFileBlobWrite(env, row, buf, {
-          version: nextVersion,
-          size_bytes: buf.byteLength,
-          updated_at: ts,
-        });
+        const nextVersion = current.version + 1;
+        try {
+          await commitFileBlobWrite(env, current, buf, {
+            version: nextVersion,
+            size_bytes: buf.byteLength,
+            updated_at: ts,
+          });
+        } catch (error) {
+          if (error instanceof BlobVersionConflictError) {
+            const latest = await filesRepo.findById(env, row.owner, row.id);
+            return await versionMismatchResponse(env, latest ?? current);
+          }
+          throw error;
+        }
 
         const tags = await tagsRepo.listForEntity(env, "file", row.id);
         const shareMap = await sharesRepo.countActiveByTarget(env, row.owner, "file", [row.id]);
         return jsonResponse({
           id: row.id,
-          folderId: row.folder_id ?? null,
-          name: row.name,
-          kind: row.kind,
+          folderId: current.folder_id ?? null,
+          name: current.name,
+          kind: current.kind,
           tags,
           version: nextVersion,
           sizeBytes: buf.byteLength,
-          mime: row.mime ?? null,
-          hasThumb: row.has_thumb,
-          thumbUpdatedAt: row.thumb_updated_at,
+          mime: current.mime ?? null,
+          hasThumb: current.has_thumb,
+          thumbUpdatedAt: current.thumb_updated_at,
           activeShareCount: shareMap.get(row.id) ?? 0,
-          starredAt: row.starred_at ?? null,
-          createdAt: row.created_at,
+          starredAt: current.starred_at ?? null,
+          createdAt: current.created_at,
           updatedAt: ts,
         } satisfies FileMeta);
       },
@@ -603,9 +602,11 @@ export async function mirrorRenameIntoExcalidrawBlob(
     row.owner,
     { bytes: Math.max(0, encoded.byteLength - row.size_bytes) },
     async () => {
-      await env.R2.put(r2FileKey(row.id), encoded, {
-        httpMetadata: { contentType: "application/json" },
-      });
+      const metadata = { httpMetadata: { contentType: "application/json" } };
+      await env.R2.put(r2FileKey(row.id), encoded, metadata);
+      // Committed reads prefer the version-scoped key when one exists, so the
+      // mirrored name must land there too without bumping the row version.
+      await env.R2.put(committedBlobKey(row.id, row.version), encoded, metadata);
       if (encoded.byteLength !== row.size_bytes) {
         await filesRepo.updateMeta(env, row.owner, row.id, { size_bytes: encoded.byteLength });
       }

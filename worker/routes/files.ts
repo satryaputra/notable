@@ -18,6 +18,7 @@ import * as filesRepo from "../db/repos/files";
 import * as foldersRepo from "../db/repos/folders";
 import * as sharesRepo from "../db/repos/shares";
 import * as tagsRepo from "../db/repos/tags";
+import { resolveDeploymentConfig } from "../deployment";
 import {
   assertMemberMayCreateKind,
   assertMemberMayUseHtmlSites,
@@ -26,7 +27,7 @@ import {
   validateImportedDrawio,
   validateImportedMarkdown,
 } from "../hosted-file-policy";
-import { ownerRenderPayload, signRender } from "../lib/crypto";
+import { newId, ownerRenderPayload, signRender } from "../lib/crypto";
 import {
   errorResponse,
   jsonResponse,
@@ -70,11 +71,10 @@ import {
   ensureFileThumbBytes,
   growthBytes,
   largestImageBytes,
-  markThumbBytesUnknown,
   memberQuotaApplies,
   quotaErrorResponse,
   reconcileKnownFile,
-  setFileThumbBytes,
+  setFileThumbBytesStatement,
   withQuota,
 } from "../services/quota";
 import {
@@ -625,6 +625,68 @@ r.delete("/:id", async (c) => {
 // every successful upload (not just the first). The token is the
 // cache-bust value the client appends to `<img src=...?v=N>`; bumping
 // it on every write is what makes content-addressed URLs work.
+//
+// The R2 object is snapshotted before the overwrite and restored when the
+// atomic metadata + byte-counter commit fails. Leaving the new object in R2
+// with `thumb_bytes = NULL` would make `measureUsage` count it as zero and
+// admit writes past capacity until scheduled reconciliation.
+async function writeThumbWithRollback(
+  env: AppEnv["Bindings"],
+  owner: string,
+  id: string,
+  body: ArrayBuffer,
+  ts: number,
+): Promise<void> {
+  const live = r2ThumbKey(id);
+  const previous = await env.R2.head(live);
+  const recoverKey = `write-recover/thumbs/${id}/${newId()}`;
+  let hasRecoverCopy = false;
+  if (previous) {
+    const obj = await env.R2.get(live);
+    if (obj) {
+      await env.R2.put(recoverKey, obj.body, {
+        httpMetadata: obj.httpMetadata,
+        customMetadata: obj.customMetadata,
+      });
+      hasRecoverCopy = true;
+    }
+  }
+  const written = await env.R2.put(live, body, {
+    httpMetadata: { contentType: "image/svg+xml" },
+  });
+  try {
+    // One D1 transaction: metadata and cached byte count commit together, so
+    // a failed byte-counter update cannot leave a new R2 object uncounted.
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE files SET has_thumb = 1, thumb_updated_at = ? WHERE id = ? AND owner = ?",
+      ).bind(ts, id, owner),
+      setFileThumbBytesStatement(env, id, body.byteLength),
+    ]);
+  } catch (error) {
+    try {
+      if (hasRecoverCopy) {
+        const obj = await env.R2.get(recoverKey);
+        if (!obj) throw new Error("thumbnail snapshot missing");
+        const restored = await env.R2.put(live, obj.body, {
+          httpMetadata: obj.httpMetadata,
+          customMetadata: obj.customMetadata,
+          ...(written?.etag ? { onlyIf: { etagMatches: written.etag } } : {}),
+        });
+        // `null` means a newer write already replaced `live`; leave it intact.
+        if (restored === null) throw new Error("thumbnail changed during rollback");
+      } else {
+        const current = await env.R2.head(live);
+        if (!current || current.etag === written?.etag) await env.R2.delete(live);
+      }
+      await env.R2.delete(recoverKey).catch(() => {});
+    } catch {
+      // Keep the recovery object if restore itself failed.
+    }
+    throw error;
+  }
+}
+
 r.put("/:id/thumb", async (c) => {
   const owner = c.get("session").userId;
   const id = c.req.param("id");
@@ -645,23 +707,10 @@ r.put("/:id/thumb", async (c) => {
       owner,
       { bytes: growthBytes(buf.byteLength, previousBytes) },
       async () => {
-        await c.env.R2.put(r2ThumbKey(id), buf, {
-          httpMetadata: { contentType: "image/svg+xml" },
-        });
         // Always update the bust token; conditionally flip `has_thumb`. We do
         // not touch `version` or `updated_at` so list ordering and content
         // versioning are unaffected by thumb activity.
-        const ts = now();
-        try {
-          await filesRepo.updateMeta(c.env, owner, id, {
-            has_thumb: true,
-            thumb_updated_at: ts,
-          });
-          await setFileThumbBytes(c.env, id, buf.byteLength);
-        } catch (error) {
-          await markThumbBytesUnknown(c.env, id).catch(() => {});
-          throw error;
-        }
+        await writeThumbWithRollback(c.env, owner, id, buf, now());
         return jsonResponse({ ok: true });
       },
       [row.id],
@@ -673,19 +722,27 @@ r.put("/:id/thumb", async (c) => {
   }
 });
 
-// getThumb: served via a content-addressed URL (`?v=<thumbUpdatedAt>`)
-// so the response is safe to mark `immutable` for the browser, and we
-// can store it in the Cloudflare edge cache. New content => new URL =>
-// cold path runs again exactly once.
+// getThumb: in self-hosted mode the content-addressed URL (`?v=<thumbUpdatedAt>`)
+// is immutable and edge-cacheable. In hosted mode suspension must take effect
+// immediately on a warmed URL, so the browser and edge cache must not reuse a
+// prior response: `serveR2WithCache` returns `no-store` and skips the cache.
 //
-// The row lookup re-verifies ownership and hides thumbnails of trashed
-// files (one indexed PK read ahead of the edge-cache lookup).
+// The row lookup re-verifies ownership and suspension on every request and
+// hides thumbnails of trashed files.
 r.get("/:id/thumb", async (c) => {
   const owner = c.get("session").userId;
   const id = c.req.param("id");
   const row = await filesRepo.findById(c.env, owner, id);
   if (!row) return errorResponse(404, "file not found");
-  return await serveR2WithCache(c.env, c.executionCtx ?? null, c.req.raw, r2ThumbKey(id));
+  const deployment = resolveDeploymentConfig(c.env);
+  const hosted = deployment.ok && deployment.config.mode === "hosted";
+  return await serveR2WithCache(
+    c.env,
+    c.executionCtx ?? null,
+    c.req.raw,
+    r2ThumbKey(id),
+    hosted ? { cache: false } : {},
+  );
 });
 
 // ─── Static-site asset endpoints ────────────────────────────────────
