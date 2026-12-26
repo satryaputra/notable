@@ -462,7 +462,7 @@ async function duplicatePlannedItems(
     ];
     try {
       await trashItems(env, owner, rollbackRefs);
-      await purgeItems(env, owner, rollbackRefs);
+      await purgeItems(env, owner, rollbackRefs, { bestEffortR2: true });
     } catch (rollbackError) {
       throw new AggregateError(
         [error, rollbackError],

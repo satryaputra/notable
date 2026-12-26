@@ -30,6 +30,7 @@ import { and, eq, isNotNull, isNull, lte, type SQL, sql } from "drizzle-orm";
 import { type BatchStatement, type DB, getDb, runBatch, t } from "../db/client";
 import { inIds } from "../db/filters";
 import { MAX_DEPTH } from "../db/repos/folders";
+import { resolveDeploymentConfig } from "../deployment";
 import {
   chainUp,
   childrenMap,
@@ -275,11 +276,25 @@ export async function restoreItems(
  * No ancestor de-duplication here on purpose: a separately-trashed
  * subfolder of a purged folder is its own Trash entry, and when both are
  * in the batch both must go.
+ *
+ * In hosted mode, R2 cleanup failures propagate before any D1 write so
+ * the Trash rows and hosted usage stay intact for a retry. Rollback
+ * callers can opt out with `bestEffortR2`.
  */
+export interface PurgeOptions {
+  bestEffortR2?: boolean;
+}
+
+function isHostedDeployment(env: Env): boolean {
+  const deployment = resolveDeploymentConfig(env);
+  return deployment.ok ? deployment.config.mode === "hosted" : deployment.mode === "hosted";
+}
+
 export async function purgeItems(
   env: Env,
   owner: string,
   refs: readonly ItemRef[],
+  opts: PurgeOptions = {},
 ): Promise<number> {
   if (refs.length === 0) return 0;
   const db = getDb(env);
@@ -349,9 +364,12 @@ export async function purgeItems(
 
   // 2. R2 first: if the D1 batch below then fails, the rows are still in
   //    Trash and a retry cleans up; the reverse order could orphan blobs.
+  //    Hosted purge also aborts here on an R2 failure rather than dropping
+  //    D1 rows and freeing usage while an object is still in R2.
   await deleteFileObjects(
     env,
     [...delFiles].map(([id, kind]) => ({ id, kind })),
+    { strict: !opts.bestEffortR2 && isHostedDeployment(env) },
   );
 
   // 3–5. One transaction: detach survivors, drop dependents, delete rows.

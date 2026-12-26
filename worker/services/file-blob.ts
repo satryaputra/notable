@@ -508,7 +508,7 @@ export async function createFile(
       try {
         const { purgeItems, trashItems } = await import("./trash");
         await trashItems(env, owner, [{ type: "file", id }]);
-        await purgeItems(env, owner, [{ type: "file", id }]);
+        await purgeItems(env, owner, [{ type: "file", id }], { bestEffortR2: true });
       } catch (rollbackError) {
         throw new AggregateError(
           [error, rollbackError],
@@ -575,7 +575,7 @@ export async function createUploadedFile(
       try {
         const { purgeItems, trashItems } = await import("./trash");
         await trashItems(env, owner, [{ type: "file", id }]);
-        await purgeItems(env, owner, [{ type: "file", id }]);
+        await purgeItems(env, owner, [{ type: "file", id }], { bestEffortR2: true });
       } catch (rollbackError) {
         throw new AggregateError(
           [error, rollbackError],
