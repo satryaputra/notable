@@ -37,6 +37,6 @@
 /* In read-only mobile mode the editor leaves an empty tools tray and menu. */
 .public-whiteboard .excalidraw--mobile .App-toolbar,
 .public-whiteboard .excalidraw--mobile .App-toolbar-container,
-.public-whiteboard .excalidraw--mobile .App-bottom-bar {
+.public-whiteboard .excalidraw--mobile .App-bottom-bar > .Island {
   display: none;
 }

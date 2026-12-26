@@ -460,12 +460,33 @@ async function runViewport(browser, base, viewport, label, check, shotsDir, sql)
     reducedZoom < enlargedZoom,
     `${enlargedZoom} → ${reducedZoom}`,
   );
+  // Wait for the seeded drawing to be painted after the zoom animation.
+  await page.waitForFunction(
+    () => {
+      const canvas = document.querySelector(".excalidraw canvas.static");
+      const ctx = canvas?.getContext("2d");
+      if (!ctx || !canvas.width || !canvas.height) return false;
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3] > 128 && pixels[i] < 128) return true;
+      }
+      return false;
+    },
+    undefined,
+    { polling: 250 },
+  );
   await page.screenshot({ path: `${shotsDir}/${label}-board.png`, fullPage: true });
   const beforePan = await readExcalidrawViewport(page);
   const canvasBox = await page.locator(".excalidraw canvas").first().boundingBox();
   if (canvasBox) {
     await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2);
-    await page.mouse.wheel(0, 180);
+    await page.mouse.down();
+    await page.mouse.move(
+      canvasBox.x + canvasBox.width / 2,
+      canvasBox.y + canvasBox.height / 2 + 65,
+      { steps: 10 },
+    );
+    await page.mouse.up();
   }
   await page.waitForFunction((before) => {
     const viewer = document.querySelector('[data-testid="public-whiteboard-viewer"]');
