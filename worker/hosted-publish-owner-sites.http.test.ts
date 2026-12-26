@@ -670,9 +670,9 @@ describe("Owner HTML site and generic file publication", () => {
     }
     const profile = await guest("/api/public/alice-sites");
     expect(profile.status).toBe(200);
-    const canvasKinds = (
-      profile.json as { items: Array<{ kind: string }> }
-    ).items.map((item) => item.kind);
+    const canvasKinds = (profile.json as { items: Array<{ kind: string }> }).items.map(
+      (item) => item.kind,
+    );
     expect(canvasKinds).toContain("excalidraw");
     expect(canvasKinds).toContain("drawio");
   });
