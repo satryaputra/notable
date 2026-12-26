@@ -15,6 +15,9 @@ const EXCALIDRAW = JSON.stringify({
   files: {},
 });
 const DRAWIO = '<mxfile host="Notable"><diagram id="d1" name="Page-1"></diagram></mxfile>';
+const DRAWIO_COMPRESSED =
+  '<?xml version="1.0"?><mxfile host="app.diagrams.net" version="21.0.0"><diagram id="c1" name="Page-1">ZZFBb4QgEIX/ymT+gLhpGxPFyx52Lz156JnIVEhACOCq/fUNYtpueuJ7vDDzXujsdgvCq3cnyYDcODaMIcid41uGKWjJ8YRBfxHHOqtFS4oca4TknEnaFzG6eaYxHSxCcGu5/nRGHuDFRD8wjML8qg8tk+LYvLKi76QnlSfVOYcV2WQIUQnp1ox9F5xLfWe3KxkDJWf1pI/Rgeb037ogPIRZiOPVWR8oRpIgtZiCsAgx7TlacMssSfK6XZVONHgxEl+D8K1K1vC6RXhQSLQ9raoxb7qRs5TCDtm8MIT9PNdS9PLCENRZsmEIInKczkc</diagram></mxfile>';
+const DRAWIO_INCOMPLETE = '<mxfile host="Notable"><diagram id="d1" name="Page-1"></diagram>';
 
 async function launchBrowser(lifecycle) {
   const { chromium } = await import("playwright");
@@ -79,16 +82,20 @@ function writeImportFixtures(dir) {
     markdown: path.join(dir, "member-note.md"),
     excalidraw: path.join(dir, "member-board.excalidraw"),
     drawio: path.join(dir, "member-diagram.drawio"),
+    compressedDrawio: path.join(dir, "compressed-diagram.drawio"),
     html: path.join(dir, "site.html"),
     pdf: path.join(dir, "notes.pdf"),
     fakeDrawio: path.join(dir, "fake.drawio"),
+    incompleteDrawio: path.join(dir, "incomplete.drawio"),
   };
   writeFileSync(files.markdown, MARKDOWN);
   writeFileSync(files.excalidraw, EXCALIDRAW);
   writeFileSync(files.drawio, DRAWIO);
+  writeFileSync(files.compressedDrawio, DRAWIO_COMPRESSED);
   writeFileSync(files.html, "<!doctype html><html><body>site</body></html>");
   writeFileSync(files.pdf, "%PDF-1.4 hosted member rejection");
   writeFileSync(files.fakeDrawio, "<rss><channel/></rss>");
+  writeFileSync(files.incompleteDrawio, DRAWIO_INCOMPLETE);
   return files;
 }
 
@@ -289,29 +296,41 @@ export async function hostedOnboardingAndImportJourney(base, fx, fixture, opts) 
 
     await resume.goto(`${base}/dashboard`);
     await openCreateSurface(resume);
-    await importFiles(resume, [files.markdown, files.excalidraw, files.drawio]);
-    await waitForUploadText(resume, "member-note.md");
-    await waitForUploadText(resume, "member-board.excalidraw");
-    await waitForUploadText(resume, "member-diagram.drawio");
-    await resume
-      .getByRole("region", { name: "Uploads" })
-      .getByRole("progressbar", { name: /member-diagram.drawio: Done/ })
-      .waitFor();
+    await importFiles(resume, [
+      files.markdown,
+      files.excalidraw,
+      files.drawio,
+      files.compressedDrawio,
+    ]);
+    for (const file of [files.markdown, files.excalidraw, files.drawio, files.compressedDrawio]) {
+      await resume
+        .getByRole("region", { name: "Uploads" })
+        .getByRole("progressbar", { name: `${path.basename(file)}: Done`, exact: true })
+        .waitFor();
+    }
     await resume.goto(`${base}/files`);
     await resume.getByRole("heading", { name: "Files" }).waitFor();
     await resume.getByText("member-note").waitFor();
     check(
-      "[hosted member] can import Markdown, Excalidraw and draw.io",
+      "[hosted member] can import Markdown, Excalidraw and plain or compressed draw.io",
       (await resume.getByText("member-note").count()) > 0 &&
         (await resume.getByText("member-board").count()) > 0 &&
-        (await resume.getByText("member-diagram").count()) > 0,
+        (await resume.getByText("member-diagram").count()) > 0 &&
+        (await resume.getByText("compressed-diagram").count()) > 0,
     );
 
     await resume.goto(`${base}/dashboard`);
-    await importFiles(resume, [files.html, files.pdf, files.fakeDrawio]);
+    await importFiles(resume, [files.html, files.pdf, files.fakeDrawio, files.incompleteDrawio]);
     await waitForUploadText(resume, "HTML sites are not available for hosted members");
     await waitForUploadText(resume, "This file type is not available for hosted members");
-    await waitForUploadText(resume, "Not a draw.io diagram");
+    const uploads = resume.getByRole("region", { name: "Uploads" });
+    for (const file of [files.fakeDrawio, files.incompleteDrawio]) {
+      await uploads
+        .getByRole("listitem")
+        .filter({ has: resume.getByText(path.basename(file), { exact: true }) })
+        .getByText("Not a draw.io diagram", { exact: true })
+        .waitFor();
+    }
     const tray = await resume.getByRole("region", { name: "Uploads" }).innerText();
     check(
       "[hosted member] rejected imports show visible feedback",

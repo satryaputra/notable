@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  DRAWIO_COMPRESSED_XML,
+  DRAWIO_XML,
+  INVALID_DRAWIO_XML,
+  VALID_DRAWIO_XML_VARIANTS,
+} from "@/lib/hosted-content-fixtures";
+import {
   classifyName,
   isJunkPath,
   MAX_RAW_FILE_BYTES,
@@ -52,11 +58,18 @@ describe("sniffMatches", () => {
     expect(sniffMatches("excalidraw-json", "[1,2]")).toBe(false);
     expect(sniffMatches("excalidraw-json", "not json")).toBe(false);
   });
-  it("detects drawio xml", () => {
-    expect(sniffMatches("drawio-xml", '<?xml version="1.0"?><mxfile host="x">')).toBe(true);
+  it("detects complete drawio xml including compressed diagrams", () => {
+    expect(sniffMatches("drawio-xml", DRAWIO_XML)).toBe(true);
+    expect(sniffMatches("drawio-xml", DRAWIO_COMPRESSED_XML)).toBe(true);
     expect(sniffMatches("drawio-xml", "<mxGraphModel dx='1'><root/></mxGraphModel>")).toBe(true);
     expect(sniffMatches("drawio-xml", "<rss><channel/></rss>")).toBe(false);
     expect(sniffMatches("drawio-xml", "<rss><mxfile></mxfile></rss>")).toBe(false);
+    for (const xml of VALID_DRAWIO_XML_VARIANTS) {
+      expect(sniffMatches("drawio-xml", xml)).toBe(true);
+    }
+    for (const [, xml] of INVALID_DRAWIO_XML) {
+      expect(sniffMatches("drawio-xml", xml), xml.slice(0, 60)).toBe(false);
+    }
   });
 });
 

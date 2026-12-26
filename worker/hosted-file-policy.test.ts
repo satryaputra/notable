@@ -1,5 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
+  DRAWIO_COMPRESSED_XML,
+  DRAWIO_XML,
+  EMPTY_ANMF_WEBP,
+  EMPTY_IDAT_PNG,
+  EMPTY_SCAN_JPEG,
+  GIF,
+  INVALID_DRAWIO_XML,
+  INVALID_IMAGES,
+  JPEG,
+  MARKDOWN_BINARY,
+  MARKDOWN_HTML,
+  MARKDOWN_VALID,
+  PNG,
+  VALID_DRAWIO_XML_VARIANTS,
+  VALID_IMAGES,
+  VP8_HEADER_ONLY_WEBP,
+  VP8L_HEADER_ONLY_WEBP,
+  WEBP,
+  WEBP_ANIMATED,
+} from "../src/lib/hosted-content-fixtures";
+import {
   assertMemberImageBytes,
   looksLikeMarkdown,
   sniffSupportedImage,
@@ -7,83 +28,73 @@ import {
   validateImportedMarkdown,
 } from "./hosted-file-policy";
 
-const PNG = Uint8Array.from(
-  Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-    "base64",
-  ),
-);
-const JPEG = Uint8Array.from(
-  Buffer.from(
-    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==",
-    "base64",
-  ),
-);
-const WEBP = Uint8Array.from(Buffer.from("UklGRhoAAABXRUJQVlA4TAYAAAAvAAAAAEX/I/of", "base64"));
-const GIF = Uint8Array.from(
-  Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"),
-);
+const CAP = 5 * 1024 * 1024;
 
 describe("hosted member image bytes", () => {
-  it("accepts PNG, JPEG and WebP when the declared type matches the bytes", () => {
-    expect(sniffSupportedImage(PNG)).toBe("image/png");
-    expect(sniffSupportedImage(JPEG)).toBe("image/jpeg");
-    expect(sniffSupportedImage(WEBP)).toBe("image/webp");
-    expect(assertMemberImageBytes(PNG, "image/png", 5 * 1024 * 1024)).toBeNull();
-    expect(assertMemberImageBytes(JPEG, "image/jpeg", 5 * 1024 * 1024)).toBeNull();
-    expect(assertMemberImageBytes(WEBP, "image/webp", 5 * 1024 * 1024)).toBeNull();
+  it("accepts real complete PNG, JPEG and WebP files when the declared type matches", () => {
+    for (const [, mime, bytes] of VALID_IMAGES) {
+      expect(sniffSupportedImage(bytes)).toBe(mime);
+      expect(assertMemberImageBytes(bytes, mime, CAP)).toBeNull();
+    }
   });
 
-  it("rejects mismatched bytes, unsupported types and oversized images", () => {
-    expect(assertMemberImageBytes(PNG, "image/jpeg", 5 * 1024 * 1024)).toMatch(/match/i);
-    expect(assertMemberImageBytes(GIF, "image/gif", 5 * 1024 * 1024)).toMatch(
-      /PNG, JPEG and WebP/i,
-    );
+  it("rejects truncated, corrupted, mismatched, unsupported and oversized images", () => {
+    for (const [, mime, bytes] of INVALID_IMAGES) {
+      expect(assertMemberImageBytes(bytes, mime, CAP)).not.toBeNull();
+    }
     expect(assertMemberImageBytes(PNG, "image/png", PNG.byteLength - 1)).toMatch(/too large/i);
+    expect(assertMemberImageBytes(GIF, "image/gif", CAP)).toMatch(/PNG, JPEG and WebP/i);
+    expect(sniffSupportedImage(GIF)).toBeNull();
   });
 
-  it("rejects truncated signature-only images while accepting complete fixtures", () => {
-    const pngSignature = PNG.subarray(0, 8);
-    const jpegSignature = JPEG.subarray(0, 3);
-    const webpSignature = WEBP.subarray(0, 12);
-    expect(sniffSupportedImage(pngSignature)).toBeNull();
-    expect(sniffSupportedImage(jpegSignature)).toBeNull();
-    expect(sniffSupportedImage(webpSignature)).toBeNull();
-    expect(assertMemberImageBytes(pngSignature, "image/png", 5 * 1024 * 1024)).toMatch(
-      /PNG, JPEG and WebP/i,
-    );
-    expect(sniffSupportedImage(PNG)).toBe("image/png");
-    expect(sniffSupportedImage(JPEG)).toBe("image/jpeg");
-    expect(sniffSupportedImage(WEBP)).toBe("image/webp");
+  it("rejects prefixes of every supported format, not just signature-only stubs", () => {
+    for (const valid of [PNG, JPEG, WEBP, WEBP_ANIMATED]) {
+      for (let cut = 1; cut < valid.length; cut++) {
+        expect(sniffSupportedImage(valid.subarray(0, cut))).toBeNull();
+      }
+    }
+  });
+
+  it("rejects well-formed containers with empty image payloads and accepts animated WebP", () => {
+    expect(sniffSupportedImage(WEBP_ANIMATED)).toBe("image/webp");
+    expect(assertMemberImageBytes(WEBP_ANIMATED, "image/webp", CAP)).toBeNull();
+    expect(sniffSupportedImage(EMPTY_IDAT_PNG)).toBeNull();
+    expect(sniffSupportedImage(EMPTY_SCAN_JPEG)).toBeNull();
+    expect(sniffSupportedImage(VP8_HEADER_ONLY_WEBP)).toBeNull();
+    expect(sniffSupportedImage(VP8L_HEADER_ONLY_WEBP)).toBeNull();
+    expect(sniffSupportedImage(EMPTY_ANMF_WEBP)).toBeNull();
   });
 });
 
 describe("hosted member imports", () => {
   it("accepts Markdown text and rejects binary or HTML site content", () => {
-    expect(validateImportedMarkdown(new TextEncoder().encode("# Hello\n"))).toBeNull();
-    expect(looksLikeMarkdown("# Hello")).toBe(true);
-    expect(validateImportedMarkdown(Uint8Array.from([0, 1, 2, 3]))).toMatch(/Markdown/i);
-    expect(
-      validateImportedMarkdown(new TextEncoder().encode("<!doctype html><html></html>")),
-    ).toMatch(/HTML/i);
+    expect(validateImportedMarkdown(new TextEncoder().encode(MARKDOWN_VALID))).toBeNull();
+    expect(looksLikeMarkdown(MARKDOWN_VALID)).toBe(true);
+    expect(validateImportedMarkdown(MARKDOWN_BINARY)).toMatch(/Markdown/i);
+    expect(validateImportedMarkdown(new TextEncoder().encode(MARKDOWN_HTML))).toMatch(/HTML/i);
   });
 
-  it("accepts draw.io XML and rejects unrelated XML", () => {
-    expect(validateImportedDrawio('<mxfile host="Notable"></mxfile>')).toBeNull();
-    expect(validateImportedDrawio("<mxGraphModel><root/></mxGraphModel>")).toBeNull();
+  it("accepts uncompressed and compressed draw.io documents", () => {
+    expect(validateImportedDrawio(DRAWIO_XML)).toBeNull();
+    expect(validateImportedDrawio(DRAWIO_COMPRESSED_XML)).toBeNull();
+    expect(validateImportedDrawio("<mxfile host='Notable'/>")).toBeNull();
     expect(
-      validateImportedDrawio(
-        '<?xml version="1.0"?><!-- diagram --><mxfile host="Notable"></mxfile>',
-      ),
+      validateImportedDrawio("<!DOCTYPE mxfile><mxGraphModel><root/></mxGraphModel>"),
     ).toBeNull();
-    expect(validateImportedDrawio("<rss><channel/></rss>")).toMatch(/draw.io/i);
+    for (const xml of VALID_DRAWIO_XML_VARIANTS) {
+      expect(validateImportedDrawio(xml)).toBeNull();
+    }
   });
 
-  it("requires a draw.io document root rather than an mxfile substring", () => {
-    expect(validateImportedDrawio("<rss><mxfile></mxfile></rss>")).toMatch(/draw.io/i);
-    expect(validateImportedDrawio("<note>see <mxGraphModel></mxGraphModel></note>")).toMatch(
-      /draw.io/i,
-    );
-    expect(validateImportedDrawio("<mxfileHost></mxfileHost>")).toMatch(/draw.io/i);
+  it("rejects prolog junk, duplicate attributes and undefined entities", () => {
+    expect(validateImportedDrawio("junk<mxfile/>")).toMatch(/draw\.io/i);
+    expect(validateImportedDrawio('<mxfile host="A" host="B"/>')).toMatch(/draw\.io/i);
+    expect(validateImportedDrawio("<mxfile>&broken</mxfile>")).toMatch(/draw\.io/i);
+  });
+
+  it("rejects incomplete, malformed or wrapped draw.io XML", () => {
+    for (const [, xml] of INVALID_DRAWIO_XML) {
+      expect(validateImportedDrawio(xml), xml.slice(0, 60)).toMatch(/draw\.io|empty/i);
+    }
   });
 });

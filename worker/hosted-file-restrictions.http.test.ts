@@ -6,6 +6,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
+import {
+  DRAWIO_COMPRESSED_XML,
+  DRAWIO_XML,
+  GIF,
+  INVALID_DRAWIO_XML,
+  INVALID_IMAGES,
+  MARKDOWN_HTML,
+  MARKDOWN_VALID,
+  PNG,
+  TRUNCATED_PNG,
+  VALID_IMAGES,
+} from "../src/lib/hosted-content-fixtures";
 
 const ROOT = process.cwd();
 const WRANGLER_BIN = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -20,16 +32,8 @@ const ADMIN_EMAIL = "admin@files-self-hosted.test";
 const ADMIN_PASSWORD = "admin-password-123";
 const MB = 1024 * 1024;
 
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64",
-);
-const JPEG = Buffer.from(
-  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==",
-  "base64",
-);
-const WEBP = Buffer.from("UklGRhoAAABXRUJQVlA4TAYAAAAvAAAAAEX/I/of", "base64");
-const GIF = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+const pngBuf = Buffer.from(PNG);
+const gifBuf = Buffer.from(GIF);
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -503,7 +507,7 @@ describe("hosted member file restrictions (T07)", () => {
     const markdown = await hosted("/api/files/import?name=Imported.md&kind=notes", "user_alice", {
       method: "POST",
       headers: { "content-type": "text/markdown" },
-      body: "# Imported note\n",
+      body: MARKDOWN_VALID,
     });
     expect(markdown.status).toBe(200);
     expect((markdown.json as { kind: string }).kind).toBe("notes");
@@ -515,13 +519,18 @@ describe("hosted member file restrictions (T07)", () => {
     });
     expect(drawing.status).toBe(200);
 
-    const diagram = await hosted("/api/files/import?name=Net.drawio&kind=drawio", "user_alice", {
-      method: "POST",
-      headers: { "content-type": "application/xml" },
-      body: '<mxfile host="Notable"><diagram></diagram></mxfile>',
-    });
-    expect(diagram.status).toBe(200);
-    expect((diagram.json as { kind: string }).kind).toBe("drawio");
+    for (const [name, xml] of [
+      ["Net.drawio", DRAWIO_XML],
+      ["Compressed.drawio", DRAWIO_COMPRESSED_XML],
+    ] as const) {
+      const diagram = await hosted(`/api/files/import?name=${name}&kind=drawio`, "user_alice", {
+        method: "POST",
+        headers: { "content-type": "application/xml" },
+        body: xml,
+      });
+      expect(diagram.status, name).toBe(200);
+      expect((diagram.json as { kind: string }).kind).toBe("drawio");
+    }
 
     const fakeMarkdown = await hosted("/api/files/import?name=binary.md&kind=notes", "user_alice", {
       method: "POST",
@@ -552,15 +561,29 @@ describe("hosted member file restrictions (T07)", () => {
     );
     expect(substringDiagram.status).toBe(400);
 
+    for (const [label, xml] of INVALID_DRAWIO_XML) {
+      if (!xml) continue; // empty bodies are rejected as 400 empty body before import
+      const malformed = await hosted(
+        "/api/files/import?name=bad.drawio&kind=drawio",
+        "user_alice",
+        {
+          method: "POST",
+          headers: { "content-type": "application/xml" },
+          body: xml,
+        },
+      );
+      expect(malformed.status, label).toBe(400);
+    }
+
     const htmlAsMarkdown = await hosted("/api/files/import?name=site.md&kind=notes", "user_alice", {
       method: "POST",
       headers: { "content-type": "text/markdown" },
-      body: "<!doctype html><html><body>site</body></html>",
+      body: MARKDOWN_HTML,
     });
     expect(htmlAsMarkdown.status).toBe(400);
 
     const listedAfterImport = await hosted("/api/files", "user_alice");
-    expect((listedAfterImport.json as { files: unknown[] }).files).toHaveLength(3);
+    expect((listedAfterImport.json as { files: unknown[] }).files).toHaveLength(4);
 
     const fakeScene = await hosted("/api/files/import?name=notes.excalidraw", "user_alice", {
       method: "POST",
@@ -580,13 +603,32 @@ describe("hosted member file restrictions (T07)", () => {
           gif1: {
             mimeType: "image/gif",
             id: "gif1",
-            dataURL: `data:image/gif;base64,${GIF.toString("base64")}`,
+            dataURL: `data:image/gif;base64,${gifBuf.toString("base64")}`,
             created: 1,
           },
         },
       },
     });
     expect(gifScene.status).toBe(415);
+
+    const truncatedScene = await hosted("/api/files/import?name=Cut.excalidraw", "user_alice", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: {
+        type: "excalidraw",
+        elements: [],
+        appState: {},
+        files: {
+          cut1: {
+            mimeType: "image/png",
+            id: "cut1",
+            dataURL: `data:image/png;base64,${Buffer.from(TRUNCATED_PNG).toString("base64")}`,
+            created: 1,
+          },
+        },
+      },
+    });
+    expect(truncatedScene.status).toBe(415);
   });
 
   it("accepts validated PNG, JPEG and WebP attachments and rejects mismatched, unsupported or oversized images", async () => {
@@ -597,41 +639,25 @@ describe("hosted member file restrictions (T07)", () => {
     expect(created.status).toBe(200);
     const noteId = (created.json as { id: string }).id;
 
-    for (const [name, mime, bytes] of [
-      ["dot.png", "image/png", PNG],
-      ["dot.jpg", "image/jpeg", JPEG],
-      ["dot.webp", "image/webp", WEBP],
-    ] as const) {
+    for (const [name, mime, bytes] of VALID_IMAGES) {
       const uploaded = await hosted(`/api/files/${noteId}/attachments?name=${name}`, "user_alice", {
         method: "POST",
         headers: { "content-type": mime },
-        body: bytes,
+        body: Buffer.from(bytes),
       });
-      expect(uploaded.status).toBe(200);
+      expect(uploaded.status, name).toBe(200);
     }
 
-    const mismatched = await hosted(`/api/files/${noteId}/attachments?name=lie.jpg`, "user_alice", {
-      method: "POST",
-      headers: { "content-type": "image/jpeg" },
-      body: PNG,
-    });
-    expect(mismatched.status).toBe(415);
+    for (const [name, mime, bytes] of INVALID_IMAGES) {
+      const rejected = await hosted(`/api/files/${noteId}/attachments?name=${name}`, "user_alice", {
+        method: "POST",
+        headers: { "content-type": mime },
+        body: Buffer.from(bytes),
+      });
+      expect(rejected.status, name).toBe(415);
+    }
 
-    const gif = await hosted(`/api/files/${noteId}/attachments?name=anim.gif`, "user_alice", {
-      method: "POST",
-      headers: { "content-type": "image/gif" },
-      body: GIF,
-    });
-    expect(gif.status).toBe(415);
-
-    const truncated = await hosted(`/api/files/${noteId}/attachments?name=stub.png`, "user_alice", {
-      method: "POST",
-      headers: { "content-type": "image/png" },
-      body: PNG.subarray(0, 8),
-    });
-    expect(truncated.status).toBe(415);
-
-    const oversized = Buffer.concat([PNG, Buffer.alloc(5 * MB)]);
+    const oversized = Buffer.concat([pngBuf, Buffer.alloc(5 * MB)]);
     const tooBig = await hosted(`/api/files/${noteId}/attachments?name=huge.png`, "user_alice", {
       method: "POST",
       headers: { "content-type": "image/png" },
@@ -640,7 +666,9 @@ describe("hosted member file restrictions (T07)", () => {
     expect(tooBig.status).toBe(413);
 
     const listed = await hosted(`/api/files/${noteId}/attachments`, "user_alice");
-    expect((listed.json as { attachments: unknown[] }).attachments).toHaveLength(3);
+    expect((listed.json as { attachments: unknown[] }).attachments).toHaveLength(
+      VALID_IMAGES.length,
+    );
   });
 
   it("rejects embedded images that are unsupported, mismatched or oversized on save", async () => {
@@ -651,19 +679,15 @@ describe("hosted member file restrictions (T07)", () => {
     const noteId = (created.json as { id: string }).id;
     const original = await hosted(`/api/files/${noteId}`, "user_alice");
 
-    const gifSave = await hosted(`/api/files/${noteId}`, "user_alice", {
-      method: "PUT",
-      body: notesBlob(`![gif](data:image/gif;base64,${GIF.toString("base64")})`),
-    });
-    expect(gifSave.status).toBe(415);
+    for (const [name, mime, bytes] of INVALID_IMAGES) {
+      const rejected = await hosted(`/api/files/${noteId}`, "user_alice", {
+        method: "PUT",
+        body: notesBlob(`![img](data:${mime};base64,${Buffer.from(bytes).toString("base64")})`),
+      });
+      expect(rejected.status, name).toBe(415);
+    }
 
-    const mismatch = await hosted(`/api/files/${noteId}`, "user_alice", {
-      method: "PUT",
-      body: notesBlob(`![png](data:image/jpeg;base64,${PNG.toString("base64")})`),
-    });
-    expect(mismatch.status).toBe(415);
-
-    const huge = Buffer.concat([PNG, Buffer.alloc(5 * MB)]).toString("base64");
+    const huge = Buffer.concat([pngBuf, Buffer.alloc(5 * MB)]).toString("base64");
     const oversized = await hosted(`/api/files/${noteId}`, "user_alice", {
       method: "PUT",
       body: notesBlob(`![png](data:image/png;base64,${huge})`),
@@ -673,13 +697,13 @@ describe("hosted member file restrictions (T07)", () => {
     const after = await hosted(`/api/files/${noteId}`, "user_alice");
     expect(after.body).toBe(original.body);
 
-    const ok = await hosted(`/api/files/${noteId}`, "user_alice", {
-      method: "PUT",
-      body: notesBlob(
-        `![png](data:image/png;base64,${PNG.toString("base64")})\n![jpeg](data:image/jpeg;base64,${JPEG.toString("base64")})`,
-      ),
-    });
-    expect(ok.status).toBe(200);
+    for (const [name, mime, bytes] of VALID_IMAGES) {
+      const ok = await hosted(`/api/files/${noteId}`, "user_alice", {
+        method: "PUT",
+        body: notesBlob(`![img](data:${mime};base64,${Buffer.from(bytes).toString("base64")})`),
+      });
+      expect(ok.status, name).toBe(200);
+    }
 
     const legitimate = await hosted(`/api/files/${noteId}`, "user_alice", {
       method: "PUT",
@@ -693,15 +717,9 @@ describe("hosted member file restrictions (T07)", () => {
     });
     expect(nonBase64.status).toBe(415);
 
-    const truncated = await hosted(`/api/files/${noteId}`, "user_alice", {
-      method: "PUT",
-      body: notesBlob(`![png](data:image/png;base64,${PNG.subarray(0, 8).toString("base64")})`),
-    });
-    expect(truncated.status).toBe(415);
-
     const htmlSave = await hosted(`/api/files/${noteId}`, "user_alice", {
       method: "PUT",
-      body: notesBlob("<!doctype html><html><body>site</body></html>"),
+      body: notesBlob(MARKDOWN_HTML),
     });
     expect(htmlSave.status).toBe(400);
 
@@ -710,11 +728,18 @@ describe("hosted member file restrictions (T07)", () => {
       body: { name: "Board", kind: "drawio" },
     });
     const diagramId = (diagram.json as { id: string }).id;
-    const wrapped = await hosted(`/api/files/${diagramId}`, "user_alice", {
+    const compressed = await hosted(`/api/files/${diagramId}`, "user_alice", {
       method: "PUT",
-      body: JSON.stringify({ kind: "drawio", xml: "<rss><mxfile></mxfile></rss>" }),
+      body: JSON.stringify({ kind: "drawio", xml: DRAWIO_COMPRESSED_XML }),
     });
-    expect(wrapped.status).toBe(400);
+    expect(compressed.status).toBe(200);
+    for (const [label, xml] of INVALID_DRAWIO_XML) {
+      const bad = await hosted(`/api/files/${diagramId}`, "user_alice", {
+        method: "PUT",
+        body: JSON.stringify({ kind: "drawio", xml }),
+      });
+      expect(bad.status, label).toBe(400);
+    }
   });
 
   it("checks every embedded image across concurrent member saves", async () => {
@@ -728,7 +753,7 @@ describe("hosted member file restrictions (T07)", () => {
     });
     const firstId = (first.json as { id: string }).id;
     const secondId = (second.json as { id: string }).id;
-    const png = PNG.toString("base64");
+    const png = pngBuf.toString("base64");
     const [ok, blocked] = await Promise.all([
       hosted(`/api/files/${firstId}`, "user_alice", {
         method: "PUT",
@@ -739,7 +764,7 @@ describe("hosted member file restrictions (T07)", () => {
       hosted(`/api/files/${secondId}`, "user_alice", {
         method: "PUT",
         body: notesBlob(
-          `![png](data:image/png;base64,${png})\n![gif](data:image/gif;base64,${GIF.toString("base64")})`,
+          `![png](data:image/png;base64,${png})\n![gif](data:image/gif;base64,${gifBuf.toString("base64")})`,
         ),
       }),
     ]);
@@ -769,7 +794,7 @@ describe("hosted member file restrictions (T07)", () => {
     const attachment = await hosted(`/api/files/${noteId}/attachments?name=dot.png`, "user_alice", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: PNG,
+      body: pngBuf,
     });
     expect(attachment.status).toBe(200);
     const attachmentId = (attachment.json as { id: string }).id;
@@ -851,7 +876,7 @@ describe("hosted member file restrictions (T07)", () => {
     const attachment = await hosted(`/api/files/${noteId}/attachments?name=dot.png`, "user_alice", {
       method: "POST",
       headers: { "content-type": "image/png" },
-      body: PNG,
+      body: pngBuf,
     });
     expect(attachment.status).toBe(200);
 
@@ -894,10 +919,40 @@ describe("hosted member file restrictions (T07)", () => {
     });
     expect(wrappedCopy.status).toBe(400);
 
+    const incompleteId = "seeded-incomplete-diagram";
+    const incompleteXml = JSON.stringify({
+      kind: "drawio",
+      xml: '<mxfile host="Notable"><diagram id="p"></diagram>',
+    });
+    sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('${incompleteId}', '${ids.alice}', NULL, 'Incomplete', 'drawio', 1, ${incompleteXml.length}, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+    );
+    putR2(`scenes/${incompleteId}.json`, Buffer.from(incompleteXml));
+    const incompleteCopy = await hosted("/api/items/duplicate", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: incompleteId }] },
+    });
+    expect(incompleteCopy.status).toBe(400);
+
+    const compressedId = "seeded-compressed-diagram";
+    const compressedXml = JSON.stringify({ kind: "drawio", xml: DRAWIO_COMPRESSED_XML });
+    sql(
+      `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, mime, has_thumb, thumb_updated_at, created_at, updated_at, deleted_at, trashed_via, starred_at) VALUES ('${compressedId}', '${ids.alice}', NULL, 'Compressed', 'drawio', 1, ${compressedXml.length}, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
+    );
+    putR2(`scenes/${compressedId}.json`, Buffer.from(compressedXml));
+    const compressedCopy = await hosted("/api/items/duplicate", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: compressedId }] },
+    });
+    expect(compressedCopy.status).toBe(200);
+
     const listed = await hosted("/api/files", "user_alice");
     expect(
-      ((listed.json as { files: Array<{ id: string }> }).files ?? []).map((file) => file.id).sort(),
-    ).toEqual([htmlNoteId, wrappedId].sort());
+      ((listed.json as { files: Array<{ id: string }> }).files ?? [])
+        .map((file) => file.id)
+        .filter((id) => id.startsWith("seeded-"))
+        .sort(),
+    ).toEqual([htmlNoteId, wrappedId, incompleteId, compressedId].sort());
   });
 
   it("refuses nested copies of unsupported attachments and HTML sites", async () => {
@@ -915,13 +970,27 @@ describe("hosted member file restrictions (T07)", () => {
     const noteId = (note.json as { id: string }).id;
     const attachmentId = "seeded-gif-attachment";
     const ts = Date.now();
-    putR2(`note-attachments/${noteId}/${attachmentId}`, GIF);
+    putR2(`note-attachments/${noteId}/${attachmentId}`, gifBuf);
 
     const gifCopy = await hosted("/api/items/duplicate", "user_alice", {
       method: "POST",
       body: { items: [{ type: "folder", id: folderId }] },
     });
     expect(gifCopy.status).toBe(415);
+
+    const cutNote = await hosted("/api/files", "user_alice", {
+      method: "POST",
+      body: { name: "Cut note", kind: "notes", folderId },
+    });
+    putR2(
+      `note-attachments/${(cutNote.json as { id: string }).id}/seeded-cut-attachment`,
+      pngBuf.subarray(0, 8),
+    );
+    const cutCopy = await hosted("/api/items/duplicate", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "folder", id: folderId }] },
+    });
+    expect(cutCopy.status).toBe(415);
 
     const siteFolder = await hosted("/api/folders", "user_alice", {
       method: "POST",
@@ -995,7 +1064,7 @@ describe("hosted Owner and self-hosted file capabilities", () => {
     const gif = await hosted(`/api/files/${noteId}/attachments?name=anim.gif`, "user_owner", {
       method: "POST",
       headers: { "content-type": "image/gif" },
-      body: GIF,
+      body: gifBuf,
     });
     expect(gif.status).toBe(200);
 
@@ -1035,7 +1104,7 @@ describe("hosted Owner and self-hosted file capabilities", () => {
     const gif = await selfHosted(`/api/files/${noteId}/attachments?name=anim.gif`, cookie, {
       method: "POST",
       headers: { "content-type": "image/gif" },
-      body: GIF,
+      body: gifBuf,
     });
     expect(gif.status).toBe(200);
 
