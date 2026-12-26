@@ -147,6 +147,29 @@ export async function readerJourney(base, opts) {
       page.url().includes("/alice-notes/playwright-note"),
     );
 
+    // Exercise the browser HTTP cache directly (no page.route interception):
+    // a warmed public page must still revalidate with must-revalidate.
+    const cacheCheck = await page.evaluate(async (path) => {
+      const fresh = await fetch(path, { cache: "reload" });
+      const freshBody = await fresh.text();
+      const warmed = await fetch(path, { cache: "force-cache" });
+      const warmedBody = await warmed.text();
+      return {
+        freshStatus: fresh.status,
+        warmedStatus: warmed.status,
+        cacheControl: warmed.headers.get("cache-control") ?? "",
+        sameBody: freshBody === warmedBody,
+      };
+    }, "/alice-notes/playwright-note");
+    check(
+      "browser cache revalidates the public Note without interception",
+      cacheCheck.freshStatus === 200 &&
+        cacheCheck.warmedStatus === 200 &&
+        cacheCheck.sameBody &&
+        /must-revalidate/i.test(cacheCheck.cacheControl),
+      JSON.stringify(cacheCheck),
+    );
+
     const noJs = await browser.newContext({
       javaScriptEnabled: false,
       viewport: { width: 1280, height: 900 },
@@ -155,9 +178,21 @@ export async function readerJourney(base, opts) {
     const noJsPage = await noJs.newPage();
     await noJsPage.goto(`${base}/alice-notes/playwright-note`);
     const html = await noJsPage.content();
+    const canonical = /<link\s+rel="canonical"\s+href="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const ogTitle = /<meta\s+property="og:title"\s+content="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const ogDescription =
+      /<meta\s+property="og:description"\s+content="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const ogUrl = /<meta\s+property="og:url"\s+content="([^"]+)"/i.exec(html)?.[1] ?? "";
+    const expectedCanonical = `${base}/alice-notes/playwright-note`;
     check("JavaScript-disabled HTML includes the article", html.includes("Hello public readers."));
-    check("JavaScript-disabled HTML includes canonical", html.includes('rel="canonical"'));
-    check("JavaScript-disabled HTML includes Open Graph", html.includes('property="og:title"'));
+    check("JavaScript-disabled canonical value", canonical === expectedCanonical, canonical);
+    check(
+      "JavaScript-disabled Open Graph values",
+      ogTitle === "Playwright note · alice-notes · Notable" &&
+        ogDescription === "Playwright note by alice-notes on Notable." &&
+        ogUrl === expectedCanonical,
+      JSON.stringify({ ogTitle, ogDescription, ogUrl }),
+    );
     await noJs.close();
 
     sql(`UPDATE files SET deleted_at = ${Date.now()} WHERE id = 'note-playwright-27'`);

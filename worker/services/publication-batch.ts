@@ -45,12 +45,37 @@ const ANCESTORS_CTE = `ancestors(id, parent_id) AS (
   WHERE f.owner = :owner AND f.deleted_at IS NULL
 )`;
 
+const FILE_ANCESTORS_CTE = `ancestors(id, parent_id) AS (
+  SELECT parent.id, parent.parent_id
+  FROM files child
+  JOIN folders parent ON parent.id = child.folder_id AND parent.owner = child.owner
+  WHERE child.id = :file AND child.owner = :owner AND parent.deleted_at IS NULL
+  UNION
+  SELECT f.id, f.parent_id FROM folders f
+  JOIN ancestors ON f.id = ancestors.parent_id
+  WHERE f.owner = :owner AND f.deleted_at IS NULL
+)`;
+
 const PARENT_PUBLIC = `EXISTS (
   SELECT 1 FROM ancestors a
   JOIN hosted_publications p
     ON p.owner = :owner AND p.target_type = 'folder'
    AND p.target_id = a.id AND p.source = 'direct'
 )`;
+
+/** Whether any live ancestor folder directly grants Public access to a Note. */
+export function fileParentPublicStatement(
+  env: Env,
+  owner: string,
+  fileId: string,
+): D1PreparedStatement {
+  return publicationStatement(
+    env,
+    `WITH RECURSIVE ${FILE_ANCESTORS_CTE}
+     SELECT ${PARENT_PUBLIC} AS blocked`,
+    { owner, file: fileId },
+  );
+}
 
 export function abortWhen(
   env: Env,
@@ -291,6 +316,15 @@ export function abortIfParentPublic(
   folderId: string,
 ): D1PreparedStatement {
   return abortWhen(env, owner, PARENT_PUBLIC, { folder: folderId }, ANCESTORS_CTE);
+}
+
+/** Abort a Note's publication batch when a parent folder still grants Public access. */
+export function abortIfFileParentPublic(
+  env: Env,
+  owner: string,
+  fileId: string,
+): D1PreparedStatement {
+  return abortWhen(env, owner, PARENT_PUBLIC, { file: fileId }, FILE_ANCESTORS_CTE);
 }
 
 export function newPlannedPublication(

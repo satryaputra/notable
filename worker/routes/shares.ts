@@ -211,7 +211,13 @@ fileSharesNested.post("/", async (c) => {
   if (body.permission === "write") return errorResponse(400, "shares are read-only");
   try {
     const publication = await findPublication(c.env, owner, "file", fileId);
-    if (publication?.source === "inherited") {
+    // A direct publication is not enough to make a Note shareable: a live
+    // published ancestor still grants Public access even after the direct
+    // row is retired. Refuse before issuing a token, and guard the commit.
+    if (
+      publication?.source === "inherited" ||
+      (publication && (await targetCoveredByPublishedFolder(c.env, owner, "file", fileId)))
+    ) {
       return errorResponse(
         409,
         "This item is still available through a parent folder. Move it out of that folder to share it.",

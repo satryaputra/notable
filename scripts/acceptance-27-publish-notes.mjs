@@ -175,8 +175,20 @@ async function main() {
     const live = await request(worker.base, "/alice-notes/playwright-note");
     check("live public Note returns HTML", live.status === 200, `status ${live.status}`);
     check("SSR article includes Note body", live.text.includes("Hello public readers."));
-    check("SSR includes canonical metadata", live.text.includes('rel="canonical"'));
-    check("SSR includes Open Graph title", live.text.includes('property="og:title"'));
+    const canonical = /<link\s+rel="canonical"\s+href="([^"]+)"/i.exec(live.text)?.[1] ?? "";
+    const ogTitle = /<meta\s+property="og:title"\s+content="([^"]+)"/i.exec(live.text)?.[1] ?? "";
+    const ogUrl = /<meta\s+property="og:url"\s+content="([^"]+)"/i.exec(live.text)?.[1] ?? "";
+    check(
+      "SSR canonical value uses the public slug",
+      canonical === `${worker.base}/alice-notes/playwright-note`,
+      canonical,
+    );
+    check(
+      "SSR Open Graph values use the public Note title and canonical URL",
+      ogTitle === "Playwright note · alice-notes · Notable" &&
+        ogUrl === `${worker.base}/alice-notes/playwright-note`,
+      JSON.stringify({ ogTitle, ogUrl }),
+    );
     check("public Note page has no promotional banner", !live.text.includes("Try free"));
     check(
       "live public Note revalidates caches",
