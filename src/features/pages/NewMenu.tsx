@@ -10,8 +10,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useCreateTypes, useHostedMemberFileRestrictions } from "@/data/fileCapabilities";
 import { runCommand } from "@/lib/commands/registry";
-import { CREATE_TYPES, FILE_KIND_LABELS } from "@/lib/fileKinds";
+import { FILE_KIND_LABELS } from "@/lib/fileKinds";
 import { cn } from "@/lib/utils";
 
 function Row({ id, label, icon }: { id: string; label: string; icon: IconSvgElement }) {
@@ -41,6 +42,8 @@ export function NewMenu({
   side?: "top" | "bottom";
   align?: "start" | "center" | "end";
 }) {
+  const createTypes = useCreateTypes();
+  const restricted = useHostedMemberFileRestrictions();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -61,7 +64,7 @@ export function NewMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} side={side} className="w-56">
         <DropdownMenuLabel>Create</DropdownMenuLabel>
-        {CREATE_TYPES.map(({ kind }) => (
+        {createTypes.map(({ kind }) => (
           <DropdownMenuItem key={kind} onClick={() => runCommand(`file.new.${kind}`)}>
             <FileKindGlyph kind={kind} />
             {FILE_KIND_LABELS[kind]}
@@ -69,8 +72,16 @@ export function NewMenu({
         ))}
         <DropdownMenuSeparator />
         <Row id="file.newFolder" label="Folder" icon={FolderAddIcon} />
-        <Row id="file.upload" label="Upload files…" icon={Upload01Icon} />
-        <Row id="file.uploadFolder" label="Upload folder…" icon={Upload01Icon} />
+        <Row
+          id="file.upload"
+          label={restricted ? "Import files…" : "Upload files…"}
+          icon={Upload01Icon}
+        />
+        <Row
+          id="file.uploadFolder"
+          label={restricted ? "Import folder…" : "Upload folder…"}
+          icon={Upload01Icon}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );

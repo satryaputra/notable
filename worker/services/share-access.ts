@@ -6,6 +6,8 @@ import * as foldersRepo from "../db/repos/folders";
 import * as sharesRepo from "../db/repos/shares";
 import type { Env, SharePublic, ShareTargetType } from "../types";
 import { isShareActive, rowToSharePublic } from "../types";
+import { findPublication, type PublicationPublic, publicationPublic } from "./publication";
+import { targetCoveredByPublishedFolder } from "./publication-inherit";
 
 export interface InheritedGrant {
   folderId: string;
@@ -14,9 +16,10 @@ export interface InheritedGrant {
 
 export interface ShareAccessState {
   tokens: SharePublic[];
-  access: "private" | "share";
+  access: "private" | "share" | "public";
   inherited: InheritedGrant[];
   canMakePrivate: boolean;
+  publication: PublicationPublic | null;
 }
 
 export async function loadShareAccess(
@@ -33,12 +36,23 @@ export async function loadShareAccess(
   const tokens = rows.filter((r) => !r.revoked_at).map((r) => rowToSharePublic(r));
   const inherited = await inheritedFromAncestors(env, owner, ancestorIds, nowMs);
   const hasDirect = rows.some((r) => isShareActive(r, nowMs));
-  const access = hasDirect || inherited.length > 0 ? "share" : "private";
+  const storedPublication = await findPublication(env, owner, targetType, targetId);
+  const inheritedPublic = await targetCoveredByPublishedFolder(env, owner, targetType, targetId);
+  const publicationRow =
+    storedPublication?.source === "inherited" && !inheritedPublic ? null : storedPublication;
+  const publication = publicationRow ? await publicationPublic(env, owner, publicationRow) : null;
+  const access =
+    publication || inheritedPublic
+      ? "public"
+      : hasDirect || inherited.length > 0
+        ? "share"
+        : "private";
   return {
     tokens,
     access,
     inherited,
-    canMakePrivate: inherited.length === 0,
+    canMakePrivate: inherited.length === 0 && !inheritedPublic,
+    publication,
   };
 }
 

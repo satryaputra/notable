@@ -178,7 +178,7 @@ and fails closed.
 | `CLERK_JWT_KEY` | Hosted Clerk PEM public key used to verify session JWTs. Escape newlines as `\n`. |
 | `CLERK_ISSUER` | Expected Clerk token issuer for the hosted instance. |
 | `CLERK_API_URL` | Optional Clerk Backend API origin. Tests point this at a local mock; leave unset in real environments. |
-| `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted member limits default to `100` / `10` / `5` / `500` / `100`. Storage includes note attachments, copies and Trash until purge. The Owner and self-hosted users retain the existing safety caps. [Issue #22](https://github.com/satryaputra/notable/issues/22) tracks the remaining usage UI. |
+| `MAX_STORAGE_MB` / `MAX_DOCUMENT_MB` / `MAX_ATTACHMENT_MB` / `MAX_FILES` / `MAX_FOLDERS` | Hosted member limits default to `100` / `10` / `5` / `500` / `100`. Storage includes note attachments, copies and Trash until purge. Settings shows storage, file and folder counts, and the dashboard warns at 80% storage. The Owner and self-hosted users retain the existing safety caps. |
 
 All visitor share links are read-only in both editions. Legacy `write` rows
 are normalized to read at runtime and by migration `0005_read_only_shares.sql`;
@@ -193,8 +193,7 @@ is unchanged.
 - Existing production deployments use the explicit `wrangler.production.toml`
   (the original self-hosted bindings and `notable.satryaputra.com` custom
   domain, pinned to `DEPLOYMENT_MODE = "self-hosted"`). `pnpm deploy:production`
-  and the automatic deploy workflow use that config, never the placeholder
-  values in `wrangler.toml`.
+  uses that config, never the placeholder values in `wrangler.toml`.
 - Admin bootstrap, invitations, password changes, Home and all file types work
   without Clerk credentials or network calls.
 - `GET /api/config` publishes only safe client configuration:
@@ -209,7 +208,7 @@ stay in place. Only development and migration rehearsals use isolated resources.
 This checkout implements [hosted GitHub sign-in](https://github.com/satryaputra/notable/issues/18)
 and [Owner identity linking](https://github.com/satryaputra/notable/issues/19)
 against isolated local data. The live production site still uses local login
-because hosted production config is pending. Switching production now would
+because the hosted production switch is pending. Switching production now would
 lock the Owner out.
 
 Before opening registration:
@@ -232,9 +231,9 @@ Before opening registration:
   `REGISTRATION_ENABLED = "false"`, with placeholder local D1/R2 bindings. It
   declares no route or custom domain and references no production Worker,
   database, bucket or domain. `pnpm deploy:hosted` is a guard that exits with an
-  error, and there are no remote hosted migration scripts. The automatic `main`
-  deployment workflow only deploys `wrangler.production.toml` in self-hosted
-  mode.
+  error, and there are no remote hosted migration scripts. Hosted production
+  deploys use `wrangler.hosted.production.toml` through a manual, main-only
+  release workflow (`.github/workflows/deploy.yml`); there is no automatic push.
 - The Worker enforces `HOSTED_DOMAIN` before routing, including the SPA and its
   assets. Wrong scheme, host, port or `Host` receives `403`, and a mismatched
   `Origin` on hosted `/api/*` receives `403`. Missing/invalid hosted config
@@ -346,6 +345,12 @@ node scripts/acceptance-14-read-only-sharing.mjs --http-only
 # Self-contained shared-folder navigation journey (desktop + mobile, Grid + List,
 # header Back + browser Back; isolated temp build/Worker/data):
 node scripts/journey-shared-folder-navigation.mjs
+
+# Hosted and self-hosted Settings journeys (identity, sign-out, account switch):
+node scripts/acceptance-23-hosted-account-settings.mjs
+
+# Hosted username onboarding and member create/import journeys:
+node scripts/acceptance-20-21-onboarding-and-imports.mjs
 ```
 
 `pnpm test` includes Worker HTTP acceptance tests for deployment modes

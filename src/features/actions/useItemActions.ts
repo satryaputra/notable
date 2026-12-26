@@ -38,6 +38,7 @@
 
 import type { QueryClient } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
+import { createElement } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { invalidations } from "@/data/invalidations";
@@ -53,6 +54,8 @@ import {
   folders,
   type ItemRef,
   items as itemsApi,
+  type MovePreview,
+  type MovePrevious,
   type Share,
   trash as trashApi,
 } from "@/lib/api/client";
@@ -135,7 +138,13 @@ function urlFor(ref: ItemRef): string {
 
 function fail(e: unknown, fallback: string) {
   if (e instanceof ApiError && e.status === 409) {
-    toast.error("Can't move a folder into itself or one of its subfolders.");
+    if (e.message.toLowerCase().includes("cannot move a folder into itself")) {
+      toast.error("Can't move a folder into itself or one of its subfolders.");
+    } else {
+      toast.error(
+        e.message || "Move could not be completed; review the destination and try again.",
+      );
+    }
     return;
   }
   if (e instanceof ApiError && e.status === 413) {
@@ -143,6 +152,44 @@ function fail(e: unknown, fallback: string) {
     return;
   }
   toast.error(errorMessage(e, fallback));
+}
+
+function needsRestoreExposureConfirmation(error: unknown): error is ApiError {
+  if (!(error instanceof ApiError) || error.status !== 409) return false;
+  const payload = error.payload;
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    "code" in payload &&
+    payload.code === "PUBLICATION_EXPOSURE_CONFIRMATION_REQUIRED"
+  );
+}
+
+function conflictingShareCount(error: ApiError): number {
+  const payload = error.payload;
+  if (typeof payload !== "object" || payload === null || !("conflicts" in payload)) return 0;
+  return Array.isArray(payload.conflicts) ? payload.conflicts.length : 0;
+}
+
+async function restoreWithExposureConfirmation(refs: ItemRef[]) {
+  try {
+    return await itemsApi.restore(refs);
+  } catch (error) {
+    if (!needsRestoreExposureConfirmation(error)) throw error;
+    const conflictCount = conflictingShareCount(error);
+    const confirmed = await confirmDialog({
+      title: `Make ${plural(refs.length, "item")} public?`,
+      description: conflictCount
+        ? `The original folder is now public. Restoring will make these items visible to anyone who can browse that folder and withdraw ${plural(conflictCount, "conflicting direct link")}.`
+        : "The original folder is now public. Restoring will make these items visible to anyone who can browse that folder.",
+      confirmLabel: conflictCount ? "Restore and withdraw links" : "Restore and make public",
+      destructive: false,
+    });
+    if (!confirmed) return null;
+    // The server rechecks current eligibility, conflicting grants and
+    // access before applying this retry in one transaction.
+    return await itemsApi.restore(refs, true);
+  }
 }
 
 /** Drop items whose ancestor folder is also in the list. */
@@ -310,9 +357,49 @@ async function move(refs: ItemRef[], targetFolderId: string | null) {
   // Resolve the label BEFORE the optimistic patch: it can drop the file from the
   // only cached list that knew its name (→ "Untitled" in the toast).
   const movedLabel = describe(toMove);
-  applyMoveToCache(client, toMove, targetFolderId);
   try {
-    const { previous } = await itemsApi.move(toMove, targetFolderId);
+    let previous: MovePrevious[] = [];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const preview = await itemsApi.movePreview(toMove, targetFolderId);
+      const needsConfirmation = preview.requiresConfirmation || preview.conflicts.length > 0;
+      const confirmed = needsConfirmation
+        ? await confirmDialog({
+            title:
+              preview.destinationAccess === "share"
+                ? "Review shared access before moving"
+                : "Review public access before moving",
+            description: movePreviewDescription(preview),
+            confirmLabel: preview.conflicts.length
+              ? "Move and revoke links"
+              : preview.destinationAccess === "share"
+                ? "Move into shared folder"
+                : preview.accessWillIncrease
+                  ? "Move and publish"
+                  : "Move into public folder",
+            destructive: false,
+          })
+        : true;
+      if (!confirmed) {
+        invalidations.itemsMutated(client);
+        return;
+      }
+
+      applyMoveToCache(client, toMove, targetFolderId);
+      try {
+        ({ previous } = await itemsApi.move(toMove, targetFolderId, {
+          confirm: needsConfirmation,
+          confirmConflicts: preview.conflicts.length > 0,
+          confirmation: preview.confirmation,
+          confirmedConflictIds: preview.conflicts.map(
+            (conflict) => `${conflict.targetType}:${conflict.targetId}`,
+          ),
+        }));
+        break;
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409 || attempt > 0) throw error;
+        invalidations.itemsMutated(client);
+      }
+    }
     invalidations.itemsMutated(client);
     pushRecentDestination(targetFolderId);
     clearSelection();
@@ -334,6 +421,59 @@ async function move(refs: ItemRef[], targetFolderId: string | null) {
     invalidations.itemsMutated(client);
     fail(e, "could not move");
   }
+}
+
+function movePreviewDescription(preview: MovePreview) {
+  const affected = [...preview.items, ...preview.descendants];
+  const itemList = createElement(
+    "ul",
+    { className: "list-disc space-y-1 pl-5" },
+    ...affected.map((item) =>
+      createElement("li", { key: `${item.type}:${item.id}` }, `${item.name} (${item.type})`),
+    ),
+  );
+  const through = preview.destinationGrant
+    ? ` through ${preview.destinationGrant.folderName}`
+    : " through the destination folder";
+  const summary =
+    preview.destinationAccess === "share"
+      ? preview.accessWillIncrease
+        ? `Moving these items will make them accessible to anyone with the destination's Share link${through}.`
+        : `The destination grants Share access${through}; this move does not increase current visibility.`
+      : preview.accessWillIncrease
+        ? `Moving these items will make them publicly available${through}.`
+        : `The destination grants public access${through}; this move does not increase current visibility.`;
+  const sections = [
+    createElement("p", { key: "summary" }, summary),
+    createElement(
+      "p",
+      { key: "descendants" },
+      `Affected descendants: ${preview.descendantFolders} folders and ${preview.descendantFiles} files.`,
+    ),
+    itemList,
+  ];
+  if (preview.conflicts.length) {
+    sections.push(
+      createElement("p", { key: "links" }, "These existing Share links will be revoked:"),
+      createElement(
+        "ul",
+        { key: "conflicts", className: "list-disc space-y-1 pl-5" },
+        ...preview.conflicts.map((conflict) =>
+          createElement(
+            "li",
+            { key: `${conflict.targetType}:${conflict.targetId}` },
+            `${conflict.name} (${conflict.linkCount} ${conflict.linkCount === 1 ? "link" : "links"})`,
+          ),
+        ),
+      ),
+    );
+  }
+  if (preview.searchIndexingRisk) {
+    sections.push(
+      createElement("p", { key: "indexing" }, "Public content may be indexed by search engines."),
+    );
+  }
+  return createElement("div", { className: "space-y-3" }, ...sections);
 }
 
 function moveDialog(refs: ItemRef[]) {
@@ -477,7 +617,8 @@ async function trash(refs: ItemRef[]) {
     invalidations.itemsMutated(client);
     clearSelection();
     toastWithUndo(`Moved ${trashedLabel} to Trash`, async () => {
-      await itemsApi.restore(top);
+      const restored = await restoreWithExposureConfirmation(top);
+      if (!restored) return false;
       invalidations.itemsMutated(client);
     });
   } catch (e) {
@@ -491,7 +632,9 @@ async function restore(refs: ItemRef[]) {
   const list = dedupe(refs);
   if (!list.length) return;
   try {
-    const { restored } = await itemsApi.restore(list);
+    const result = await restoreWithExposureConfirmation(list);
+    if (!result) return;
+    const { restored } = result;
     invalidations.itemsMutated(client);
     const relocated = restored.filter((r) => r.relocatedToRoot).length;
     toastWithUndo(
@@ -509,7 +652,7 @@ async function restore(refs: ItemRef[]) {
       },
     );
   } catch (e) {
-    fail(e, "could not restore");
+    toast.error(errorMessage(e, "could not restore"));
   }
 }
 

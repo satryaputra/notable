@@ -10,10 +10,38 @@ export interface User {
   firstName: string;
   lastName: string;
   isAdmin: boolean;
+  username?: string | null;
+  avatarUrl?: string | null;
+}
+
+export interface WorkspaceUsageLimits {
+  maxStorageBytes: number;
+  maxFiles: number;
+  maxFolders: number;
+  maxDocumentBytes: number;
+  maxAttachmentBytes: number;
+}
+
+export interface WorkspaceUsage {
+  storageBytes: number;
+  fileCount: number;
+  folderCount: number;
+  limits: WorkspaceUsageLimits | null;
 }
 
 export interface MeResponse extends User {
   expiresAt: number;
+  onboardingComplete?: boolean;
+  suggestedUsername?: string | null;
+  githubLogin?: string | null;
+  capabilities?: { htmlSites: boolean; genericUploads: boolean };
+  usage?: WorkspaceUsage;
+}
+
+export interface UsernameAvailability {
+  username: string;
+  available: boolean;
+  reason: "invalid" | "reserved" | "taken" | "retired" | null;
 }
 
 export interface AdminUser extends User {
@@ -22,8 +50,11 @@ export interface AdminUser extends User {
   updatedAt: number;
   lastLoginAt: number | null;
   fileCount: number;
-  /** Sum of `size_bytes` of every file the user owns, including trashed. */
+  /** Recorded workspace storage use; hosted totals include attachments and thumbnails. */
   storageBytes: number;
+  githubLogin?: string | null;
+  username?: string | null;
+  publicationCount?: number;
 }
 
 export type InviteStatus = "pending" | "used" | "revoked" | "expired";
@@ -48,6 +79,13 @@ export interface Invite {
  *  blob, and it cannot be edited or write-shared. */
 export type FileKind = "excalidraw" | "drawio" | "notes" | "static-site" | "file";
 
+export type ItemVisibility = "private" | "share" | "public";
+
+export interface VisibilityGrant {
+  folderId: string;
+  folderName: string;
+}
+
 /** Largest accepted generic upload (`files.uploadRaw`), in bytes. */
 export const MAX_FILE_UPLOAD_BYTES = 100 * 1024 * 1024;
 
@@ -56,6 +94,8 @@ export interface FileMeta {
   /** `null` when the file lives at the root level (no parent folder). */
   folderId: string | null;
   name: string;
+  visibility?: ItemVisibility;
+  visibilityGrant?: VisibilityGrant | null;
   kind: FileKind;
   tags: string[];
   version: number;
@@ -91,6 +131,8 @@ export interface FolderMeta {
   id: string;
   parentId: string | null;
   name: string;
+  visibility?: ItemVisibility;
+  visibilityGrant?: VisibilityGrant | null;
   tags: string[];
   fileCount: number;
   subfolderCount: number;
@@ -168,6 +210,26 @@ export type ItemType = "file" | "folder";
 export interface ItemRef {
   type: ItemType;
   id: string;
+}
+
+export interface MovePreview {
+  confirmation: string;
+  destinationAccess: "private" | "share" | "public";
+  destinationGrant?: { folderId: string; folderName: string } | null;
+  requiresConfirmation: boolean;
+  accessWillIncrease: boolean;
+  searchIndexingRisk: boolean;
+  items: Array<{ type: ItemType; id: string; name: string }>;
+  descendants: Array<{ type: ItemType; id: string; name: string }>;
+  descendantFiles: number;
+  descendantFolders: number;
+  conflicts: Array<{
+    targetType: ItemType;
+    targetId: string;
+    name: string;
+    access: "share";
+    linkCount: number;
+  }>;
 }
 
 /** A top-level row in the Trash listing. Descendants of a trashed
@@ -331,11 +393,19 @@ export interface InheritedShareGrant {
   folderName: string;
 }
 
+export interface PublicationState {
+  slug: string;
+  allowDownload: boolean;
+  canonicalPath: string;
+  source: "direct" | "inherited";
+}
+
 export interface ShareAccessState {
   tokens: Share[];
-  access: "private" | "share";
+  access: "private" | "share" | "public";
   inherited: InheritedShareGrant[];
   canMakePrivate: boolean;
+  publication?: PublicationState | null;
 }
 
 export interface FolderSharePayload {
@@ -438,6 +508,19 @@ export const auth = {
   me: () => request<MeResponse>("/api/me"),
   changePassword: (currentPassword: string, newPassword: string) =>
     postJson<{ ok: true }>("/api/me/password", { currentPassword, newPassword }),
+  requestDeletion: () =>
+    postJson<{ requestedAt: number; recoveryDeadline: number }>("/api/me/deletion", {
+      confirm: true,
+    }),
+  recoverDeletion: () => postJson<{ ok: true; suspended: boolean }>("/api/me/deletion/recover", {}),
+};
+
+export const usernames = {
+  availability: (username: string) =>
+    request<UsernameAvailability>(
+      `/api/usernames/availability?username=${encodeURIComponent(username)}`,
+    ),
+  claim: (username: string) => postJson<{ username: string }>("/api/usernames/claim", { username }),
 };
 
 // ─── Invites (public side) ────────────────────────────────────────────
@@ -459,6 +542,10 @@ export const admin = {
     patch: Partial<{ isAdmin: boolean; disabled: boolean; firstName: string; lastName: string }>,
   ) => patchJson<AdminUser>(`/api/admin/users/${id}`, patch),
   deleteUser: (id: string) => request<{ ok: true }>(`/api/admin/users/${id}`, { method: "DELETE" }),
+  requestHostedUserDeletion: (id: string) =>
+    postJson<{ requestedAt: number; recoveryDeadline: number }>(`/api/admin/users/${id}/deletion`, {
+      confirm: true,
+    }),
 
   listInvites: () => request<{ invites: Invite[] }>("/api/admin/invites").then((r) => r.invites),
   createInvite: (expiresInHours: number | null, note?: string | null) =>
@@ -503,6 +590,40 @@ export const folders = {
     request<{ ok: true }>(`/api/folders/${id}/shares/${token}`, { method: "DELETE" }),
   makePrivate: (id: string) =>
     request<{ ok: true; access: "private" }>(`/api/folders/${id}/shares`, { method: "DELETE" }),
+  publicationPreview: (id: string) =>
+    request<{
+      confirmRequired: true;
+      futureInheritance: true;
+      descendantFiles: number;
+      descendantFolders: number;
+      conflicts: Array<{
+        targetType: ShareTargetType;
+        targetId: string;
+        name: string;
+        access: "share";
+      }>;
+    }>(`/api/folders/${id}/publication`),
+  publish: (
+    id: string,
+    body: {
+      allowDownload?: boolean;
+      confirm?: boolean;
+      confirmConflicts?: boolean;
+      slug?: string;
+    } = {},
+  ) =>
+    putJson<{ access: "public"; publication: PublicationState }>(
+      `/api/folders/${id}/publication`,
+      body,
+    ),
+  updatePublication: (
+    id: string,
+    body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
+  ) =>
+    patchJson<{ access: "public"; publication: PublicationState }>(
+      `/api/folders/${id}/publication`,
+      body,
+    ),
 };
 
 // ─── Tags ─────────────────────────────────────────────────────────────
@@ -545,10 +666,15 @@ function buildFilesUrl(q: FilesQuery): string {
 
 // The import body is the `.excalidraw` file itself, so the name and
 // destination folder travel as query params.
-function buildImportUrl(opts: { name: string; folderId?: string | null }): string {
+function buildImportUrl(opts: {
+  name: string;
+  folderId?: string | null;
+  kind?: "notes" | "drawio" | "excalidraw";
+}): string {
   const url = new URL("/api/files/import", location.origin);
   url.searchParams.set("name", opts.name);
   if (opts.folderId) url.searchParams.set("folderId", opts.folderId);
+  if (opts.kind) url.searchParams.set("kind", opts.kind);
   return url.pathname + url.search;
 }
 
@@ -611,6 +737,21 @@ export const files = {
       body: file,
     }),
 
+  /** Creates a Note or Diagram whose initial blob is the imported
+   *  bytes. One request keeps a rejected import from leaving an empty
+   *  file behind. */
+  importDocument: (
+    file: Blob,
+    opts: { name: string; folderId?: string | null; kind: "notes" | "drawio" },
+  ) =>
+    request<FileMeta>(buildImportUrl(opts), {
+      method: "POST",
+      headers: {
+        "content-type": opts.kind === "notes" ? "text/markdown" : "application/xml",
+      },
+      body: file,
+    }),
+
   /** Uploads arbitrary bytes as a `kind: "file"` file (raw request body,
    *  not multipart). Max `MAX_FILE_UPLOAD_BYTES`; the worker answers 413 above
    *  that. `mime` defaults to `file.type`. */
@@ -624,8 +765,8 @@ export const files = {
   meta: (id: string) => request<FileMeta>(`/api/files/${id}/meta`),
   rename: (id: string, name: string) => patchJson<FileMeta>(`/api/files/${id}`, { name }),
   /** Move a file. `folderId === null` moves to the root level. */
-  move: (id: string, folderId: string | null) =>
-    patchJson<FileMeta>(`/api/files/${id}`, { folderId }),
+  move: (id: string, folderId: string | null, confirm = false) =>
+    patchJson<FileMeta>(`/api/files/${id}`, { folderId, confirm }),
   setTags: (id: string, tagList: string[]) =>
     putJson<{ id: string; tags: string[]; updatedAt: number }>(`/api/files/${id}/tags`, {
       tags: tagList,
@@ -702,6 +843,45 @@ export const files = {
     request<{ ok: true }>(`/api/files/${id}/shares/${token}`, { method: "DELETE" }),
   makePrivate: (id: string) =>
     request<{ ok: true; access: "private" }>(`/api/files/${id}/shares`, { method: "DELETE" }),
+  publish: (id: string, body: { allowDownload?: boolean; confirm?: boolean; slug?: string } = {}) =>
+    putJson<{ access: "public"; publication: PublicationState }>(
+      `/api/files/${id}/publication`,
+      body,
+    ),
+  updatePublication: (
+    id: string,
+    body: { slug?: string; allowDownload?: boolean; confirm?: boolean },
+  ) =>
+    patchJson<{ access: "public"; publication: PublicationState }>(
+      `/api/files/${id}/publication`,
+      body,
+    ),
+};
+
+export const publications = {
+  list: () =>
+    request<{
+      publications: Array<{
+        id: string;
+        type: "file" | "folder";
+        name: string;
+        kind: string;
+        slug: string;
+        allowDownload: boolean;
+        updatedAt: number;
+        canonicalPath: string | null;
+        pinned: boolean;
+        position: number | null;
+      }>;
+    }>("/api/publications").then((r) => r.publications),
+  updateLayout: (
+    items: Array<{
+      type: "file" | "folder";
+      id: string;
+      pinned: boolean;
+      position: number;
+    }>,
+  ) => patchJson<{ ok: true }>("/api/publications/layout", { items }),
 };
 
 // Static-site mutators for `kind === "static-site"` files. The worker
@@ -963,13 +1143,36 @@ function parseSharedBy(header: string | null): SharedBy | null {
 // All endpoints accept at most `MAX_BULK_ITEMS` refs and run as one D1
 // batch. Folder operations apply to the whole subtree.
 export const items = {
+  movePreview: (refs: ItemRef[], targetFolderId: string | null) =>
+    postJson<MovePreview>("/api/items/move/preview", {
+      items: refs,
+      targetFolderId,
+    }),
   /** Move into `targetFolderId` (`null` = root). 409 on a folder cycle. */
-  move: (refs: ItemRef[], targetFolderId: string | null) =>
-    postJson<{ previous: MovePrevious[] }>("/api/items/move", { items: refs, targetFolderId }),
+  move: (
+    refs: ItemRef[],
+    targetFolderId: string | null,
+    confirm:
+      | boolean
+      | {
+          confirm: boolean;
+          confirmConflicts: boolean;
+          confirmedConflictIds: string[];
+          confirmation?: string;
+        } = false,
+  ) =>
+    postJson<{ previous: MovePrevious[] }>("/api/items/move", {
+      items: refs,
+      targetFolderId,
+      ...(typeof confirm === "boolean" ? { confirm } : confirm),
+    }),
   /** Soft delete (moves to Trash). */
   trash: (refs: ItemRef[]) => postJson<{ trashed: ItemRef[] }>("/api/items/trash", { items: refs }),
-  restore: (refs: ItemRef[]) =>
-    postJson<{ restored: RestoredItem[] }>("/api/items/restore", { items: refs }),
+  restore: (refs: ItemRef[], confirm = false) =>
+    postJson<{ restored: RestoredItem[] }>("/api/items/restore", {
+      items: refs,
+      ...(confirm ? { confirm: true } : {}),
+    }),
   /** Permanently delete already-trashed items. */
   purge: (refs: ItemRef[]) => postJson<{ ok: true }>("/api/items/purge", { items: refs }),
   star: (refs: ItemRef[], starred: boolean) =>

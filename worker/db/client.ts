@@ -34,13 +34,24 @@ export const t = schema;
 // single-transaction semantics as `db.batch`.
 const dialect = new SQLiteAsyncDialect();
 
-export type BatchStatement = SQL | { toSQL(): { sql: string; params: unknown[] } };
+export type BatchStatement =
+  | SQL
+  | D1PreparedStatement
+  | { toSQL(): { sql: string; params: unknown[] } };
+
+/** Compile mixed Drizzle/raw/prepared statements to native D1 statements. */
+export function compileBatch(env: Env, items: readonly BatchStatement[]): D1PreparedStatement[] {
+  return items.map((item) => {
+    if (!is(item, SQL) && typeof (item as D1PreparedStatement).bind === "function") {
+      return item as D1PreparedStatement;
+    }
+    const q = is(item, SQL) ? dialect.sqlToQuery(item) : "toSQL" in item ? item.toSQL() : null;
+    if (!q) throw new Error("invalid batch statement");
+    return env.DB.prepare(q.sql).bind(...q.params);
+  });
+}
 
 export async function runBatch(env: Env, items: readonly BatchStatement[]): Promise<void> {
   if (items.length === 0) return;
-  const stmts = items.map((item) => {
-    const q = is(item, SQL) ? dialect.sqlToQuery(item) : item.toSQL();
-    return env.DB.prepare(q.sql).bind(...q.params);
-  });
-  await env.DB.batch(stmts);
+  await env.DB.batch(compileBatch(env, items));
 }

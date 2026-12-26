@@ -5,16 +5,25 @@
 //   2. Load the Clerk user and require a verified GitHub external account.
 //   3. Resolve that stable GitHub provider ID onto a D1 workspace user.
 //
-// Registration stays closed in this ticket: an unlinked identity never
-// creates a user. Self-hosted requests never enter this module's network
-// path because `validateSession` returns to local cookie auth first.
+// When registration is open, a verified unlinked GitHub identity becomes a
+// regular incomplete member. Closed registration never creates a workspace.
+// Self-hosted requests never enter this module's network path because
+// `validateSession` returns to local cookie auth first.
 
 import { createClerkClient, verifyToken } from "@clerk/backend";
 import type { Session } from "./auth";
 import * as identitiesRepo from "./db/repos/hosted-identities";
 import * as usersRepo from "./db/repos/users";
 import { resolveDeploymentConfig } from "./deployment";
+import { hostedAccountDeletion } from "./hosted-account";
 import { isGithubProvider } from "./hosted-identity";
+import { registerHostedMember } from "./hosted-onboarding";
+import {
+  consumeHostedRateLimit,
+  HOSTED_REGISTRATION_LIMIT,
+  HOSTED_REGISTRATION_WINDOW_MS,
+  hostedClientIp,
+} from "./hosted-rate-limit";
 import { now } from "./lib/util";
 import type { Env } from "./types";
 
@@ -73,13 +82,14 @@ interface ClerkExternalAccountJson {
   provider?: string;
   provider_user_id?: string;
   username?: string | null;
+  image_url?: string | null;
   verification?: { status?: string } | null;
 }
 
 async function loadVerifiedGithubAccount(
   env: Env,
   clerkUserId: string,
-): Promise<{ githubId: string; githubLogin: string | null } | null> {
+): Promise<{ githubId: string; githubLogin: string | null; avatarUrl: string | null } | null> {
   try {
     const clerk = createClerkClient({
       secretKey: env.CLERK_SECRET_KEY,
@@ -93,7 +103,11 @@ async function loadVerifiedGithubAccount(
         account.providerUserId,
     );
     if (!github) return null;
-    return { githubId: github.providerUserId, githubLogin: github.username };
+    return {
+      githubId: github.providerUserId,
+      githubLogin: github.username,
+      avatarUrl: github.imageUrl || user.imageUrl || null,
+    };
   } catch {
     // @clerk/backend reads unbound `fetch` when NODE_ENV=test, which
     // throws Illegal invocation on Workers. Fall back to a bound fetch
@@ -105,7 +119,7 @@ async function loadVerifiedGithubAccount(
 async function loadVerifiedGithubAccountOverHttp(
   env: Env,
   clerkUserId: string,
-): Promise<{ githubId: string; githubLogin: string | null } | null> {
+): Promise<{ githubId: string; githubLogin: string | null; avatarUrl: string | null } | null> {
   const apiUrl = (env.CLERK_API_URL?.trim() || "https://api.clerk.com").replace(/\/$/, "");
   const secret = env.CLERK_SECRET_KEY?.trim();
   if (!secret) return null;
@@ -113,7 +127,10 @@ async function loadVerifiedGithubAccountOverHttp(
     headers: { authorization: `Bearer ${secret}` },
   });
   if (!response.ok) return null;
-  const body = (await response.json()) as { external_accounts?: ClerkExternalAccountJson[] };
+  const body = (await response.json()) as {
+    image_url?: string | null;
+    external_accounts?: ClerkExternalAccountJson[];
+  };
   const github = (body.external_accounts ?? []).find(
     (account) =>
       isGithubProvider(account.provider ?? "") &&
@@ -121,14 +138,26 @@ async function loadVerifiedGithubAccountOverHttp(
       account.provider_user_id,
   );
   if (!github?.provider_user_id) return null;
-  return { githubId: github.provider_user_id, githubLogin: github.username ?? null };
+  return {
+    githubId: github.provider_user_id,
+    githubLogin: github.username ?? null,
+    avatarUrl: github.image_url || body.image_url || null,
+  };
 }
 
-export type HostedAuthFailure = "unauthenticated" | "unlinked" | "forbidden";
+export type HostedAuthFailure = "unauthenticated" | "unlinked" | "forbidden" | "throttled";
+
+export interface HostedSessionOptions {
+  /** Only account recovery may authenticate a deletion-pending identity. */
+  allowPendingDeletion?: boolean;
+  /** Recovery must not clear suspension, but the owner may recover the account. */
+  allowSuspended?: boolean;
+}
 
 export async function validateHostedSession(
   req: Request,
   env: Env,
+  options: HostedSessionOptions = {},
 ): Promise<{ ok: true; session: Session } | { ok: false; reason: HostedAuthFailure }> {
   const deployment = resolveDeploymentConfig(env);
   if (!deployment.ok || deployment.config.mode !== "hosted" || !deployment.config.hostedOrigin) {
@@ -160,19 +189,36 @@ export async function validateHostedSession(
 
   let githubId = "";
   let githubLogin: string | null = null;
+  let avatarUrl: string | null = null;
   try {
     const github = await loadVerifiedGithubAccount(env, clerkUserId);
     if (!github) return { ok: false, reason: "unauthenticated" };
     githubId = github.githubId;
     githubLogin = github.githubLogin;
+    avatarUrl = github.avatarUrl;
   } catch {
     return { ok: false, reason: "unauthenticated" };
   }
 
-  const identity = await identitiesRepo.findByClerkUserId(env, clerkUserId);
+  let identity = await identitiesRepo.findByClerkUserId(env, clerkUserId);
   if (!identity) {
-    // Closed registration: never create a workspace for a new Clerk user.
-    return { ok: false, reason: "unlinked" };
+    if (deployment.config.registrationEnabled && githubId !== deployment.config.ownerGithubId) {
+      const allowed = await consumeHostedRateLimit(
+        env,
+        `register:${hostedClientIp(req)}`,
+        HOSTED_REGISTRATION_LIMIT,
+        HOSTED_REGISTRATION_WINDOW_MS,
+      );
+      if (!allowed) return { ok: false, reason: "throttled" };
+    }
+    const registered = await registerHostedMember(env, {
+      clerkUserId,
+      githubId,
+      githubLogin,
+    });
+    if (!registered.ok) return { ok: false, reason: "unlinked" };
+    identity = await identitiesRepo.findByClerkUserId(env, clerkUserId);
+    if (!identity) return { ok: false, reason: "unlinked" };
   }
   if (identity.github_id !== githubId) return { ok: false, reason: "unauthenticated" };
 
@@ -182,12 +228,14 @@ export async function validateHostedSession(
   }
 
   const row = await usersRepo.findById(env, identity.user_id);
-  if (!row || row.disabled) return { ok: false, reason: "unauthenticated" };
-  // Initial linking requires exactly one admin. Once linked, a stray admin
-  // row must neither gain Owner privileges nor lock the verified Owner out.
-  if (Boolean(row.is_admin) !== (githubId === deployment.config.ownerGithubId)) {
-    return { ok: false, reason: "forbidden" };
+  if (!row || (row.disabled && !options.allowSuspended)) {
+    return { ok: false, reason: "unauthenticated" };
   }
+  const deletion = await hostedAccountDeletion(env, row.id);
+  if (deletion && !options.allowPendingDeletion) {
+    return { ok: false, reason: "unauthenticated" };
+  }
+  const isOwner = githubId === deployment.config.ownerGithubId;
 
   if ((identity.github_login ?? null) !== (githubLogin ?? null)) {
     await identitiesRepo.updateLogin(env, identity.user_id, githubLogin, now()).catch(() => {
@@ -201,8 +249,10 @@ export async function validateHostedSession(
     session: {
       userId: row.id,
       email: row.email,
-      isAdmin: row.is_admin,
+      isAdmin: isOwner,
       expiresAt,
+      githubLogin,
+      avatarUrl,
     },
   };
 }

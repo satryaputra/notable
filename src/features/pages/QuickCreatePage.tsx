@@ -4,9 +4,10 @@ import type { ReactNode } from "react";
 import { PageContainer } from "@/components/PageHeader";
 import { useShell } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
+import { useCreateTypes, useHostedMemberFileRestrictions } from "@/data/fileCapabilities";
 import { itemActions } from "@/features/actions/useItemActions";
 import { openUploadPicker } from "@/features/upload";
-import { CREATE_TYPES, FILE_KIND_LABELS } from "@/lib/fileKinds";
+import { FILE_KIND_LABELS } from "@/lib/fileKinds";
 import "./home.css";
 
 /** Home and Recents create loose files, with Upload beside the page title. */
@@ -22,6 +23,8 @@ export function QuickCreatePage({
   children: ReactNode;
 }) {
   const { sidebarOpen, isMobile, toggleSidebar } = useShell();
+  const createTypes = useCreateTypes();
+  const restricted = useHostedMemberFileRestrictions();
   return (
     <PageContainer fixed={fixed} className="@container max-w-[1112px] md:pt-12">
       <header className="mb-7 flex shrink-0 items-center gap-3">
@@ -43,17 +46,17 @@ export function QuickCreatePage({
         <Button
           onClick={() => openUploadPicker({ folderId: null })}
           className="h-9 gap-2 rounded-[10px] px-3.5 text-sm max-[450px]:w-9 max-[450px]:px-0"
-          aria-label="Upload files"
+          aria-label={restricted ? "Import files" : "Upload files"}
         >
           <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.9} className="size-4" />
-          <span className="max-[450px]:sr-only">Upload</span>
+          <span className="max-[450px]:sr-only">{restricted ? "Import" : "Upload"}</span>
         </Button>
       </header>
       <section
         aria-label="Create new"
         className="grid shrink-0 grid-cols-2 gap-3 @[710px]:grid-cols-4 @[840px]:gap-4"
       >
-        {CREATE_TYPES.map(({ kind, hint }) => (
+        {createTypes.map(({ kind, hint }) => (
           <button
             type="button"
             className="file-art create-tile outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"

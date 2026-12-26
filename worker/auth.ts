@@ -31,6 +31,8 @@ export interface Session {
   email: string;
   isAdmin: boolean;
   expiresAt: number;
+  githubLogin?: string | null;
+  avatarUrl?: string | null;
 }
 
 // ─── Cookie helpers ───────────────────────────────────────────────────

@@ -18,6 +18,13 @@ import { type DB, getDb, t } from "../db/client";
 import { chunk, inIds, notTrashed } from "../db/filters";
 import * as foldersRepo from "../db/repos/folders";
 import { MAX_DEPTH } from "../db/repos/folders";
+import {
+  assertMemberMayCreateKind,
+  assertMemberStoredDocument,
+  assertMemberSupportedImage,
+  FilePolicyError,
+  hostedFileRestrictionsApply,
+} from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
 import {
   checkFolderMove,
@@ -27,7 +34,7 @@ import {
   MAX_BULK_ITEMS,
   subtreeIds,
 } from "../lib/items";
-import { r2FileKey, r2ThumbKey } from "../lib/responses";
+import { r2FileKey, r2ThumbKey, readCommittedBlob } from "../lib/responses";
 import { now } from "../lib/util";
 import type {
   Env,
@@ -43,6 +50,7 @@ import { deleteFileObjects } from "./delete-cascade";
 import {
   copyNoteAttachments,
   listNoteAttachments,
+  r2NoteAttachmentKey,
   rewriteNoteBlobAttachmentUrls,
 } from "./note-attachments";
 import {
@@ -52,9 +60,11 @@ import {
   ensureFileThumbBytes,
   ensureNoteAttachmentBytes,
   memberQuotaApplies,
+  reconcileKnownFile,
   withQuota,
 } from "./quota";
 import { r2StaticSitePrefix } from "./static-site";
+import { purgeItems, trashItems } from "./trash";
 
 type SqliteBatchItem = BatchItem<"sqlite">;
 
@@ -220,6 +230,7 @@ export async function duplicateItems(
         folder_id: folderId,
         name,
         version: 1,
+        committed_key: null,
         thumb_updated_at: src.has_thumb ? ts : 0,
         created_at: ts,
         updated_at: ts,
@@ -239,10 +250,59 @@ export async function duplicateItems(
     planFile(src, folderIdMap.get(src.folder_id ?? "") ?? null, src.name);
   }
 
+  if (await hostedFileRestrictionsApply(env, owner)) {
+    for (const plan of plans) {
+      try {
+        await assertMemberMayCreateKind(env, plan.src.owner, plan.src.kind);
+      } catch (error) {
+        if (error instanceof FilePolicyError) throw new DuplicateError(error.status, error.message);
+        throw error;
+      }
+      if (
+        plan.src.kind === "notes" ||
+        plan.src.kind === "excalidraw" ||
+        plan.src.kind === "drawio"
+      ) {
+        const blob = await readCommittedBlob(env, plan.src);
+        if (blob) {
+          try {
+            await assertMemberStoredDocument(env, owner, await blob.text());
+          } catch (error) {
+            if (error instanceof FilePolicyError) {
+              throw new DuplicateError(error.status, error.message);
+            }
+            throw error;
+          }
+        }
+      }
+      if (plan.src.kind === "notes") {
+        const attachments = await listNoteAttachments(env, plan.src.id);
+        for (const attachment of attachments) {
+          const obj = await env.R2.get(r2NoteAttachmentKey(plan.src.id, attachment.id));
+          if (!obj) continue;
+          try {
+            await assertMemberSupportedImage(
+              env,
+              owner,
+              new Uint8Array(await obj.arrayBuffer()),
+              attachment.mime,
+            );
+          } catch (error) {
+            if (error instanceof FilePolicyError) {
+              throw new DuplicateError(error.status, error.message);
+            }
+            throw error;
+          }
+        }
+      }
+    }
+  }
+
   let copyBytes = 0;
   const metered = await memberQuotaApplies(env, owner);
   if (metered) {
     for (const plan of plans) {
+      await reconcileKnownFile(env, owner, plan.src.id);
       const blobBytes = await rewrittenCopyBlobBytes(env, plan.src, plan.row);
       if (plan.src.kind === "file") {
         await assertMemberUploadSize(env, owner, blobBytes, plan.src.mime);
@@ -268,12 +328,13 @@ export async function duplicateItems(
     owner,
     { bytes: copyBytes, files: plans.length, folders: newFolders.length },
     async () => duplicatePlannedItems(env, owner, ts, plans, newFolders, folderIdMap, metered),
+    plans.map((plan) => plan.src.id),
   );
 }
 
 async function rewrittenCopyBlobBytes(env: Env, src: FileRow, dest: FileRow): Promise<number> {
   if (src.kind !== "notes" && src.kind !== "excalidraw") return src.size_bytes;
-  const blob = await env.R2.get(r2FileKey(src.id));
+  const blob = await readCommittedBlob(env, src);
   if (!blob) throw new DuplicateError(500, `blob missing for "${src.name}"`);
   if (src.kind === "excalidraw") {
     const text = await blob.text();
@@ -377,6 +438,39 @@ async function duplicatePlannedItems(
     );
     throw e;
   }
+  const { inheritNewTarget, inheritDescendants } = await import("./publication-inherit");
+  const { findPublication } = await import("./publication");
+  try {
+    for (const folder of newFolders) {
+      await inheritNewTarget(env, owner, "folder", folder.id);
+      const pub = await findPublication(env, owner, "folder", folder.id);
+      if (pub)
+        await inheritDescendants(
+          env,
+          owner,
+          folder.id,
+          pub.allow_download === true || pub.allow_download === 1,
+        );
+    }
+    for (const plan of plans) {
+      await inheritNewTarget(env, owner, "file", plan.row.id);
+    }
+  } catch (error) {
+    const rollbackRefs: ItemRef[] = [
+      ...[...folderIdMap.values()].map((id) => ({ type: "folder" as const, id })),
+      ...plans.map((plan) => ({ type: "file" as const, id: plan.row.id })),
+    ];
+    try {
+      await trashItems(env, owner, rollbackRefs);
+      await purgeItems(env, owner, rollbackRefs, { bestEffortR2: true });
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        "Duplicate publication failed and the new copies could not be rolled back.",
+      );
+    }
+    throw error;
+  }
 
   // ── Response ──
   const tagsFor = new Map<string, string[]>();
@@ -471,7 +565,7 @@ async function loadTaggings(
 // blob size (excalidraw blobs are rewritten) and thumb presence.
 async function copyFileObjects(env: Env, p: FilePlan): Promise<void> {
   const { src, row } = p;
-  const blob = await env.R2.get(r2FileKey(src.id));
+  const blob = await readCommittedBlob(env, src);
   if (!blob) throw new DuplicateError(500, `blob missing for "${src.name}"`);
   if (src.kind === "excalidraw") {
     // Mirror the (possibly new) name into `appState.name`, exactly like

@@ -15,15 +15,20 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { NotableSplash } from "@/components/NotableLogo";
 import { useAuthSessionReady, useMe } from "@/data/auth";
 import { usePublicConfig } from "@/data/config";
-import { isPublicVisitorPath, safeInternalPath } from "@/lib/hosted-navigation";
+import {
+  type DeploymentMode,
+  isPublicVisitorPath,
+  safeInternalPath,
+} from "@/lib/hosted-navigation";
 import { AppRoutes } from "./routes";
 
-const PUBLIC_PATHS = ["/login"] as const;
+const PUBLIC_PATHS = ["/login", "/onboarding", "/account-recovery"] as const;
 const PUBLIC_PREFIXES = ["/share/", "/invite/", "/login/"] as const;
 
-function isPublicPath(pathname: string): boolean {
+function isPublicPath(pathname: string, mode: DeploymentMode | undefined): boolean {
   if (PUBLIC_PATHS.includes(pathname as (typeof PUBLIC_PATHS)[number])) return true;
-  return PUBLIC_PREFIXES.some((p) => pathname.startsWith(p));
+  if (PUBLIC_PREFIXES.some((p) => pathname.startsWith(p))) return true;
+  return isPublicVisitorPath(pathname, mode);
 }
 
 export default function App() {
@@ -32,7 +37,7 @@ export default function App() {
   const config = usePublicConfig();
   const navigate = useNavigate();
   const location = useLocation();
-  const visitor = isPublicVisitorPath(location.pathname);
+  const visitor = isPublicVisitorPath(location.pathname, config.data?.mode);
 
   // Anonymous = the probe answered 401 (`data === null`) or failed
   // outright (network / 5xx). Wait until config and hosted Clerk can
@@ -42,12 +47,23 @@ export default function App() {
   // When we know we're anonymous and we're on a protected page, redirect.
   useEffect(() => {
     if (!sessionReady || !anonymous) return;
-    if (isPublicPath(location.pathname)) return;
+    if (isPublicPath(location.pathname, config.data?.mode)) return;
     const next = safeInternalPath(location.pathname + location.search, config.data?.mode);
     navigate(`/login?next=${encodeURIComponent(next)}`, {
       replace: true,
     });
   }, [anonymous, config.data?.mode, location.pathname, location.search, navigate, sessionReady]);
+
+  useEffect(() => {
+    if (!sessionReady || config.data?.mode !== "hosted" || !me.data) return;
+    if (me.data.onboardingComplete !== false) return;
+    if (isPublicVisitorPath(location.pathname, "hosted") || location.pathname === "/onboarding") {
+      return;
+    }
+    if (location.pathname === "/login" || location.pathname.startsWith("/login/")) return;
+    const next = safeInternalPath(location.pathname + location.search, "hosted");
+    navigate(`/onboarding?next=${encodeURIComponent(next)}`, { replace: true });
+  }, [config.data?.mode, location.pathname, location.search, me.data, navigate, sessionReady]);
 
   // First boot only: render the splash while config, hosted Clerk, and the
   // first session probe are in flight. Public visitor routes stay mounted so

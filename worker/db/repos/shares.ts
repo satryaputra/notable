@@ -1,6 +1,7 @@
 // Share repository: pure data access for `shares`.
 
 import { and, count, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { hostedAccountIsActive } from "../../hosted-account";
 import { now } from "../../lib/util";
 import type { Env, SharePublic, ShareRow, ShareTargetType } from "../../types";
 import { asReadOnlyShare, isShareActive, rowToSharePublic } from "../../types";
@@ -17,11 +18,14 @@ export async function findByToken(env: Env, token: string): Promise<ShareRow | n
 // and its target must exist and not be in Trash. Every public share and
 // `/shared/*` render path goes through here, so this one check is what
 // makes links to trashed items (or into trashed subtrees — their rows
-// are marked too) 404. Restoring the item revives the link.
+// are marked too) 404. Restoring the item revives the link unless a hosted
+// published ancestor made it a conflicting grant, which restore withdraws
+// atomically (see `services/publication-restore.ts`).
 export async function findActive(env: Env, token: string): Promise<ShareRow | null> {
   const row = await findByToken(env, token);
   if (!row) return null;
   if (!isShareActive(row, Date.now())) return null;
+  if (!(await hostedAccountIsActive(env, row.owner))) return null;
   if (!(await targetIsLive(env, row))) return null;
   return asReadOnlyShare(row);
 }

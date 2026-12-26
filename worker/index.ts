@@ -9,6 +9,16 @@
 
 import { Hono } from "hono";
 import { isHostAllowed, isOriginAllowed, resolveDeploymentConfig } from "./deployment";
+import { runHostedAccountDeletionCleanup } from "./hosted-account";
+import { hostedPublicPath, loadPublicProfile, parseProfileView } from "./hosted-profile";
+import {
+  injectSpaBoot,
+  publicHtmlResponse,
+  renderPublicProfileHtml,
+  renderUnavailableHtml,
+} from "./hosted-profile-html";
+import { serveHostedPublicSlug } from "./hosted-public-dispatch";
+import { publicSites } from "./hosted-public-sites";
 import { errorResponse } from "./lib/responses";
 import { cors } from "./middleware/cors";
 import type { AppEnv } from "./middleware/types";
@@ -20,12 +30,19 @@ import foldersRoutes from "./routes/folders";
 import invitesRoutes from "./routes/invites";
 import itemsRoutes from "./routes/items";
 import meRoutes from "./routes/me";
+import publicProfileRoutes from "./routes/public-profile";
 import publicShareRoutes from "./routes/public-share";
+import {
+  filePublicationNested,
+  folderPublicationNested,
+  publicationsRoot,
+} from "./routes/publication";
 import { ownerSites, sharedSites } from "./routes/render";
 import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/shares";
 import tagsRoutes from "./routes/tags";
 import trashRoutes from "./routes/trash";
-import { QuotaError } from "./services/quota";
+import usernameRoutes from "./routes/usernames";
+import { QuotaError, reconcileHostedStorage } from "./services/quota";
 import { purgeExpired } from "./services/trash";
 
 const app = new Hono<AppEnv>();
@@ -40,6 +57,7 @@ app.use("/api/*", cors);
 app.route("/api/config", configRoutes);
 app.route("/api/auth", authRoutes);
 app.route("/api/me", meRoutes);
+app.route("/api/usernames", usernameRoutes);
 app.route("/api/invites", invitesRoutes);
 app.route("/api/admin", adminRoutes);
 app.route("/api/folders", foldersRoutes);
@@ -48,7 +66,9 @@ app.route("/api/tags", tagsRoutes);
 app.route("/api/items", itemsRoutes);
 app.route("/api/trash", trashRoutes);
 app.route("/api/shares", sharesRoot);
+app.route("/api/publications", publicationsRoot);
 app.route("/api/share", publicShareRoutes);
+app.route("/api/public", publicProfileRoutes);
 // Static-site asset serving (signature-gated, session-less). Mounted
 // at top-level paths OUTSIDE `/api/` so the URL the user sees in
 // "Open in new tab" looks like a site URL, not an API call:
@@ -62,11 +82,14 @@ app.route("/api/share", publicShareRoutes);
 // access-control invariants that depend on this split.
 app.route("/sites", ownerSites);
 app.route("/shared", sharedSites);
+app.route("/public-sites", publicSites);
 // Nested share routers under file/folder owner namespaces. These mount
 // AFTER the resource routers so unrelated method+path combos within
 // the resource don't get shadowed.
 app.route("/api/files/:id/shares", fileSharesNested);
+app.route("/api/files/:id/publication", filePublicationNested);
 app.route("/api/folders/:id/shares", folderSharesNested);
+app.route("/api/folders/:id/publication", folderPublicationNested);
 
 // /api/* fallthrough — anything reaching here is a method/path miss.
 // We surface 405 vs 404 on a best-effort basis: Hono returns 404 if
@@ -118,6 +141,26 @@ async function withShareDiscoveryHeaders(asset: Response): Promise<Response> {
   return new Response(html, { status: asset.status, headers });
 }
 
+async function hostedPublicHtml(
+  req: Request,
+  env: AppEnv["Bindings"],
+  html: string,
+  status = 200,
+): Promise<Response> {
+  try {
+    const spa = await env.ASSETS.fetch(new Request(new URL("/", req.url), req));
+    if (spa.ok) {
+      const contentType = spa.headers.get("content-type") ?? "";
+      if (contentType.includes("text/html")) {
+        return publicHtmlResponse(injectSpaBoot(html, await spa.text()), status);
+      }
+    }
+  } catch {
+    // Keep the server-rendered profile usable when the SPA shell is missing.
+  }
+  return publicHtmlResponse(html, status);
+}
+
 function deploymentFailure(url: URL, status: number, message: string): Response {
   if (url.pathname.startsWith("/api/")) {
     const response = errorResponse(status, message);
@@ -158,10 +201,44 @@ export default {
     if (
       url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/sites/") ||
-      url.pathname.startsWith("/shared/")
+      url.pathname.startsWith("/shared/") ||
+      url.pathname.startsWith("/public-sites/")
     ) {
       return await app.fetch(req, env, ctx);
     }
+
+    if (deployment.config.mode === "hosted") {
+      const publicPath = hostedPublicPath(url.pathname);
+      if (publicPath) {
+        const origin = deployment.config.hostedOrigin ?? url.origin;
+        if (publicPath.slug) {
+          if (!publicPath.username) {
+            return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+          }
+          return serveHostedPublicSlug({
+            req,
+            env,
+            username: publicPath.username,
+            slug: publicPath.slug,
+            origin,
+            view: parseProfileView(url.searchParams.get("view")),
+            html: hostedPublicHtml,
+          });
+        }
+        const profile = await loadPublicProfile(env, publicPath.username);
+        if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+        return hostedPublicHtml(
+          req,
+          env,
+          renderPublicProfileHtml({
+            profile,
+            origin,
+            view: parseProfileView(url.searchParams.get("view")),
+          }),
+        );
+      }
+    }
+
     // Everything else — serve the SPA via the ASSETS binding.
     const asset = await env.ASSETS.fetch(req);
     if (isShareTokenPage(url.pathname)) return withShareDiscoveryHeaders(asset);
@@ -169,8 +246,9 @@ export default {
   },
 
   // Daily cron (`0 4 * * *`): permanently delete Trash entries older than
-  // the 30-day retention window. `waitUntil` lets the purge (D1 + R2)
-  // finish after the handler returns.
+  // the 30-day retention window, then reconcile a bounded batch of hosted
+  // storage counters. `waitUntil` lets the work finish after the handler
+  // returns.
   async scheduled(
     _event: ScheduledController,
     env: AppEnv["Bindings"],
@@ -178,6 +256,14 @@ export default {
   ): Promise<void> {
     ctx.waitUntil(
       purgeExpired(env, Date.now()).catch((e) => console.error("purgeExpired failed", e)),
+    );
+    ctx.waitUntil(
+      reconcileHostedStorage(env).catch((e) => console.error("reconcileHostedStorage failed", e)),
+    );
+    ctx.waitUntil(
+      runHostedAccountDeletionCleanup(env).catch((e) =>
+        console.error("runHostedAccountDeletionCleanup failed", e),
+      ),
     );
   },
 };

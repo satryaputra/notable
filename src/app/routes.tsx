@@ -14,6 +14,8 @@ import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import { AppShell } from "@/components/shell/AppShell";
 import { usePublicConfig, useWorkspaceHomePath } from "@/data/config";
+import { HostedAccountRecoveryPage } from "@/features/auth/HostedAccountRecoveryPage";
+import { HostedOnboardingPage } from "@/features/auth/HostedOnboardingPage";
 import { HostedSsoCallbackPage } from "@/features/auth/HostedSsoCallbackPage";
 import { InviteAcceptPage } from "@/features/auth/InviteAcceptPage";
 import { LoginPage } from "@/features/auth/LoginPage";
@@ -22,6 +24,7 @@ import { FolderPage } from "@/features/pages/FolderPage";
 import { HomePage } from "@/features/pages/HomePage";
 import { ProjectsPage } from "@/features/pages/ProjectsPage";
 import { RecentsPage } from "@/features/pages/RecentsPage";
+import { PublicProfilePage } from "@/features/public/PublicProfilePage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 
 const EditorPage = lazy(() =>
@@ -52,6 +55,8 @@ export function AppRoutes() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/login/sso-callback" element={<HostedSsoCallbackPage />} />
+      <Route path="/onboarding" element={<HostedOnboardingPage />} />
+      <Route path="/account-recovery" element={<HostedAccountRecoveryPage />} />
       <Route path="/invite/:token" element={<InviteAcceptPage />} />
 
       <Route element={<AppShell />}>
@@ -93,15 +98,23 @@ export function AppRoutes() {
       {/* Legacy folder-share child URLs (`.../scenes/:sceneId`) redirect
           to the renamed form. The share token itself is unchanged. */}
       <Route path="/share/:token/scenes/:sceneId" element={<LegacyFolderShareFileRedirect />} />
+      <Route path="/:username" element={<HostedPublicProfileRoute />} />
+      <Route path="/:username/:slug" element={<HostedPublicProfileRoute />} />
       <Route path="*" element={<HomeFallback />} />
     </Routes>
   );
 }
 
 function WorkspaceHomeRoute() {
-  const config = usePublicConfig();
-  if (config.data?.mode === "hosted") return <Navigate to="/dashboard" replace />;
   return <HomePage />;
+}
+
+function HostedPublicProfileRoute() {
+  const config = usePublicConfig();
+  const homePath = useWorkspaceHomePath();
+  if (config.isPending) return null;
+  if (config.data?.mode !== "hosted") return <Navigate to={homePath} replace />;
+  return <PublicProfilePage />;
 }
 
 function HomeFallback() {

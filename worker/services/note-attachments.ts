@@ -11,6 +11,11 @@
 // pastes several images concurrently. Attachment ids are URL-safe
 // `newId()` values and are scoped by the note prefix.
 
+import {
+  assertMemberSupportedImage,
+  FilePolicyError,
+  hostedFileRestrictionsApply,
+} from "../hosted-file-policy";
 import { newId } from "../lib/crypto";
 import { errorResponse, jsonResponse, rawObjectResponse, safeMime } from "../lib/responses";
 import type { Env, NoteAttachmentPublic } from "../types";
@@ -120,27 +125,39 @@ export async function uploadNoteAttachmentResponse(
   const mime = safeMime(request.headers.get("content-type"));
   if (!mime.startsWith("image/")) return errorResponse(415, "expected an image");
   try {
+    let body: ReadableStream | ArrayBuffer | null = request.body;
     if (owner) {
       await assertMemberAttachmentSize(env, owner, size);
+      if (await hostedFileRestrictionsApply(env, owner)) {
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        await assertMemberSupportedImage(env, owner, bytes, mime);
+        body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      }
       await ensureNoteAttachmentBytes(env, noteId);
     }
     const meta = owner
-      ? await withQuota(env, owner, { bytes: size }, async () => {
-          const created = await createNoteAttachment(env, noteId, {
-            name,
-            mime,
-            size,
-            body: request.body,
-          });
-          try {
-            await addNoteAttachmentBytes(env, noteId, size);
-          } catch (error) {
-            await env.R2.delete(r2NoteAttachmentKey(noteId, created.id)).catch(() => {});
-            await markAttachmentBytesUnknown(env, noteId).catch(() => {});
-            throw error;
-          }
-          return created;
-        })
+      ? await withQuota(
+          env,
+          owner,
+          { bytes: size },
+          async () => {
+            const created = await createNoteAttachment(env, noteId, {
+              name,
+              mime,
+              size,
+              body,
+            });
+            try {
+              await addNoteAttachmentBytes(env, noteId, size);
+            } catch (error) {
+              await env.R2.delete(r2NoteAttachmentKey(noteId, created.id)).catch(() => {});
+              await markAttachmentBytesUnknown(env, noteId).catch(() => {});
+              throw error;
+            }
+            return created;
+          },
+          [noteId],
+        )
       : await createNoteAttachment(env, noteId, {
           name,
           mime,
@@ -149,6 +166,7 @@ export async function uploadNoteAttachmentResponse(
         });
     return jsonResponse(meta);
   } catch (error) {
+    if (error instanceof FilePolicyError) return errorResponse(error.status, error.message);
     if (error instanceof QuotaError) return errorResponse(error.status, error.message);
     throw error;
   }

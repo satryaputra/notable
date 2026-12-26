@@ -299,6 +299,12 @@ export async function startLocalWorker({
     SUPER_ADMIN_EMAIL: resolvedVars.SUPER_ADMIN_EMAIL,
     SUPER_ADMIN_PASSWORD: resolvedVars.SUPER_ADMIN_PASSWORD,
     SESSION_SECRET: resolvedVars.SESSION_SECRET,
+    OWNER_GITHUB_ID: resolvedVars.OWNER_GITHUB_ID,
+    CLERK_SECRET_KEY: resolvedVars.CLERK_SECRET_KEY,
+    CLERK_PUBLISHABLE_KEY: resolvedVars.CLERK_PUBLISHABLE_KEY,
+    CLERK_JWT_KEY: resolvedVars.CLERK_JWT_KEY,
+    CLERK_ISSUER: resolvedVars.CLERK_ISSUER,
+    CLERK_API_URL: resolvedVars.CLERK_API_URL,
   });
 
   const child = spawn(

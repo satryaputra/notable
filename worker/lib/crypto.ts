@@ -119,3 +119,8 @@ export function ownerRenderPayload(fileId: string, ownerId: string): string {
 export function shareRenderPayload(token: string, fileId: string): string {
   return `share|${token}|${fileId}`;
 }
+
+/** Stable payload string for a public-publication render signature. */
+export function publicRenderPayload(username: string, slug: string, fileId: string): string {
+  return `public|${username}|${slug}|${fileId}`;
+}

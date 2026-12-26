@@ -30,6 +30,7 @@ import { and, eq, isNotNull, isNull, lte, type SQL, sql } from "drizzle-orm";
 import { type BatchStatement, type DB, getDb, runBatch, t } from "../db/client";
 import { inIds } from "../db/filters";
 import { MAX_DEPTH } from "../db/repos/folders";
+import { resolveDeploymentConfig } from "../deployment";
 import {
   chainUp,
   childrenMap,
@@ -53,7 +54,7 @@ function split(refs: readonly ItemRef[]): { fileIds: string[]; folderIds: string
   };
 }
 
-interface FolderLite {
+export interface FolderLite {
   id: string;
   parent_id: string | null;
   name: string;
@@ -63,7 +64,7 @@ interface FolderLite {
 
 // Every folder the owner has, trashed or not. Trash needs the whole tree
 // to build original paths and to decide where restored items land.
-async function loadAllFolders(db: DB, owner: string): Promise<FolderLite[]> {
+export async function loadAllFolders(db: DB, owner: string): Promise<FolderLite[]> {
   return await db
     .select({
       id: t.folders.id,
@@ -141,26 +142,51 @@ export async function trashItems(env: Env, owner: string, refs: readonly ItemRef
 }
 
 // ─── Restore ─────────────────────────────────────────────────────────
+export interface RestorePlan {
+  restored: RestoredItemPublic[];
+  statements: BatchStatement[];
+  /** Post-restore live folder tree: id → parent id. */
+  postParent: Map<string, string | null>;
+  /** Every folder row for the owner, trashed or not. */
+  allFolders: FolderLite[];
+  /** Root ids of the restored folder cohorts. */
+  folderIds: string[];
+  /** Root ids of the restored file refs. */
+  fileIds: string[];
+}
+
 /**
- * Restore top-level trashed items. `refs` must be owned, trashed, and
- * top-level (`trashed_via IS NULL`); `parents` maps each ref id to its
- * stored parent (`folder_id` / `parent_id`).
+ * Plan the D1 writes that restore top-level trashed items, without
+ * executing them. Callers can append publication and share-revocation
+ * statements and commit everything in one transaction. `refs` must be
+ * owned, trashed, and top-level (`trashed_via IS NULL`); `parents` maps
+ * each ref id to its stored parent (`folder_id` / `parent_id`).
  *
  * A parent counts as available if it is live now, or becomes live in
  * this same batch (it is itself restored, or was trashed along with a
  * restored folder). Otherwise the item is relocated to the root.
  */
-export async function restoreItems(
+export async function planRestore(
   env: Env,
   owner: string,
   refs: readonly ItemRef[],
   parents: ReadonlyMap<string, string | null>,
-): Promise<RestoredItemPublic[]> {
-  if (refs.length === 0) return [];
+): Promise<RestorePlan> {
+  if (refs.length === 0) {
+    return {
+      restored: [],
+      statements: [],
+      postParent: new Map(),
+      allFolders: [],
+      folderIds: [],
+      fileIds: [],
+    };
+  }
   const db = getDb(env);
   const { fileIds, folderIds } = split(refs);
   const restoring = new Set(folderIds);
-  const byId = new Map((await loadAllFolders(db, owner)).map((f) => [f.id, f]));
+  const allFolders = await loadAllFolders(db, owner);
+  const byId = new Map(allFolders.map((f) => [f.id, f]));
 
   const liveAfter = (id: string): boolean => {
     const f = byId.get(id);
@@ -262,8 +288,25 @@ export async function restoreItems(
         .where(and(eq(t.files.owner, owner), inIds(t.files.id, relocatedFiles))),
     );
   }
-  await runBatch(env, stmts);
-  return out;
+  return {
+    restored: out,
+    statements: stmts,
+    postParent,
+    allFolders,
+    folderIds,
+    fileIds,
+  };
+}
+
+export async function restoreItems(
+  env: Env,
+  owner: string,
+  refs: readonly ItemRef[],
+  parents: ReadonlyMap<string, string | null>,
+): Promise<RestoredItemPublic[]> {
+  const plan = await planRestore(env, owner, refs, parents);
+  await runBatch(env, plan.statements);
+  return plan.restored;
 }
 
 // ─── Purge ───────────────────────────────────────────────────────────
@@ -275,11 +318,25 @@ export async function restoreItems(
  * No ancestor de-duplication here on purpose: a separately-trashed
  * subfolder of a purged folder is its own Trash entry, and when both are
  * in the batch both must go.
+ *
+ * In hosted mode, R2 cleanup failures propagate before any D1 write so
+ * the Trash rows and hosted usage stay intact for a retry. Rollback
+ * callers can opt out with `bestEffortR2`.
  */
+export interface PurgeOptions {
+  bestEffortR2?: boolean;
+}
+
+function isHostedDeployment(env: Env): boolean {
+  const deployment = resolveDeploymentConfig(env);
+  return deployment.ok ? deployment.config.mode === "hosted" : deployment.mode === "hosted";
+}
+
 export async function purgeItems(
   env: Env,
   owner: string,
   refs: readonly ItemRef[],
+  opts: PurgeOptions = {},
 ): Promise<number> {
   if (refs.length === 0) return 0;
   const db = getDb(env);
@@ -349,9 +406,12 @@ export async function purgeItems(
 
   // 2. R2 first: if the D1 batch below then fails, the rows are still in
   //    Trash and a retry cleans up; the reverse order could orphan blobs.
+  //    Hosted purge also aborts here on an R2 failure rather than dropping
+  //    D1 rows and freeing usage while an object is still in R2.
   await deleteFileObjects(
     env,
     [...delFiles].map(([id, kind]) => ({ id, kind })),
+    { strict: !opts.bestEffortR2 && isHostedDeployment(env) },
   );
 
   // 3–5. One transaction: detach survivors, drop dependents, delete rows.
@@ -393,6 +453,8 @@ export async function purgeItems(
   stmts.push(
     sql`DELETE FROM taggings WHERE owner = ${owner} AND (${anyTarget})`,
     sql`DELETE FROM shares WHERE owner = ${owner} AND (${anyTarget})`,
+    sql`DELETE FROM hosted_publications WHERE owner = ${owner} AND (${anyTarget})`,
+    sql`DELETE FROM hosted_retired_slugs WHERE owner = ${owner} AND (${anyTarget})`,
     // GC tags left without any tagging (same rule as tag replacement).
     db
       .delete(t.tags)

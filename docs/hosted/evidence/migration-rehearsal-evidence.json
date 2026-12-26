@@ -1,0 +1,1357 @@
+{
+  "issue": "satryaputra/notable#34",
+  "generatedAt": "2026-12-26T15:10:49.785Z",
+  "environment": {
+    "localOnly": true,
+    "networkDisabled": true,
+    "node": "v26.15.1",
+    "syntheticDomain": "https://notable.rehearsal.invalid",
+    "syntheticOwnerGithubId": "9001",
+    "registrationEnabled": false,
+    "realSourceDigests": {
+      "worker/hosted-identity.ts": "a804d535d43410cd",
+      "worker/deployment.ts": "2eedd8eaec5c2392",
+      "worker/hosted-account.ts": "dac2576a2fa18f09",
+      "worker/auth.ts": "b93d24652952e7dc",
+      "drizzle/0000_init.sql": "080e7b74c7aa70de",
+      "drizzle/0001_scene_kind.sql": "a6b471e33d2988d1",
+      "drizzle/0002_files_rename.sql": "4120ccc01dda43bf",
+      "drizzle/0003_trash_stars.sql": "bd80f6a96725e00c",
+      "drizzle/0004_folder_meta_file_kind.sql": "376b5e2b9b59d8b5",
+      "drizzle/0005_read_only_shares.sql": "7958e6e3c25291ab",
+      "drizzle/0006_hosted_identities.sql": "20d964d03ce063af",
+      "drizzle/0007_hosted_reserved_names.sql": "b6575eef9b4d3a61",
+      "drizzle/0008_hosted_login_sessions.sql": "c7df19e31a6f4022",
+      "drizzle/0009_hosted_quota.sql": "f24030d2d202cf19",
+      "drizzle/0010_file_storage_bytes.sql": "9d6aeb035967d1b0",
+      "drizzle/0011_hosted_usernames.sql": "6ce2c4c06878660e",
+      "drizzle/0012_hosted_publications.sql": "ab5fd695271b9fe1",
+      "drizzle/0013_hosted_quota_reconcile_cursor.sql": "0c2aaf4c7631e59e",
+      "drizzle/0014_hosted_retired_slugs.sql": "69621110a71c57fd",
+      "drizzle/0019_hosted_account_deletions.sql": "94ac4f32ae56efd2",
+      "drizzle/0020_files_committed_blob.sql": "ae1b3f91ac8583ba"
+    }
+  },
+  "inventorySummary": {
+    "baseline": {
+      "tables": {
+        "users": {
+          "count": 4,
+          "digest": "04e382addaed7420e237f4ac"
+        },
+        "folders": {
+          "count": 5,
+          "digest": "58e753b715b5b62b34a5457b"
+        },
+        "files": {
+          "count": 9,
+          "digest": "39473b993086d5a269315272"
+        },
+        "tags": {
+          "count": 2,
+          "digest": "dac26bfdddaaad0bfef787b5"
+        },
+        "taggings": {
+          "count": 3,
+          "digest": "495e9fe67bf97ed4070aacd4"
+        },
+        "shares": {
+          "count": 11,
+          "digest": "ea5b7a1593ecdeeb8265e698"
+        },
+        "invites": {
+          "count": 1,
+          "digest": "ce9147691cf3a75cd91dc8eb"
+        },
+        "d1_migrations": {
+          "count": 5,
+          "digest": "85c3f4162a8c9b23e7d4cc7f"
+        }
+      },
+      "r2ObjectCount": 21,
+      "r2Digest": "7aa968c9860e0b4a7355301c",
+      "trash": {
+        "files": [
+          "fil_trashed"
+        ],
+        "folders": [
+          "fld_trash",
+          "fld_trash_child"
+        ]
+      },
+      "adminIds": [
+        "usr_legacy_owner"
+      ],
+      "identityRowCount": 0,
+      "reservedNameCount": 0,
+      "publicationCount": 0,
+      "missingReferences": [],
+      "expectedReads": [
+        {
+          "tokenLabel": "tok_deletion_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_read_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_write_legacy",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": true,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_site_read",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_expired",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1769913600000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_nested_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 3,
+          "referencedKeyCount": 5,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_root_inherited",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 5,
+          "referencedKeyCount": 9,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_member_file",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_revoked",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": 1769999995000
+        },
+        {
+          "tokenLabel": "tok_suspended_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_trashed_target",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 0,
+          "referencedKeyCount": 0,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        }
+      ]
+    },
+    "afterDoubleMigration": {
+      "tables": {
+        "users": {
+          "count": 4,
+          "digest": "04e382addaed7420e237f4ac"
+        },
+        "folders": {
+          "count": 5,
+          "digest": "58e753b715b5b62b34a5457b"
+        },
+        "files": {
+          "count": 9,
+          "digest": "6f43a5238dfefbdfdbefecc7"
+        },
+        "tags": {
+          "count": 2,
+          "digest": "dac26bfdddaaad0bfef787b5"
+        },
+        "taggings": {
+          "count": 3,
+          "digest": "495e9fe67bf97ed4070aacd4"
+        },
+        "shares": {
+          "count": 11,
+          "digest": "3161d9b3c3c028cab0483a68"
+        },
+        "invites": {
+          "count": 1,
+          "digest": "ce9147691cf3a75cd91dc8eb"
+        },
+        "hosted_identities": {
+          "count": 1,
+          "digest": "3bac3760064142ee6ae027c7"
+        },
+        "hosted_reserved_names": {
+          "count": 1,
+          "digest": "e5abede13ab78867e0311bb2"
+        },
+        "hosted_usernames": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_publications": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_retired_slugs": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_account_deletions": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_login_sessions": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "file_storage_bytes": {
+          "count": 5,
+          "digest": "725118386a209ec755415a18"
+        },
+        "d1_migrations": {
+          "count": 17,
+          "digest": "7f9473c28f5b18f64c2544bb"
+        }
+      },
+      "r2ObjectCount": 21,
+      "r2Digest": "7aa968c9860e0b4a7355301c",
+      "trash": {
+        "files": [
+          "fil_trashed"
+        ],
+        "folders": [
+          "fld_trash",
+          "fld_trash_child"
+        ]
+      },
+      "adminIds": [
+        "usr_legacy_owner"
+      ],
+      "identityRowCount": 1,
+      "reservedNameCount": 1,
+      "publicationCount": 0,
+      "missingReferences": [],
+      "expectedReads": [
+        {
+          "tokenLabel": "tok_deletion_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_read_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_write_legacy",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_site_read",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_expired",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1769913600000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_nested_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 3,
+          "referencedKeyCount": 5,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_root_inherited",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 5,
+          "referencedKeyCount": 9,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_member_file",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_revoked",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": 1769999995000
+        },
+        {
+          "tokenLabel": "tok_suspended_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_trashed_target",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 0,
+          "referencedKeyCount": 0,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        }
+      ]
+    },
+    "restoredBaseline": {
+      "tables": {
+        "users": {
+          "count": 4,
+          "digest": "04e382addaed7420e237f4ac"
+        },
+        "folders": {
+          "count": 5,
+          "digest": "58e753b715b5b62b34a5457b"
+        },
+        "files": {
+          "count": 9,
+          "digest": "39473b993086d5a269315272"
+        },
+        "tags": {
+          "count": 2,
+          "digest": "dac26bfdddaaad0bfef787b5"
+        },
+        "taggings": {
+          "count": 3,
+          "digest": "495e9fe67bf97ed4070aacd4"
+        },
+        "shares": {
+          "count": 11,
+          "digest": "ea5b7a1593ecdeeb8265e698"
+        },
+        "invites": {
+          "count": 1,
+          "digest": "ce9147691cf3a75cd91dc8eb"
+        },
+        "d1_migrations": {
+          "count": 5,
+          "digest": "85c3f4162a8c9b23e7d4cc7f"
+        }
+      },
+      "r2ObjectCount": 21,
+      "r2Digest": "7aa968c9860e0b4a7355301c",
+      "trash": {
+        "files": [
+          "fil_trashed"
+        ],
+        "folders": [
+          "fld_trash",
+          "fld_trash_child"
+        ]
+      },
+      "adminIds": [
+        "usr_legacy_owner"
+      ],
+      "identityRowCount": 0,
+      "reservedNameCount": 0,
+      "publicationCount": 0,
+      "missingReferences": [],
+      "expectedReads": [
+        {
+          "tokenLabel": "tok_deletion_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_read_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_write_legacy",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": true,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_site_read",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_expired",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1769913600000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_nested_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 3,
+          "referencedKeyCount": 5,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_root_inherited",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 5,
+          "referencedKeyCount": 9,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_member_file",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_revoked",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": 1769999995000
+        },
+        {
+          "tokenLabel": "tok_suspended_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_trashed_target",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 0,
+          "referencedKeyCount": 0,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        }
+      ]
+    },
+    "afterNewerWrites": {
+      "tables": {
+        "users": {
+          "count": 4,
+          "digest": "04e382addaed7420e237f4ac"
+        },
+        "folders": {
+          "count": 5,
+          "digest": "58e753b715b5b62b34a5457b"
+        },
+        "files": {
+          "count": 10,
+          "digest": "9703820a75ee4575722d3127"
+        },
+        "tags": {
+          "count": 2,
+          "digest": "dac26bfdddaaad0bfef787b5"
+        },
+        "taggings": {
+          "count": 3,
+          "digest": "495e9fe67bf97ed4070aacd4"
+        },
+        "shares": {
+          "count": 12,
+          "digest": "0b4da8b270d002cec11c06cd"
+        },
+        "invites": {
+          "count": 1,
+          "digest": "ce9147691cf3a75cd91dc8eb"
+        },
+        "hosted_identities": {
+          "count": 1,
+          "digest": "3bac3760064142ee6ae027c7"
+        },
+        "hosted_reserved_names": {
+          "count": 1,
+          "digest": "e5abede13ab78867e0311bb2"
+        },
+        "hosted_usernames": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_publications": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_retired_slugs": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_account_deletions": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "hosted_login_sessions": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f"
+        },
+        "file_storage_bytes": {
+          "count": 5,
+          "digest": "725118386a209ec755415a18"
+        },
+        "d1_migrations": {
+          "count": 17,
+          "digest": "7f9473c28f5b18f64c2544bb"
+        }
+      },
+      "r2ObjectCount": 22,
+      "r2Digest": "a82c6e79c82eceebd8206958",
+      "trash": {
+        "files": [
+          "fil_trashed"
+        ],
+        "folders": [
+          "fld_trash",
+          "fld_trash_child"
+        ]
+      },
+      "adminIds": [
+        "usr_legacy_owner"
+      ],
+      "identityRowCount": 1,
+      "reservedNameCount": 1,
+      "publicationCount": 0,
+      "missingReferences": [],
+      "expectedReads": [
+        {
+          "tokenLabel": "tok_deletion_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_read_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_note_write_legacy",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_direct_site_read",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_expired",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1769913600000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_nested_nodl",
+          "readable": true,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 4,
+          "referencedKeyCount": 6,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_folder_root_inherited",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 6,
+          "referencedKeyCount": 10,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_member_file",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_newer_write",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_revoked",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 2,
+          "expiresAt": 1856400000000,
+          "revokedAt": 1769999995000
+        },
+        {
+          "tokenLabel": "tok_suspended_member",
+          "readable": true,
+          "downloadable": true,
+          "writePermission": false,
+          "targetCount": 1,
+          "referencedKeyCount": 1,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        },
+        {
+          "tokenLabel": "tok_trashed_target",
+          "readable": false,
+          "downloadable": false,
+          "writePermission": false,
+          "targetCount": 0,
+          "referencedKeyCount": 0,
+          "expiresAt": 1856400000000,
+          "revokedAt": null
+        }
+      ]
+    },
+    "expectedShareReads": [
+      {
+        "tokenLabel": "tok_deletion_member",
+        "readable": true,
+        "downloadable": true,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 1,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_direct_note_read_nodl",
+        "readable": true,
+        "downloadable": false,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 2,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_direct_note_write_legacy",
+        "readable": true,
+        "downloadable": true,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 2,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_direct_site_read",
+        "readable": true,
+        "downloadable": true,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 2,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_expired",
+        "readable": false,
+        "downloadable": false,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 2,
+        "expiresAt": 1769913600000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_folder_nested_nodl",
+        "readable": true,
+        "downloadable": false,
+        "writePermission": false,
+        "targetCount": 3,
+        "referencedKeyCount": 5,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_folder_root_inherited",
+        "readable": true,
+        "downloadable": true,
+        "writePermission": false,
+        "targetCount": 5,
+        "referencedKeyCount": 9,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_member_file",
+        "readable": true,
+        "downloadable": true,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 1,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_revoked",
+        "readable": false,
+        "downloadable": false,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 2,
+        "expiresAt": 1856400000000,
+        "revokedAt": 1769999995000
+      },
+      {
+        "tokenLabel": "tok_suspended_member",
+        "readable": true,
+        "downloadable": true,
+        "writePermission": false,
+        "targetCount": 1,
+        "referencedKeyCount": 1,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      },
+      {
+        "tokenLabel": "tok_trashed_target",
+        "readable": false,
+        "downloadable": false,
+        "writePermission": false,
+        "targetCount": 0,
+        "referencedKeyCount": 0,
+        "expiresAt": 1856400000000,
+        "revokedAt": null
+      }
+    ]
+  },
+  "comparisons": {
+    "backupRestore": {
+      "ok": true,
+      "changes": [],
+      "allowedTableChanges": [],
+      "sharedKeysCompared": 21,
+      "objectsIntact": true
+    },
+    "doubleMigration": {
+      "ok": true,
+      "changes": [],
+      "allowedTableChanges": [
+        "hosted_identities",
+        "hosted_reserved_names"
+      ],
+      "sharedKeysCompared": 21,
+      "objectsIntact": true
+    },
+    "expectedReadsUnchanged": true
+  },
+  "checks": [
+    {
+      "phase": "preflight",
+      "name": "local-only environment has no Cloudflare credentials",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "preflight",
+      "name": "no root .dev.vars or production secrets are read",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "preflight",
+      "name": "real SQL migrations and Worker identity logic are present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "preflight",
+      "name": "real Worker migration, deployment, account and auth modules loaded",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "fresh-self-hosted",
+      "name": "fresh self-hosted install applies all real migrations and allows local auth",
+      "pass": true,
+      "detail": "17 migrations"
+    },
+    {
+      "phase": "fresh-self-hosted",
+      "name": "fresh self-hosted install has empty hosted identity tables",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "seed",
+      "name": "seeded pre-migration workspace contains all content types, nested folders, previews, images, assets, tags and Trash",
+      "pass": true,
+      "detail": "9 files, 5 folders, 21 R2 objects"
+    },
+    {
+      "phase": "seed",
+      "name": "seeded shares cover direct, inherited, multi-token, write, download-disabled, expired, revoked and Trash cases",
+      "pass": true,
+      "detail": "11 links"
+    },
+    {
+      "phase": "seed",
+      "name": "D1 references match available R2 objects before any change",
+      "pass": true,
+      "detail": "0 missing"
+    },
+    {
+      "phase": "backup-restore",
+      "name": "separate D1 and R2 backups restore into isolated resources with identical inventories",
+      "pass": true,
+      "detail": "tables 8, R2 21 objects"
+    },
+    {
+      "phase": "backup-restore",
+      "name": "independent R2 backup manifest matches live object keys, sizes and checksums",
+      "pass": true,
+      "detail": "21 objects"
+    },
+    {
+      "phase": "schema-expansion",
+      "name": "real schema expansion migrations applied after backup",
+      "pass": true,
+      "detail": "12 files, 28 statements"
+    },
+    {
+      "phase": "schema-expansion",
+      "name": "legacy write share downgraded to read-only without changing token, target, expiry or download policy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "schema-expansion",
+      "name": "previous Worker read queries succeed on the expanded schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "schema-expansion",
+      "name": "expansion makes no content newly listed",
+      "pass": true,
+      "detail": "0 publications; file IDs, owners, versions and relationships unchanged"
+    },
+    {
+      "phase": "double-migration",
+      "name": "registration is closed and hosted mode is configured",
+      "pass": true,
+      "detail": "notable.rehearsal.invalid"
+    },
+    {
+      "phase": "double-migration",
+      "name": "legacy password login is rejected at the hosted API",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "double-migration",
+      "name": "local auth is disallowed in hosted mode",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "double-migration",
+      "name": "old local session cookie is ignored on hosted requests",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "double-migration",
+      "name": "first real Owner link binds verified GitHub ID and Clerk subject to the original D1 user",
+      "pass": true,
+      "detail": "{\"ok\":true,\"userId\":\"usr_legacy_owner\",\"created\":true}"
+    },
+    {
+      "phase": "double-migration",
+      "name": "second migration run is idempotent with no duplicate rows or objects",
+      "pass": true,
+      "detail": "{\"ok\":true,\"userId\":\"usr_legacy_owner\",\"created\":false}"
+    },
+    {
+      "phase": "double-migration",
+      "name": "IDs, ownership, versions, relationships, keys, checksums, Trash and tags match baseline after double run",
+      "pass": true,
+      "detail": "no unexpected changes"
+    },
+    {
+      "phase": "double-migration",
+      "name": "existing valid direct and inherited links remain readable without edits and never grant write",
+      "pass": true,
+      "detail": "8 valid links"
+    },
+    {
+      "phase": "double-migration",
+      "name": "expired, revoked and Trash-target links stay unreadable (no lifetime extension or revival)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "double-migration",
+      "name": "no content becomes newly listed after migration",
+      "pass": true,
+      "detail": "0 publications"
+    },
+    {
+      "phase": "double-migration",
+      "name": "Owner username is reserved to the original user and original R2 keys are unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "identity-failures",
+      "name": "mismatched GitHub provider ID fails safely",
+      "pass": true,
+      "detail": "{\"ok\":false,\"reason\":\"owner_mismatch\"}"
+    },
+    {
+      "phase": "identity-failures",
+      "name": "ambiguous Owner (two admins) fails safely with no writes",
+      "pass": true,
+      "detail": "{\"ok\":false,\"reason\":\"ambiguous_owner\"}"
+    },
+    {
+      "phase": "identity-failures",
+      "name": "open registration fails closed for Owner linking",
+      "pass": true,
+      "detail": "{\"ok\":false,\"reason\":\"registration_open\"}"
+    },
+    {
+      "phase": "identity-failures",
+      "name": "reserved-name collision aborts without linking an identity",
+      "pass": true,
+      "detail": "{\"ok\":false,\"reason\":\"collision\"}"
+    },
+    {
+      "phase": "interrupted-migration",
+      "name": "interrupted transaction rolls back with zero identity or reservation rows",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "interrupted-migration",
+      "name": "re-running migration after crash completes cleanly",
+      "pass": true,
+      "detail": "{\"ok\":true,\"userId\":\"usr_legacy_owner\",\"created\":true}"
+    },
+    {
+      "phase": "interrupted-migration",
+      "name": "interrupted identity-only write is completed idempotently by re-run",
+      "pass": true,
+      "detail": "{\"ok\":true,\"userId\":\"usr_legacy_owner\",\"created\":false}"
+    },
+    {
+      "phase": "failed-release",
+      "name": "Simulated hosted rollback keeps registration and local login closed and leaves D1/R2 unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "failed-release",
+      "name": "failed release: previous Worker read queries still run against the expanded schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "failed-release",
+      "name": "data recovery from separate backups succeeds independently of application rollback",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "failed-release",
+      "name": "forward fix after recovery restores hosted Owner link without data loss",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "newer-writes",
+      "name": "newer writes exist only in the live resource and not in the baseline backup",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "newer-writes",
+      "name": "simulated data damage is confined to a disposable scratch copy",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "newer-writes",
+      "name": "isolated recovery re-applies the Owner binding via real migration logic",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "newer-writes",
+      "name": "recovery into isolated resources preserves and reconciles newer writes",
+      "pass": true,
+      "detail": "files 10, R2 22"
+    },
+    {
+      "phase": "newer-writes",
+      "name": "live newer writes remain intact after isolated recovery",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "active Owner account passes hosted account check",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "active member account passes hosted account check",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "suspended member fails hosted account check immediately",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "suspension withdraws member share access immediately",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "pending deletion sets a 30-day recovery deadline and immediately blocks access",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "pending deletion withdraws share access without deleting R2 objects",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "same verified identity can recover at the inclusive deadline",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "recovery after the exact deadline is refused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "Owner cannot request self-deletion",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "hosted password login fails closed for suspended member",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "hosted password/invite endpoints cannot establish a session",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "hosted registration remains closed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "account-status",
+      "name": "no legacy write grants remain in any D1 resource",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "phase": "evidence",
+      "name": "sanitized evidence contains no credentials, tokens or real links",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "goNoGo": [
+    {
+      "item": "Separate D1 and R2 backups restore into isolated resources with identical inventories",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Additive schema expansion is readable by the previous Worker without content changes",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Two Owner migration runs with registration closed produce no duplicate rows or objects",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "IDs, ownership, versions, relationships, R2 keys and checksums match the baseline",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Valid direct and inherited links stay readable read-only; expired, revoked and Trash links stay closed",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "No content becomes newly listed and no legacy write grants remain",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Ambiguous admins, mismatched GitHub ID, open registration and reserved-name collisions fail safely",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Interrupted migration rolls back or completes idempotently on re-run",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Worker rollback leaves D1/R2 untouched and data recovery works independently of the release",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Post-backup writes survive isolated restore and reconciliation",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Suspension and pending deletion withdraw access; recovery works at the inclusive deadline only",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Local password/invite fallback and legacy session cookies fail closed in hosted mode",
+      "scope": "local rehearsal",
+      "status": "PASS"
+    },
+    {
+      "item": "Confirm exact production Worker, domain, Clerk app, GitHub OAuth callback, D1 database and R2 bucket",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    },
+    {
+      "item": "Record release version, bindings, config and site signing secret in a private change record",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    },
+    {
+      "item": "Pause concurrent content writes, invites and scheduled purges during the consistent backup window",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    },
+    {
+      "item": "Export production D1 and take an independent R2 backup with metadata; restore into isolated Cloudflare resources",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    },
+    {
+      "item": "Produce a private inventory including original IDs, object keys, byte counts, checksums and live share statuses",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    },
+    {
+      "item": "Independently verify the configured GitHub provider ID and Clerk subject before binding the sole admin",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    },
+    {
+      "item": "Run the hosted HTTP/browser acceptance suite (T01, T09, T14, T17-T18) on a disposable hosted instance",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    },
+    {
+      "item": "Complete Owner, anonymous visitor, self-hosted and account-isolation checks before opening registration",
+      "scope": "operator production gate",
+      "status": "PENDING"
+    }
+  ],
+  "summary": {
+    "total": 56,
+    "passed": 56,
+    "failed": 0
+  },
+  "limitations": [
+    "No live Cloudflare D1/R2, Wrangler dev, Clerk or GitHub OAuth network calls; heavy HTTP/browser verification is coordinated separately.",
+    "No real production data, credentials, backup contents or live share URLs are included.",
+    "D1 is simulated with node:sqlite and R2 with a local fixture; migrate via Wrangler against disposable Cloudflare resources before production cutover."
+  ]
+}

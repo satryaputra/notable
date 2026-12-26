@@ -103,6 +103,112 @@ export const hostedReservedNames = sqliteTable(
   (t) => [index("hosted_reserved_names_user_id").on(t.user_id)],
 );
 
+// ─── hosted_usernames ─────────────────────────────────────────────────
+// Permanent member claims. Unique across active and retired names.
+// See drizzle/0011_hosted_usernames.sql.
+export const hostedUsernames = sqliteTable(
+  "hosted_usernames",
+  {
+    name: text("name").primaryKey(),
+    user_id: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    retired_at: integer("retired_at"),
+    created_at: integer("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("hosted_usernames_user_id").on(t.user_id)],
+);
+
+export const hostedRateLimits = sqliteTable("hosted_rate_limits", {
+  key: text("key").primaryKey(),
+  window_start: integer("window_start").notNull(),
+  count: integer("count").notNull(),
+});
+
+// ─── hosted_publications ──────────────────────────────────────────────
+// Live public listings. Slugs are unique per owner across files and
+// folders. See drizzle/0012_hosted_publications.sql.
+export const hostedPublications = sqliteTable(
+  "hosted_publications",
+  {
+    id: text("id").primaryKey(),
+    owner: text("owner")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    target_type: text("target_type", { enum: ["file", "folder"] }).notNull(),
+    target_id: text("target_id").notNull(),
+    slug: text("slug").notNull(),
+    allow_download: integer("allow_download", { mode: "boolean" }).notNull().default(true),
+    source: text("source", { enum: ["direct", "inherited"] })
+      .notNull()
+      .default("direct"),
+    public_pin: integer("public_pin"),
+    public_position: integer("public_position"),
+    created_at: integer("created_at").notNull(),
+    updated_at: integer("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("hosted_publications_owner_slug").on(t.owner, t.slug),
+    uniqueIndex("hosted_publications_owner_target").on(t.owner, t.target_type, t.target_id),
+    index("hosted_publications_owner").on(t.owner),
+    check("hosted_publications_allow_download_bool", sql`${t.allow_download} IN (0, 1)`),
+    check("hosted_publications_target_type", sql`${t.target_type} IN ('file', 'folder')`),
+    check("hosted_publications_source", sql`${t.source} IN ('direct', 'inherited')`),
+  ],
+);
+
+// ─── hosted_retired_slugs ─────────────────────────────────────────────
+// Previous public addresses stay reserved per owner. See
+// drizzle/0014_hosted_retired_slugs.sql.
+export const hostedRetiredSlugs = sqliteTable(
+  "hosted_retired_slugs",
+  {
+    owner: text("owner")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    target_type: text("target_type", { enum: ["file", "folder"] }).notNull(),
+    target_id: text("target_id").notNull(),
+    retired_at: integer("retired_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("hosted_retired_slugs_owner_slug").on(t.owner, t.slug),
+    index("hosted_retired_slugs_owner").on(t.owner),
+    check("hosted_retired_slugs_target_type", sql`${t.target_type} IN ('file', 'folder')`),
+  ],
+);
+
+export const hostedAccountDeletions = sqliteTable(
+  "hosted_account_deletions",
+  {
+    user_id: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    request_id: text("request_id").notNull().default(sql`(lower(hex(randomblob(16))))`),
+    requested_at: integer("requested_at").notNull(),
+    recovery_deadline: integer("recovery_deadline").notNull(),
+    cleanup_started_at: integer("cleanup_started_at"),
+    attempts: integer("attempts").notNull().default(0),
+    objects_cursor: text("objects_cursor"),
+    phase: text("phase", {
+      enum: ["pending", "objects_deleted", "clerk_deleted"],
+    })
+      .notNull()
+      .default("pending"),
+  },
+  (t) => [
+    index("hosted_account_deletions_deadline").on(t.recovery_deadline, t.cleanup_started_at),
+    index("hosted_account_deletions_fair_queue").on(
+      t.cleanup_started_at,
+      t.attempts,
+      t.recovery_deadline,
+      t.user_id,
+    ),
+    check(
+      "hosted_account_deletions_phase",
+      sql`${t.phase} IN ('pending', 'objects_deleted', 'clerk_deleted')`,
+    ),
+  ],
+);
+
 // ─── hosted_quota_usage ───────────────────────────────────────────────
 // Per-member revision protects measurements against concurrent writes.
 export const hostedQuotaUsage = sqliteTable("hosted_quota_usage", {
@@ -223,6 +329,11 @@ export const files = sqliteTable(
       .default("excalidraw"),
     version: integer("version").notNull().default(1),
     size_bytes: integer("size_bytes").notNull().default(0),
+    // Authoritative R2 object for a committed autosave/rename (migration
+    // 0020): `committed/<id>/<nonce>.json`. NULL means a legacy row or a
+    // kind whose manifest lives only at the canonical `scenes/<id>.json`
+    // (uploads and static sites).
+    committed_key: text("committed_key"),
     // Content-Type of a generic uploaded file (`kind = 'file'`); NULL otherwise.
     mime: text("mime"),
     has_thumb: integer("has_thumb", { mode: "boolean" }).notNull().default(false),
@@ -262,6 +373,18 @@ export const fileStorageBytes = sqliteTable("file_storage_bytes", {
   thumb_bytes: integer("thumb_bytes"),
   attachment_bytes: integer("attachment_bytes"),
 });
+
+// ─── hosted_quota_reconcile_cursor ────────────────────────────────────
+// Singleton progress marker for hosted scheduled storage reconciliation.
+export const hostedQuotaReconcileCursor = sqliteTable(
+  "hosted_quota_reconcile_cursor",
+  {
+    id: integer("id").primaryKey(),
+    last_owner: text("last_owner"),
+    last_file_id: text("last_file_id"),
+  },
+  (t) => [check("hosted_quota_reconcile_cursor_singleton", sql`${t.id} = 1`)],
+);
 
 // ─── tags ─────────────────────────────────────────────────────────────
 // One tag namespace per user; `name` is normalized in app code.

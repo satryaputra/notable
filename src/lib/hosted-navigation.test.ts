@@ -32,5 +32,19 @@ describe("hosted return navigation", () => {
     expect(isPublicVisitorPath("/share/public-token/files/file-1")).toBe(true);
     expect(isPublicVisitorPath("/dashboard")).toBe(false);
     expect(isPublicVisitorPath("/login")).toBe(false);
+    expect(isPublicVisitorPath("/public-sites/satryaputra/launch-site/sig/index.html")).toBe(true);
+  });
+
+  it("treats hosted profiles as public visitor routes and keeps self-hosted Home private", () => {
+    expect(isPublicVisitorPath("/", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/satryaputra", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/alice-notes", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/alice-notes/receipt-runbook", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/drawio", "hosted")).toBe(false);
+    expect(isPublicVisitorPath("/drawio/", "hosted")).toBe(false);
+    expect(isPublicVisitorPath("/drawio/index.html", "hosted")).toBe(false);
+    expect(isPublicVisitorPath("/drawio/assets/editor.js", "hosted")).toBe(false);
+    expect(isPublicVisitorPath("/", "self-hosted")).toBe(false);
+    expect(isPublicVisitorPath("/dashboard", "hosted")).toBe(false);
   });
 });
