@@ -366,7 +366,7 @@ function seedOwnedFiles(
   owner: string,
   prefix: string,
   count: number,
-  options: { knownCounters?: boolean; persist?: string } = {},
+  options: { knownCounters?: boolean; persist?: string; padIds?: boolean } = {},
 ): void {
   const persist = options.persist ?? persistDir;
   const ts = Date.now();
@@ -376,7 +376,7 @@ function seedOwnedFiles(
     const files: string[] = [];
     const counters: string[] = [];
     for (let i = start; i < end; i += 1) {
-      const id = `${prefix}-${i}`;
+      const id = options.padIds ? `${prefix}-${String(i).padStart(3, "0")}` : `${prefix}-${i}`;
       files.push(
         `('${id}', '${owner}', NULL, 'Bulk ${i}', 'notes', 1, 48, NULL, 0, 0, ${ts}, ${ts}, NULL, NULL, NULL)`,
       );
@@ -426,6 +426,12 @@ async function hosted(
     token: sessionToken(clerkUserId),
     headers: { origin, ...(options.headers ?? {}) },
   });
+}
+
+async function runScheduledReconcile(): Promise<void> {
+  if (!worker) throw new Error("worker missing");
+  const result = await request(worker, "/cdn-cgi/local/scheduled?cron=0+4+*+*+*", { host });
+  expect(result.status).toBe(200);
 }
 
 async function imageHosted(
@@ -620,7 +626,7 @@ beforeAll(async () => {
       showInteractiveDevSession: false,
     },
   });
-}, 240_000);
+}, 420_000);
 
 afterAll(async () => {
   await worker?.stop();
@@ -1219,6 +1225,143 @@ describe("hosted member quota enforcement", () => {
     expect((listed.json as { attachments: unknown[] }).attachments).toHaveLength(1);
     const usage = usageOf(await hosted("/api/me", "user_bob"));
     expect(usage.storageBytes).toBe(sizeBytes + attachmentBytes);
+  });
+
+  it("does not remeasure unrelated files when a member saves", async () => {
+    const staleNote = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Stale other", kind: "notes" },
+    });
+    const liveNote = await hosted("/api/files", "user_bob", {
+      method: "POST",
+      body: { name: "Live save", kind: "notes" },
+    });
+    expect(staleNote.status).toBe(200);
+    expect(liveNote.status).toBe(200);
+    const staleId = (staleNote.json as { id: string; sizeBytes: number }).id;
+    const liveId = (liveNote.json as { id: string }).id;
+    const staleSize = (staleNote.json as { sizeBytes: number }).sizeBytes;
+    const attachmentBytes = Math.floor(MB * 0.4);
+    const attachment = await hosted(
+      `/api/files/${staleId}/attachments?name=other.png`,
+      "user_bob",
+      {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(attachmentBytes),
+      },
+    );
+    expect(attachment.status).toBe(200);
+    sql(`UPDATE file_storage_bytes SET attachment_bytes = 0 WHERE file_id = '${staleId}'`);
+
+    const saved = await hosted(`/api/files/${liveId}`, "user_bob", {
+      method: "PUT",
+      body: notesBlob("saved"),
+    });
+    expect(saved.status).toBe(200);
+    const afterSave = usageOf(await hosted("/api/me", "user_bob"));
+    const savedSize = Buffer.byteLength(notesBlob("saved"));
+    expect(afterSave.storageBytes).toBe(staleSize + savedSize);
+
+    const extra = await hosted(`/api/files/${staleId}/attachments?name=again.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(Math.floor(MB * 0.7)),
+    });
+    expect(extra.status).toBe(413);
+    const listed = await hosted(`/api/files/${staleId}/attachments`, "user_bob");
+    expect((listed.json as { attachments: unknown[] }).attachments).toHaveLength(1);
+    const usage = usageOf(await hosted("/api/me", "user_bob"));
+    expect(usage.storageBytes).toBe(staleSize + savedSize + attachmentBytes);
+  });
+
+  it("reconciles stale known counters beyond the first scheduled batch", async () => {
+    seedOwnedFiles(ids.bob, "recon-bob", 250, { knownCounters: true, padIds: true });
+    const fileId = "recon-bob-249";
+    const attachmentBytes = Math.floor(MB * 0.2);
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=late.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(attachmentBytes),
+    });
+    expect(attachment.status).toBe(200);
+    sql(`UPDATE file_storage_bytes SET attachment_bytes = 0 WHERE file_id = '${fileId}'`);
+
+    const stale = usageOf(await hosted("/api/me", "user_bob"));
+    expect(stale.fileCount).toBe(250);
+    expect(stale.storageBytes).toBe(250 * 48);
+
+    await runScheduledReconcile();
+    const afterFirst = usageOf(await hosted("/api/me", "user_bob"));
+    expect(afterFirst.storageBytes).toBe(250 * 48);
+
+    let repaired = afterFirst.storageBytes;
+    for (let i = 0; i < 4; i += 1) {
+      await runScheduledReconcile();
+      repaired = usageOf(await hosted("/api/me", "user_bob")).storageBytes;
+      if (repaired === 250 * 48 + attachmentBytes) break;
+    }
+    expect(repaired).toBe(250 * 48 + attachmentBytes);
+  });
+
+  it("skips scheduled rewrites while a hold is live and repairs them on a later run", async () => {
+    seedOwnedFiles(ids.bob, "hold-bob", 250, { knownCounters: true, padIds: true });
+    const fileId = "hold-bob-249";
+    const attachmentBytes = Math.floor(MB * 0.2);
+    const attachment = await hosted(`/api/files/${fileId}/attachments?name=held.png`, "user_bob", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: pngBytes(attachmentBytes),
+    });
+    expect(attachment.status).toBe(200);
+    sql(`UPDATE file_storage_bytes SET attachment_bytes = 0 WHERE file_id = '${fileId}'`);
+
+    const ts = Date.now();
+    sql(`INSERT OR IGNORE INTO hosted_quota_usage (user_id, revision) VALUES ('${ids.bob}', 0)`);
+    sql(
+      `INSERT INTO hosted_quota_holds (id, user_id, bytes, files, folders, created_at, expires_at) VALUES ('hold-recon', '${ids.bob}', 0, 0, 0, ${ts}, ${ts + 120_000})`,
+    );
+
+    for (let i = 0; i < 5; i += 1) await runScheduledReconcile();
+    const blocked = usageOf(await hosted("/api/me", "user_bob"));
+    expect(blocked.storageBytes).toBe(250 * 48);
+
+    sql(`UPDATE hosted_quota_holds SET expires_at = ${ts - 1} WHERE id = 'hold-recon'`);
+    let repaired = blocked.storageBytes;
+    for (let i = 0; i < 5; i += 1) {
+      await runScheduledReconcile();
+      repaired = usageOf(await hosted("/api/me", "user_bob")).storageBytes;
+      if (repaired === 250 * 48 + attachmentBytes) break;
+    }
+    expect(repaired).toBe(250 * 48 + attachmentBytes);
+  });
+
+  it("keeps member usage reads on cached counters until scheduled reconciliation", async () => {
+    seedOwnedFiles(ids.bob, "legacy-recon", 1, { knownCounters: true });
+    const fileId = "legacy-recon-0";
+    const attachmentBytes = Math.floor(MB * 0.2);
+    const attachment = await hosted(
+      `/api/files/${fileId}/attachments?name=legacy.png`,
+      "user_bob",
+      {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body: pngBytes(attachmentBytes),
+      },
+    );
+    expect(attachment.status).toBe(200);
+    sql(`DELETE FROM file_storage_bytes WHERE file_id = '${fileId}'`);
+
+    const before = usageOf(await hosted("/api/me", "user_bob"));
+    expect(before.storageBytes).toBe(48);
+
+    let after = before;
+    for (let i = 0; i < 5; i += 1) {
+      await runScheduledReconcile();
+      after = usageOf(await hosted("/api/me", "user_bob"));
+      if (after.storageBytes === 48 + attachmentBytes) break;
+    }
+    expect(after.storageBytes).toBe(48 + attachmentBytes);
   });
 
   it("lets a member read usage and save with 500 known files without rewriting counters", async () => {

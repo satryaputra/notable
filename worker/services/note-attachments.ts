@@ -136,22 +136,28 @@ export async function uploadNoteAttachmentResponse(
       await ensureNoteAttachmentBytes(env, noteId);
     }
     const meta = owner
-      ? await withQuota(env, owner, { bytes: size }, async () => {
-          const created = await createNoteAttachment(env, noteId, {
-            name,
-            mime,
-            size,
-            body,
-          });
-          try {
-            await addNoteAttachmentBytes(env, noteId, size);
-          } catch (error) {
-            await env.R2.delete(r2NoteAttachmentKey(noteId, created.id)).catch(() => {});
-            await markAttachmentBytesUnknown(env, noteId).catch(() => {});
-            throw error;
-          }
-          return created;
-        })
+      ? await withQuota(
+          env,
+          owner,
+          { bytes: size },
+          async () => {
+            const created = await createNoteAttachment(env, noteId, {
+              name,
+              mime,
+              size,
+              body,
+            });
+            try {
+              await addNoteAttachmentBytes(env, noteId, size);
+            } catch (error) {
+              await env.R2.delete(r2NoteAttachmentKey(noteId, created.id)).catch(() => {});
+              await markAttachmentBytesUnknown(env, noteId).catch(() => {});
+              throw error;
+            }
+            return created;
+          },
+          [noteId],
+        )
       : await createNoteAttachment(env, noteId, {
           name,
           mime,

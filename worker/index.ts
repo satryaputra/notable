@@ -235,8 +235,9 @@ export default {
   },
 
   // Daily cron (`0 4 * * *`): permanently delete Trash entries older than
-  // the 30-day retention window. `waitUntil` lets the purge (D1 + R2)
-  // finish after the handler returns.
+  // the 30-day retention window, then reconcile a bounded batch of hosted
+  // storage counters. `waitUntil` lets the work finish after the handler
+  // returns.
   async scheduled(
     _event: ScheduledController,
     env: AppEnv["Bindings"],

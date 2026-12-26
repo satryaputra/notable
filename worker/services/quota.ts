@@ -27,7 +27,6 @@ export const SAFETY_UPLOAD_BYTES = 100 * MB;
 
 const HOLD_TTL_MS = 2 * 60 * 1000;
 const MAX_CONCURRENT_WRITES = 2;
-const MEASURE_NOTE_CONCURRENCY = 4;
 const RESERVE_ATTEMPTS = 5;
 
 export interface QuotaDelta {
@@ -191,22 +190,6 @@ export async function assertMemberUploadSize(
   await assertMemberDocumentSize(env, userId, nextBytes, 0, SAFETY_UPLOAD_BYTES);
 }
 
-async function mapLimit<T>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  if (items.length === 0) return;
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const item = items[next++];
-      await fn(item);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-}
-
 export async function noteAttachmentBytes(env: Env, noteId: string): Promise<number> {
   let total = 0;
   let cursor: string | undefined;
@@ -232,6 +215,15 @@ async function readThumbBytesFromR2(env: Env, fileId: string, _hasThumb: boolean
 export async function storageTableReady(env: Env): Promise<boolean> {
   try {
     await env.DB.prepare("SELECT file_id FROM file_storage_bytes LIMIT 1").first();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function reconcileCursorReady(env: Env): Promise<boolean> {
+  try {
+    await env.DB.prepare("SELECT id FROM hosted_quota_reconcile_cursor LIMIT 1").first();
     return true;
   } catch {
     return false;
@@ -368,170 +360,214 @@ export async function setFileThumbBytes(env: Env, fileId: string, bytes: number)
     .run();
 }
 
-async function hasLiveHolds(env: Env, userId: string): Promise<boolean> {
-  const row = await env.DB.prepare(
-    "SELECT 1 AS live FROM hosted_quota_holds WHERE user_id = ? AND expires_at > ? LIMIT 1",
-  )
-    .bind(userId, now())
-    .first<{ live: number }>();
-  return Boolean(row);
-}
+const SCHEDULED_RECONCILE_LIMIT = 200;
 
-async function currentRevision(env: Env, userId: string): Promise<number> {
-  await env.DB.prepare("INSERT OR IGNORE INTO hosted_quota_usage (user_id) VALUES (?)")
-    .bind(userId)
-    .run();
-  const row = await env.DB.prepare("SELECT revision FROM hosted_quota_usage WHERE user_id = ?")
-    .bind(userId)
-    .first<{ revision: number }>();
-  return Number(row?.revision ?? 0);
-}
+type ReconcileFileRow = {
+  owner: string;
+  id: string;
+  kind: string;
+  has_thumb: number;
+  thumb_bytes: number | null;
+  attachment_bytes: number | null;
+  revision: number;
+  live_hold: number;
+};
 
-async function casKnownBytes(
+type ReconcileCursor = { last_owner: string | null; last_file_id: string | null };
+
+// Read counters, revision and holds in one snapshot so every later write
+// can detect a concurrent upload or save.
+const RECONCILE_FILE_SELECT = `SELECT f.owner, f.id, f.kind, f.has_thumb, s.thumb_bytes, s.attachment_bytes,
+       COALESCE(u.revision, 0) AS revision,
+       EXISTS (
+         SELECT 1 FROM hosted_quota_holds q WHERE q.user_id = f.owner AND q.expires_at > ?
+       ) AS live_hold
+     FROM files f
+     LEFT JOIN file_storage_bytes s ON s.file_id = f.id
+     LEFT JOIN hosted_quota_usage u ON u.user_id = f.owner`;
+
+async function readReconcileCursor(
   env: Env,
-  userId: string,
-  fileId: string,
-  previousThumb: number,
-  previousAttachment: number | null,
-  nextThumb: number,
-  nextAttachment: number,
-  revision: number,
-): Promise<void> {
+): Promise<{ last_owner: string | null; last_file_id: string | null }> {
   await env.DB.prepare(
-    `UPDATE file_storage_bytes
-     SET thumb_bytes = ?, attachment_bytes = ?
-     WHERE file_id = ?
-       AND thumb_bytes IS ?
-       AND attachment_bytes IS ?
+    "INSERT OR IGNORE INTO hosted_quota_reconcile_cursor (id, last_owner, last_file_id) VALUES (1, NULL, NULL)",
+  ).run();
+  const row = await env.DB.prepare(
+    "SELECT last_owner, last_file_id FROM hosted_quota_reconcile_cursor WHERE id = 1",
+  ).first<{ last_owner: string | null; last_file_id: string | null }>();
+  return {
+    last_owner: row?.last_owner ?? null,
+    last_file_id: row?.last_file_id ?? null,
+  };
+}
+
+function reconcileCursorUpdate(
+  env: Env,
+  previous: ReconcileCursor,
+  next: ReconcileCursor,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `UPDATE hosted_quota_reconcile_cursor
+     SET last_owner = ?, last_file_id = ?
+     WHERE id = 1 AND last_owner IS ? AND last_file_id IS ?`,
+  ).bind(next.last_owner, next.last_file_id, previous.last_owner, previous.last_file_id);
+}
+
+async function writeReconcileCursor(
+  env: Env,
+  previous: ReconcileCursor,
+  next: ReconcileCursor,
+): Promise<boolean> {
+  const updated = await reconcileCursorUpdate(env, previous, next).run();
+  return Boolean(updated.meta.changes);
+}
+
+async function nextReconcileFiles(
+  env: Env,
+  cursor: ReconcileCursor,
+  limit: number,
+  end?: ReconcileCursor,
+): Promise<ReconcileFileRow[]> {
+  const rows = await env.DB.prepare(
+    `${RECONCILE_FILE_SELECT}
+     INNER JOIN hosted_identities h ON h.user_id = f.owner
+     WHERE ((? IS NULL AND ? IS NULL)
+        OR f.owner > ?
+        OR (f.owner = ? AND f.id > ?))
+       AND (? IS NULL OR f.owner < ? OR (f.owner = ? AND f.id <= ?))
+     ORDER BY f.owner, f.id
+     LIMIT ?`,
+  )
+    .bind(
+      now(),
+      cursor.last_owner,
+      cursor.last_file_id,
+      cursor.last_owner,
+      cursor.last_owner,
+      cursor.last_file_id,
+      end?.last_owner ?? null,
+      end?.last_owner ?? null,
+      end?.last_owner ?? null,
+      end?.last_file_id ?? null,
+      limit,
+    )
+    .all<ReconcileFileRow>();
+  return rows.results ?? [];
+}
+
+async function reconcileStorageUpdate(
+  env: Env,
+  row: ReconcileFileRow,
+): Promise<D1PreparedStatement | null> {
+  // Skip live writers so an in-flight upload cannot lose a committed
+  // increment to a stale R2 list. The next wraparound retries the file.
+  if (row.live_hold) return null;
+  const revision = Number(row.revision);
+  const previousThumb = row.thumb_bytes ?? null;
+  const previousAttachment = row.attachment_bytes ?? null;
+  const thumbBytes = await readThumbBytesFromR2(env, row.id, Boolean(row.has_thumb));
+  const attachmentBytes =
+    row.kind === "notes" ? await noteAttachmentBytes(env, row.id) : previousAttachment;
+  if (thumbBytes === previousThumb && attachmentBytes === previousAttachment) return null;
+
+  return env.DB.prepare(
+    `INSERT INTO file_storage_bytes (file_id, thumb_bytes, attachment_bytes)
+     SELECT f.id, ?, ?
+     FROM files f
+     WHERE f.id = ? AND f.owner = ?
        AND NOT EXISTS (
          SELECT 1 FROM hosted_quota_holds WHERE user_id = ? AND expires_at > ?
        )
-       AND EXISTS (
-         SELECT 1 FROM hosted_quota_usage WHERE user_id = ? AND revision = ?
-       )`,
-  )
-    .bind(
-      nextThumb,
-      nextAttachment,
-      fileId,
-      previousThumb,
-      previousAttachment,
-      userId,
-      now(),
-      userId,
-      revision,
-    )
-    .run();
+       AND COALESCE(
+         (SELECT revision FROM hosted_quota_usage WHERE user_id = ?), 0
+       ) = ?
+     ON CONFLICT(file_id) DO UPDATE SET
+       thumb_bytes = excluded.thumb_bytes,
+       attachment_bytes = excluded.attachment_bytes
+     WHERE file_storage_bytes.thumb_bytes IS ?
+       AND file_storage_bytes.attachment_bytes IS ?`,
+  ).bind(
+    thumbBytes,
+    attachmentBytes,
+    row.id,
+    row.owner,
+    row.owner,
+    now(),
+    row.owner,
+    revision,
+    previousThumb,
+    previousAttachment,
+  );
 }
 
-const RECONCILE_KNOWN_LIMIT = 32;
-const SCHEDULED_RECONCILE_LIMIT = 200;
-
-export async function reconcileKnownStorage(
-  env: Env,
-  userId: string,
-  limit = RECONCILE_KNOWN_LIMIT,
-): Promise<void> {
+export async function reconcileKnownFile(env: Env, userId: string, fileId: string): Promise<void> {
   if (!(await storageTableReady(env))) return;
-  // Known counters are rewritten only when no write hold is live, so an
-  // in-flight upload cannot lose a committed increment to a stale R2 list.
-  if (await hasLiveHolds(env, userId)) return;
-
-  const revision = await currentRevision(env, userId);
-  const rows = await env.DB.prepare(
-    `SELECT f.id, f.kind, f.has_thumb, s.thumb_bytes, s.attachment_bytes
-     FROM files f
-     INNER JOIN file_storage_bytes s ON s.file_id = f.id
-     WHERE f.owner = ? AND s.thumb_bytes IS NOT NULL
-       AND (f.kind != 'notes' OR s.attachment_bytes IS NOT NULL)
-     ORDER BY f.id
-     LIMIT ?`,
+  const row = await env.DB.prepare(
+    `${RECONCILE_FILE_SELECT}
+     WHERE f.owner = ? AND f.id = ?`,
   )
-    .bind(userId, limit)
-    .all<{
-      id: string;
-      kind: string;
-      has_thumb: number;
-      thumb_bytes: number;
-      attachment_bytes: number | null;
-    }>();
-
-  await mapLimit(rows.results ?? [], MEASURE_NOTE_CONCURRENCY, async (row) => {
-    const thumbBytes = await readThumbBytesFromR2(env, row.id, Boolean(row.has_thumb));
-    const attachmentBytes = row.kind === "notes" ? await noteAttachmentBytes(env, row.id) : 0;
-    if (thumbBytes === row.thumb_bytes && attachmentBytes === (row.attachment_bytes ?? 0)) return;
-    await casKnownBytes(
-      env,
-      userId,
-      row.id,
-      row.thumb_bytes,
-      row.attachment_bytes,
-      thumbBytes,
-      attachmentBytes,
-      revision,
-    );
-  });
+    .bind(now(), userId, fileId)
+    .first<ReconcileFileRow>();
+  if (!row) return;
+  const update = await reconcileStorageUpdate(env, row);
+  if (update) await update.run();
 }
 
 export async function reconcileHostedStorage(env: Env): Promise<void> {
+  const deployment = resolveDeploymentConfig(env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return;
   if (!(await storageTableReady(env))) return;
-  const users = await env.DB.prepare("SELECT user_id FROM hosted_identities").all<{
-    user_id: string;
-  }>();
-  for (const row of users.results ?? []) {
-    try {
-      await backfillUnknownStorage(env, row.user_id);
-      await reconcileKnownStorage(env, row.user_id, SCHEDULED_RECONCILE_LIMIT);
-    } catch (error) {
-      console.error("hosted storage reconcile failed", row.user_id, error);
+  if (!(await reconcileCursorReady(env))) return;
+
+  let cursor = await readReconcileCursor(env);
+  const start = cursor;
+  let remaining = SCHEDULED_RECONCILE_LIMIT;
+  let wrapped = false;
+
+  while (remaining > 0) {
+    const batch = await nextReconcileFiles(env, cursor, remaining, wrapped ? start : undefined);
+    if (batch.length === 0) {
+      if (wrapped || (cursor.last_owner === null && cursor.last_file_id === null)) return;
+      const reset = { last_owner: null, last_file_id: null };
+      if (!(await writeReconcileCursor(env, cursor, reset))) return;
+      if (start.last_owner === null && start.last_file_id === null) return;
+      cursor = reset;
+      wrapped = true;
+      continue;
+    }
+
+    for (const row of batch) {
+      const next = { last_owner: row.owner, last_file_id: row.id };
+      let update: D1PreparedStatement | null = null;
+      try {
+        update = await reconcileStorageUpdate(env, row);
+      } catch (error) {
+        console.error("hosted storage reconcile failed", row.owner, row.id, error);
+      }
+
+      let advanced = false;
+      if (update) {
+        try {
+          const results = await env.DB.batch([update, reconcileCursorUpdate(env, cursor, next)]);
+          advanced = Boolean(results[1]?.meta.changes);
+        } catch (error) {
+          console.error("hosted storage reconcile failed", row.owner, row.id, error);
+          advanced = await writeReconcileCursor(env, cursor, next);
+        }
+      } else {
+        advanced = await writeReconcileCursor(env, cursor, next);
+      }
+      if (!advanced) return;
+      cursor = next;
+      remaining -= 1;
+      if (remaining === 0) return;
     }
   }
 }
 
-async function backfillUnknownStorage(env: Env, userId: string): Promise<void> {
-  const rows = await env.DB.prepare(
-    `SELECT f.id, f.kind, f.has_thumb, s.thumb_bytes, s.attachment_bytes
-     FROM files f
-     LEFT JOIN file_storage_bytes s ON s.file_id = f.id
-     WHERE f.owner = ? AND (
-       s.file_id IS NULL OR s.thumb_bytes IS NULL
-       OR (f.kind = 'notes' AND s.attachment_bytes IS NULL)
-     )`,
-  )
-    .bind(userId)
-    .all<{
-      id: string;
-      kind: string;
-      has_thumb: number;
-      thumb_bytes: number | null;
-      attachment_bytes: number | null;
-    }>();
-
-  await mapLimit(rows.results ?? [], MEASURE_NOTE_CONCURRENCY, async (row) => {
-    if (row.thumb_bytes === null || row.thumb_bytes === undefined) {
-      await ensureFileThumbBytes(env, row.id, Boolean(row.has_thumb));
-    }
-    if (
-      row.kind === "notes" &&
-      (row.attachment_bytes === null || row.attachment_bytes === undefined)
-    ) {
-      await ensureNoteAttachmentBytes(env, row.id);
-    }
-  });
-}
-
-export async function measureUsage(
-  env: Env,
-  userId: string,
-  options: { backfillUnknown?: boolean } = {},
-): Promise<MeasuredUsage> {
+export async function measureUsage(env: Env, userId: string): Promise<MeasuredUsage> {
   if (!(await storageTableReady(env))) {
     throw new QuotaError(503, "hosted quota store is unavailable");
-  }
-  // Known counters stay on the D1 aggregate. Missing or NULL counters are
-  // backfilled once from R2; stale known values use reconcileKnownStorage.
-  if (options.backfillUnknown !== false) {
-    await backfillUnknownStorage(env, userId);
   }
 
   const files = await env.DB.prepare(
@@ -564,10 +600,7 @@ export async function workspaceUsage(
 ): Promise<WorkspaceUsage | undefined> {
   const deployment = resolveDeploymentConfig(env);
   if (!deployment.ok || deployment.config.mode !== "hosted") return undefined;
-  // Owner sign-in must not wait on a workspace-wide R2 backfill of legacy files.
-  const measured = await measureUsage(env, userId, {
-    backfillUnknown: await memberQuotaApplies(env, userId),
-  });
+  const measured = await measureUsage(env, userId);
   if (!(await memberQuotaApplies(env, userId))) {
     return { ...measured, limits: null };
   }
@@ -594,7 +627,12 @@ function positive(delta: QuotaDelta): Required<QuotaDelta> {
 
 // The revision changes in the same D1 transaction as every hold insertion
 // and release. A stale measurement cannot claim space after another write.
-async function reserve(env: Env, userId: string, delta: Required<QuotaDelta>): Promise<string> {
+async function reserve(
+  env: Env,
+  userId: string,
+  delta: Required<QuotaDelta>,
+  fileIds: readonly string[],
+): Promise<string> {
   const limits = await requireLimits(env);
   await env.DB.prepare("INSERT OR IGNORE INTO hosted_quota_usage (user_id) VALUES (?)")
     .bind(userId)
@@ -615,11 +653,10 @@ async function reserve(env: Env, userId: string, delta: Required<QuotaDelta>): P
       throw new QuotaError(429, "too many concurrent writes");
     }
 
-    await measureUsage(env, userId);
-    if (!(await hasLiveHolds(env, userId))) {
-      await reconcileKnownStorage(env, userId);
+    for (const fileId of fileIds) {
+      await reconcileKnownFile(env, userId, fileId);
     }
-    const measured = await measureUsage(env, userId, { backfillUnknown: false });
+    const measured = await measureUsage(env, userId);
     if (delta.files && measured.fileCount + snapshot.files + delta.files > limits.maxFiles) {
       throw new QuotaError(413, `file quota exceeded (max ${limits.maxFiles})`);
     }
@@ -683,6 +720,7 @@ export async function withQuota<T>(
   userId: string,
   delta: QuotaDelta,
   fn: () => Promise<T>,
+  fileIds: readonly string[] = [],
 ): Promise<T> {
   if (!(await memberQuotaApplies(env, userId))) return await fn();
 
@@ -695,7 +733,7 @@ export async function withQuota<T>(
   if (!allowed) throw new QuotaError(429, "too many writes");
 
   const needed = positive(delta);
-  const holdId = await reserve(env, userId, needed);
+  const holdId = await reserve(env, userId, needed, fileIds);
   // Keep live uploads and copies reserved. An interrupted request loses its
   // timer, so the hold can still expire without manual intervention.
   // Renew only unexpired holds and bump revision atomically so concurrent

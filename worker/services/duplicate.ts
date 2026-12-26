@@ -60,6 +60,7 @@ import {
   ensureFileThumbBytes,
   ensureNoteAttachmentBytes,
   memberQuotaApplies,
+  reconcileKnownFile,
   withQuota,
 } from "./quota";
 import { r2StaticSitePrefix } from "./static-site";
@@ -299,6 +300,7 @@ export async function duplicateItems(
   const metered = await memberQuotaApplies(env, owner);
   if (metered) {
     for (const plan of plans) {
+      await reconcileKnownFile(env, owner, plan.src.id);
       const blobBytes = await rewrittenCopyBlobBytes(env, plan.src, plan.row);
       if (plan.src.kind === "file") {
         await assertMemberUploadSize(env, owner, blobBytes, plan.src.mime);
@@ -324,6 +326,7 @@ export async function duplicateItems(
     owner,
     { bytes: copyBytes, files: plans.length, folders: newFolders.length },
     async () => duplicatePlannedItems(env, owner, ts, plans, newFolders, folderIdMap, metered),
+    plans.map((plan) => plan.src.id),
   );
 }
 
