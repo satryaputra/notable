@@ -306,23 +306,28 @@ async function main() {
         ),
       JSON.stringify(listRows),
     );
-    const trailing = await desktopPage.locator("thead th").evaluateAll((nodes) =>
-      nodes.map((node) => ({
-        text: node.textContent?.trim(),
-        right: node.getBoundingClientRect().right,
-        align: getComputedStyle(node).textAlign,
-      })),
-    );
-    const tableBox = await desktopPage.locator("table").boundingBox();
-    const tableRight = tableBox.x + tableBox.width;
+    // Doop 07 List places Modified and Size 208px and 92px from the right edge.
+    const trailing = await desktopPage.locator("table").evaluate((table) => {
+      const right = table.getBoundingClientRect().right;
+      return Array.from(table.rows, (row) =>
+        Array.from(row.cells, (cell) => ({
+          offset: Math.round(right - cell.getBoundingClientRect().left),
+          align: getComputedStyle(cell).textAlign,
+        })),
+      );
+    });
     check(
-      "Modified and Size are trailing right-aligned columns",
-      trailing.length === 3 &&
-        trailing[1].text === "Modified" &&
-        trailing[2].text === "Size" &&
-        trailing[1].align === "right" &&
-        trailing[2].align === "right" &&
-        trailing[2].right <= tableRight + 1,
+      "Modified and Size headers and values line up with the List design",
+      (await listHeader.locator("th").allTextContents()).join("|") === "Name|Modified|Size" &&
+        trailing.length === 7 &&
+        trailing.every(
+          (row) =>
+            row.length === 3 &&
+            row[1].align === "left" &&
+            row[2].align === "left" &&
+            Math.abs(row[1].offset - 208) <= 1 &&
+            Math.abs(row[2].offset - 92) <= 1,
+        ),
       JSON.stringify(trailing),
     );
     await desktopPage.screenshot({ path: `${shotsDir}/desktop-list.png`, fullPage: true });

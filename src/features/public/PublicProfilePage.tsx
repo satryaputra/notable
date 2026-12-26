@@ -398,7 +398,7 @@ function PublicCollection({
           <thead>
             <tr className="h-10 bg-sidebar text-xs text-muted-foreground">
               <th className="pl-3 font-normal sm:pl-4">Name</th>
-              <th className="w-[116px] font-normal sm:w-[208px]">Modified</th>
+              <th className="w-[116px] font-normal">Modified</th>
               <th className="hidden w-[92px] font-normal sm:table-cell">Size</th>
             </tr>
           </thead>
