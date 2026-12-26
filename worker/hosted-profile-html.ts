@@ -146,6 +146,7 @@ footer.foot a{font-weight:500;color:var(--fg)}
 .unavailable{min-height:100dvh;display:grid;place-items:center;padding:24px;text-align:center}
 article{max-width:72ch}article h1{font-size:32px;line-height:1.2;margin:0 0 8px}
 article p,article li{font-size:16px;line-height:1.65}article img{display:block;margin:16px 0;border-radius:10px}
+.canvas-shell{min-height:60dvh;border:1px solid var(--border);border-radius:14px;padding:16px;background:var(--sidebar)}
 article pre{overflow:auto;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--sidebar)}
 article code{font-family:ui-monospace,Menlo,monospace;font-size:13px}
 @media (max-width:1023px){
@@ -374,6 +375,42 @@ function breadcrumbHtml(item: PublicPublishedItem, view: PublicProfileView): str
   return `<nav class="sub" aria-label="Folder">${links}</nav>`;
 }
 
+function publicDownloadHref(item: PublicPublishedItem): string | null {
+  if (!item.allowDownload) return null;
+  if (item.kind === "notes") {
+    return `/api/public/${encodeURIComponent(item.username)}/notes/${encodeURIComponent(item.slug)}/download`;
+  }
+  if (item.kind === "excalidraw" || item.kind === "drawio") {
+    return `/api/public/${encodeURIComponent(item.username)}/items/${encodeURIComponent(item.slug)}/download`;
+  }
+  if (item.kind === "file") {
+    return `/api/public/${encodeURIComponent(item.username)}/files/${encodeURIComponent(item.slug)}/download`;
+  }
+  return null;
+}
+
+function publicFilePreview(item: PublicPublishedItem): string {
+  if (item.kind !== "file") return "";
+  const raw = `/api/public/${encodeURIComponent(item.username)}/files/${encodeURIComponent(item.slug)}/raw`;
+  const mime = (item.mime ?? "").toLowerCase();
+  if (mime.startsWith("image/")) {
+    return `<p><img src="${escapeHtml(raw)}" alt="${escapeHtml(item.name)}"/></p>`;
+  }
+  if (mime === "application/pdf" || mime.startsWith("video/") || mime.startsWith("audio/")) {
+    return `<p><iframe title="${escapeHtml(item.name)}" src="${escapeHtml(raw)}" style="width:100%;min-height:70vh;border:0"></iframe></p>`;
+  }
+  return `<p class="sub"><a href="${escapeHtml(raw)}">Open preview</a></p>`;
+}
+
+function renderPublicCanvasBody(item: PublicPublishedItem): string {
+  return `<section class="canvas-shell" data-public-kind="${escapeHtml(item.kind)}">
+    ${breadcrumbHtml(item, "grid")}
+    <h1>${escapeHtml(item.name)}</h1>
+    <p class="sub">${escapeHtml(kindLabel(item.kind))} · Updated ${escapeHtml(new Date(item.updatedAt).toISOString())}</p>
+    <p class="sub">Open this page with JavaScript to pan, zoom and enter fullscreen.</p>
+  </section>`;
+}
+
 export function renderPublicItemHtml(opts: {
   item: PublicPublishedItem;
   origin: string;
@@ -383,24 +420,27 @@ export function renderPublicItemHtml(opts: {
   const description = `${opts.item.name} by ${opts.item.username} on Notable.`;
   const canonical = `${opts.origin}${opts.item.canonicalPath}`;
   const view = opts.view ?? "grid";
-  const download =
-    opts.item.allowDownload && opts.item.kind === "notes"
-      ? `<a class="btn btn-outline" href="/api/public/${encodeURIComponent(opts.item.username)}/notes/${encodeURIComponent(opts.item.slug)}/download">Download</a>`
-      : "";
+  const downloadHref = publicDownloadHref(opts.item);
+  const download = downloadHref
+    ? `<a class="btn btn-outline" href="${escapeHtml(downloadHref)}">Download</a>`
+    : "";
   const back = opts.item.parentPath
     ? `<a class="btn btn-ghost" href="${escapeHtml(`${opts.item.parentPath}${view === "list" ? "?view=list" : ""}`)}">Back</a>`
     : "";
+  const canvas = opts.item.kind === "excalidraw" || opts.item.kind === "drawio";
   const content =
     opts.item.type === "folder"
       ? `${breadcrumbHtml(opts.item, view)}
   <h1>${escapeHtml(opts.item.name)}</h1>
   <div class="identity">${viewsHtml(opts.item.canonicalPath, view)}</div>
   ${collectionHtml(opts.item.username, opts.item.items, view, Date.now())}`
-      : `<article>
+      : canvas
+        ? renderPublicCanvasBody(opts.item)
+        : `<article>
     ${breadcrumbHtml(opts.item, view)}
     <h1>${escapeHtml(opts.item.name)}</h1>
     <p class="sub">${escapeHtml(kindLabel(opts.item.kind))} · Updated ${escapeHtml(new Date(opts.item.updatedAt).toISOString())}</p>
-    ${opts.item.markdownHtml ? opts.item.markdownHtml : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`}
+    ${opts.item.markdownHtml || (opts.item.kind === "file" ? publicFilePreview(opts.item) : `<p class="sub">${escapeHtml(kindLabel(opts.item.kind))}</p>`)}
   </article>`;
   const body = `${header()}
 <main class="wrap">

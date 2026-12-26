@@ -56,6 +56,7 @@ describe("hosted username rules", () => {
       "login",
       "onboarding",
       "projects",
+      "public-sites",
       "recent",
       "recents",
       "s",
@@ -68,6 +69,7 @@ describe("hosted username rules", () => {
       "tags",
       "trash",
       "users",
+      "drawio",
     ]) {
       expect(validateHostedUsername(name)).toMatchObject({ ok: false, reason: "reserved" });
       expect(HOSTED_RESERVED_USERNAMES.has(name)).toBe(true);

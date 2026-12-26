@@ -1,7 +1,7 @@
 import { ArrowRight01Icon, Grid2x2Icon, ListViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { FileKindGlyph } from "@/components/icons/file-kind-icons";
@@ -10,6 +10,7 @@ import { ProjectIcon } from "@/components/project/ProjectIcon";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
 import { formatBytes, kindLabel } from "@/features/collection/model";
+import { FileViewer } from "@/features/editor/FileViewer";
 import { MarkdownPreview } from "@/features/editor/markdown/MarkdownPreview";
 import { ApiError } from "@/lib/api/client";
 import { copyToClipboard } from "@/lib/clipboard";
@@ -17,6 +18,8 @@ import { relTime } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { publicItemUrl } from "@/lib/url";
 import { cn } from "@/lib/utils";
+import { PublicCanvasStage } from "./viewers/PublicCanvasStage";
+import type { PublicWhiteboardScene } from "./viewers/PublicWhiteboardViewer";
 
 interface PublicProfileItem {
   type: "file" | "folder";
@@ -549,26 +552,85 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
         name: string;
         kind: string;
         type: "file" | "folder";
+        slug: string;
         canonicalPath: string;
         allowDownload: boolean;
         updatedAt: number;
         markdownHtml: string | null;
         markdownSource: string | null;
+        whiteboard: PublicWhiteboardScene | null;
+        diagramXml: string | null;
         breadcrumbs: Array<{ name: string; slug: string }>;
         items: PublicProfileItem[];
         parentPath: string | null;
+        mime: string | null;
+        sizeBytes: number | null;
+        siteEntry: string | null;
       };
     },
     retry: false,
   });
+
+  const [failedSite, setFailedSite] = useState<string | null>(null);
+  const siteKey = `${username}/${slug}`;
+  useEffect(() => {
+    if (item.data?.kind !== "static-site") return;
+    let cancelled = false;
+    setFailedSite(null);
+    void (async () => {
+      try {
+        const resp = await fetch(
+          `/api/public/${encodeURIComponent(username)}/${encodeURIComponent(slug)}/render-session`,
+          { method: "POST", credentials: "include" },
+        );
+        if (!resp.ok) throw new ApiError(resp.status, "This page is unavailable");
+        const session = (await resp.json()) as { prefix: string; entry: string };
+        if (cancelled) return;
+        const entry = session.entry
+          .split("/")
+          .filter(Boolean)
+          .map((segment) => encodeURIComponent(segment))
+          .join("/");
+        window.location.replace(`${session.prefix}${entry}`);
+      } catch {
+        if (!cancelled) setFailedSite(`${username}/${slug}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [item.data?.kind, slug, username]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       if (!mod || !event.shiftKey || event.altKey || event.code !== "KeyS") return;
       event.preventDefault();
+      if (item.data?.kind === "file") {
+        if (!item.data.allowDownload) {
+          toast.error("Downloads are disabled for this file");
+          return;
+        }
+        void fetch(
+          `/api/public/${encodeURIComponent(username)}/files/${encodeURIComponent(slug)}/download`,
+        ).then((resp) => {
+          if (resp.status === 403) {
+            toast.error("Downloads are disabled for this file");
+            return;
+          }
+          if (!resp.ok) {
+            toast.error("This page is unavailable");
+            return;
+          }
+          window.location.href = `/api/public/${encodeURIComponent(username)}/files/${encodeURIComponent(slug)}/download`;
+        }).catch(() => {
+          toast.error("Could not verify download permissions. Please try again.");
+        });
+        return;
+      }
       void fetch(`/api/public/${encodeURIComponent(username)}/items/${encodeURIComponent(slug)}`, {
         credentials: "include",
+        cache: "no-store",
       })
         .then(async (resp) => {
           if (!resp.ok) {
@@ -577,14 +639,23 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
           }
           const latest = (await resp.json()) as {
             name: string;
+            kind: string;
             allowDownload: boolean;
             markdownSource: string | null;
           };
-          if (!latest.allowDownload || !latest.markdownSource) {
-            toast.error("Downloads are disabled for this Note");
+          if (!latest.allowDownload) {
+            toast.error("Downloads are disabled for this item");
             return;
           }
-          downloadPublicNote(latest.name, latest.markdownSource);
+          if (latest.kind === "notes" && latest.markdownSource) {
+            downloadPublicNote(latest.name, latest.markdownSource);
+            return;
+          }
+          if (latest.kind === "excalidraw" || latest.kind === "drawio") {
+            window.location.href = `/api/public/${encodeURIComponent(username)}/items/${encodeURIComponent(slug)}/download`;
+            return;
+          }
+          toast.error("Downloads are disabled for this item");
         })
         .catch(() => {
           toast.error("Could not verify download permissions. Please try again.");
@@ -592,7 +663,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [slug, username]);
+  }, [item.data, slug, username]);
 
   if (item.isPending) {
     return (
@@ -601,7 +672,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
       </div>
     );
   }
-  if (item.isError || !item.data) {
+  if (item.isError || !item.data || (item.data.kind === "static-site" && failedSite === siteKey)) {
     return (
       <div className="grid min-h-dvh place-items-center bg-background px-6 text-center">
         <div>
@@ -615,7 +686,15 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
   }
 
   const signedIn = Boolean(me.data);
-  const downloadHref = `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`;
+  const downloadHref =
+    item.data.allowDownload && item.data.kind === "notes"
+      ? `/api/public/${encodeURIComponent(item.data.username)}/notes/${encodeURIComponent(slug)}/download`
+      : item.data.allowDownload && (item.data.kind === "excalidraw" || item.data.kind === "drawio")
+        ? `/api/public/${encodeURIComponent(item.data.username)}/items/${encodeURIComponent(slug)}/download`
+        : item.data.allowDownload && item.data.kind === "file"
+          ? `/api/public/${encodeURIComponent(item.data.username)}/files/${encodeURIComponent(slug)}/download`
+          : null;
+  const rawHref = `/api/public/${encodeURIComponent(item.data.username)}/files/${encodeURIComponent(slug)}/raw`;
   const itemHref = (childSlug: string) =>
     `/${item.data.username}/${childSlug}${view === "list" ? "?view=list" : ""}`;
   const setView = (next: PublicView) => {
@@ -625,6 +704,13 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
     setSearch(params);
   };
 
+  if (item.data.kind === "static-site") {
+    return (
+      <div className="grid min-h-dvh place-items-center bg-background text-muted-foreground">
+        Opening site…
+      </div>
+    );
+  }
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <div className="mx-auto flex h-20 w-[min(1056px,calc(100%-32px))] items-center justify-between gap-4">
@@ -659,14 +745,18 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
           >
             Copy link
           </Button>
-          {item.data.allowDownload && item.data.kind === "notes" ? (
+          {downloadHref ? (
             <Button
               variant="outline"
               size="sm"
               onClick={() => {
                 void fetch(downloadHref).then((resp) => {
                   if (resp.status === 403) {
-                    toast.error("Downloads are disabled for this Note");
+                    toast.error(
+                      item.data?.kind === "file"
+                        ? "Downloads are disabled for this file"
+                        : "Downloads are disabled for this Note",
+                    );
                     return;
                   }
                   if (!resp.ok) {
@@ -685,7 +775,13 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
           </Link>
         </div>
       </div>
-      <main className="mx-auto w-[min(1056px,calc(100%-32px))] flex-1 py-8">
+      <main
+        className={
+          item.data.kind === "file"
+            ? "flex min-h-0 flex-1 flex-col"
+            : "mx-auto w-[min(1056px,calc(100%-32px))] flex-1 py-8"
+        }
+      >
         {(item.data.breadcrumbs ?? []).length > 0 ? (
           <nav aria-label="Folder" className="mb-4 text-sm text-muted-foreground">
             {item.data.breadcrumbs.map((crumb, index) => (
@@ -696,13 +792,60 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
             ))}
           </nav>
         ) : null}
-        {item.data.type === "folder" ? (
+        {item.data.kind === "excalidraw" || item.data.kind === "drawio" ? (
+          <div className="relative flex h-[calc(100dvh-110px)] min-h-[420px] flex-col">
+            <div className="pb-3">
+              <h1 className="text-xl font-semibold">{item.data.name}</h1>
+              <p className="text-sm text-muted-foreground">
+                {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
+              </p>
+            </div>
+            <PublicCanvasStage
+              kind={item.data.kind}
+              name={item.data.name}
+              whiteboard={item.data.whiteboard}
+              diagramXml={item.data.diagramXml}
+            />
+          </div>
+        ) : item.data.type === "folder" ? (
           <div>
             <div className="mb-4 flex items-center justify-between gap-3">
               <h1 className="text-3xl font-semibold">{item.data.name}</h1>
               <LayoutToggle view={view} onView={setView} />
             </div>
             <PublicCollection items={item.data.items ?? []} view={view} itemHref={itemHref} />
+          </div>
+        ) : item.data.kind === "file" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="mx-auto w-[min(1056px,calc(100%-32px))] py-6">
+              <h1 className="text-3xl font-semibold">{item.data.name}</h1>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {kindLabel(item.data.kind as never)} · Updated {relTime(item.data.updatedAt)}
+              </p>
+            </div>
+            <div className="h-[70vh] shrink-0">
+              <FileViewer
+                name={item.data.name}
+                mime={item.data.mime}
+                sizeBytes={item.data.sizeBytes}
+                rawUrl={rawHref}
+                downloadUrl={downloadHref}
+                onDownload={() => {
+                  if (!downloadHref) return;
+                  void fetch(downloadHref).then((resp) => {
+                    if (resp.status === 403) {
+                      toast.error("Downloads are disabled for this file");
+                      return;
+                    }
+                    if (!resp.ok) {
+                      toast.error("This page is unavailable");
+                      return;
+                    }
+                    window.location.href = downloadHref;
+                  });
+                }}
+              />
+            </div>
           </div>
         ) : (
           <article className="max-w-[72ch]">

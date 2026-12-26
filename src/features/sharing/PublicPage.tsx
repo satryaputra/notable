@@ -10,14 +10,14 @@ export function PublicTab() {
   });
 
   if (list.isPending) {
-    return <p className="px-1 py-6 text-sm text-muted-foreground">Loading public Notes…</p>;
+    return <p className="px-1 py-6 text-sm text-muted-foreground">Loading public files…</p>;
   }
   if (list.isError) {
-    return <p className="px-1 py-6 text-sm text-muted-foreground">Could not load public Notes.</p>;
+    return <p className="px-1 py-6 text-sm text-muted-foreground">Could not load public files.</p>;
   }
   const items = list.data ?? [];
   if (items.length === 0) {
-    return <p className="px-1 py-6 text-sm text-muted-foreground">No public Notes yet.</p>;
+    return <p className="px-1 py-6 text-sm text-muted-foreground">No public files yet.</p>;
   }
   return (
     <ul className="divide-y divide-border">
