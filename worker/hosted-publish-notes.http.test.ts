@@ -319,6 +319,14 @@ async function guest(pathname: string, options: RequestOptions = {}): Promise<Ht
   return await request(worker, pathname, { ...options, host });
 }
 
+async function moveNote(id: string, targetFolderId: string) {
+  const moved = await hosted("/api/items/move", "user_alice", {
+    method: "POST",
+    body: { items: [{ type: "file", id }], targetFolderId },
+  });
+  expect(moved.status).toBe(200);
+}
+
 async function createNote(name: string, source = `# ${name}\n\nHello readers.`): Promise<string> {
   const created = await hosted("/api/files", "user_alice", {
     method: "POST",
@@ -555,10 +563,12 @@ describe("hosted Note publication (T10 T12 T13)", () => {
       body: { name: "Archive" },
     });
     const folderId = (folder.json as { id: string }).id;
-    await hosted(`/api/files/${first}`, "user_alice", {
+    const renamed = await hosted(`/api/files/${first}`, "user_alice", {
       method: "PATCH",
-      body: { name: "Renamed meeting", folderId },
+      body: { name: "Renamed meeting" },
     });
+    expect(renamed.status).toBe(200);
+    await moveNote(first, folderId);
     const access = await hosted(`/api/files/${first}/shares`, "user_alice");
     expect(access.json).toMatchObject({ publication: { slug: "duplicate-slug" } });
     const page = await guest("/alice-notes/duplicate-slug");
@@ -918,14 +928,7 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     expect(createdFolder.status).toBe(200);
     const folderId = (createdFolder.json as { id: string }).id;
     const childId = await createNote("Nested child note");
-    expect(
-      (
-        await hosted(`/api/files/${childId}`, "user_alice", {
-          method: "PATCH",
-          body: { folderId },
-        })
-      ).status,
-    ).toBe(200);
+    await moveNote(childId, folderId);
 
     const folderPublished = await hosted(`/api/folders/${folderId}/publication`, "user_alice", {
       method: "PUT",
@@ -1242,11 +1245,7 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     expect(folder.status).toBe(200);
     const folderId = (folder.json as { id: string }).id;
     const noteId = await createNote("Guarded child note");
-    const moved = await hosted(`/api/files/${noteId}`, "user_alice", {
-      method: "PATCH",
-      body: { folderId },
-    });
-    expect(moved.status).toBe(200);
+    await moveNote(noteId, folderId);
 
     // Publish the parent first so the Note inherits Public access, then
     // promote the Note to a direct publication while still inside it.

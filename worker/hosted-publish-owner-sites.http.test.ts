@@ -76,7 +76,7 @@ function runWrangler(args: string[]): string {
 }
 
 function sql(command: string, persist = persistDir): void {
-  runWrangler([
+  const args = [
     "d1",
     "execute",
     "DB",
@@ -87,7 +87,16 @@ function sql(command: string, persist = persistDir): void {
     persist,
     "--command",
     command,
-  ]);
+  ];
+  // Local Wrangler can contend with the running test Worker during D1 startup.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      runWrangler(args);
+      return;
+    } catch (error) {
+      if (attempt >= 2 || !/SQLITE_BUSY|database is locked/.test(String(error))) throw error;
+    }
+  }
 }
 
 function putR2(key: string, bytes: Buffer, persist = persistDir): void {

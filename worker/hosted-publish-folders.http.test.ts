@@ -1390,7 +1390,7 @@ describe("hosted folder publication (T10 T11 T12)", () => {
 
   it("confirms conflicting Share grants before restoring a child under a no-download parent", async () => {
     const folderId = await createFolder("No-download guides");
-    const noteId = await createNote("Shared child", folderId);
+    const noteId = await createNote("Restored shared child", folderId);
     const created = await hosted(`/api/files/${noteId}/shares`, "user_alice", {
       method: "POST",
       body: { allowDownload: true },
@@ -1414,7 +1414,7 @@ describe("hosted folder publication (T10 T11 T12)", () => {
       conflicts: [expect.objectContaining({ targetId: noteId, access: "share" })],
     });
     expect((await hosted("/api/trash", "user_alice")).body).toContain(noteId);
-    expect((await guest("/alice-notes/shared-child")).status).toBe(404);
+    expect((await guest("/alice-notes/restored-shared-child")).status).toBe(404);
 
     const confirmed = await hosted("/api/items/restore", "user_alice", {
       method: "POST",
@@ -1423,8 +1423,10 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     expect(confirmed.status).toBe(200);
     expect((await guest(`/api/share/${token}`)).status).toBe(404);
     expect((await guest(`/api/share/${token}?permission=download`)).status).toBe(404);
-    expect((await guest("/alice-notes/shared-child")).status).toBe(200);
-    expect((await guest("/api/public/alice-notes/notes/shared-child/download")).status).toBe(403);
+    expect((await guest("/alice-notes/restored-shared-child")).status).toBe(200);
+    expect(
+      (await guest("/api/public/alice-notes/notes/restored-shared-child/download")).status,
+    ).toBe(403);
     expect((await hosted(`/api/files/${noteId}/shares`, "user_alice")).json).toMatchObject({
       access: "public",
       tokens: [],
@@ -1438,7 +1440,7 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     });
     expect(undone.status).toBe(200);
     expect((await guest(`/api/share/${token}`)).status).toBe(404);
-    expect((await guest("/alice-notes/shared-child")).status).toBe(404);
+    expect((await guest("/alice-notes/restored-shared-child")).status).toBe(404);
   });
 
   it("resolves conflicting Share grants across a bulk restore and trash Undo atomically", async () => {
