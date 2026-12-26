@@ -14,6 +14,7 @@ export const HOSTED_RESERVED_USERNAMES = new Set([
   "api",
   "assets",
   "dashboard",
+  "drawio",
   "f",
   "favicon",
   "files",

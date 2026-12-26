@@ -39,6 +39,10 @@ describe("hosted return navigation", () => {
     expect(isPublicVisitorPath("/satryaputra", "hosted")).toBe(true);
     expect(isPublicVisitorPath("/alice-notes", "hosted")).toBe(true);
     expect(isPublicVisitorPath("/alice-notes/receipt-runbook", "hosted")).toBe(true);
+    expect(isPublicVisitorPath("/drawio", "hosted")).toBe(false);
+    expect(isPublicVisitorPath("/drawio/", "hosted")).toBe(false);
+    expect(isPublicVisitorPath("/drawio/index.html", "hosted")).toBe(false);
+    expect(isPublicVisitorPath("/drawio/assets/editor.js", "hosted")).toBe(false);
     expect(isPublicVisitorPath("/", "self-hosted")).toBe(false);
     expect(isPublicVisitorPath("/dashboard", "hosted")).toBe(false);
   });

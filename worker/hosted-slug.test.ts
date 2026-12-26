@@ -10,6 +10,8 @@ describe("hosted publication slugs", () => {
     expect(slugFromTitle("   ")).toBe("note");
     expect(slugFromTitle("!!!")).toBe("note");
     expect(slugFromTitle("")).toBe("note");
+    expect(slugFromTitle("!!!", "whiteboard")).toBe("whiteboard");
+    expect(slugFromTitle("!!!", "diagram")).toBe("diagram");
   });
 
   it("accepts numbered suffixes and rejects empty or unsafe slugs", () => {

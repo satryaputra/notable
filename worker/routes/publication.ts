@@ -1,4 +1,4 @@
-// Owner publication routes for hosted Notes.
+// Owner publication routes for hosted Notes, Whiteboards and Diagrams.
 // Nested under /api/files/:id/publication. Self-hosted requests 404.
 
 import { Hono } from "hono";

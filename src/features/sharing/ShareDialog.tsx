@@ -82,10 +82,18 @@ export function ShareDialog({
   const publication = access.data?.publication ?? null;
   const hosted = config.data?.mode === "hosted";
   const canPublish =
-    hosted && (targetType === "folder" || (targetType === "file" && targetKind === "notes"));
+    hosted &&
+    (targetType === "folder" ||
+      (targetType === "file" &&
+        (targetKind === "notes" || targetKind === "excalidraw" || targetKind === "drawio")));
+  // Public access through a published ancestor is still Public even when
+  // this target has no publication row. URL controls are gated on
+  // `publication` separately; switching to Share or Private stays blocked
+  // until the item is moved out of the published folder.
   const effectivePublic = access.data?.access === "public";
-  const effectiveShare =
-    access.data?.access === "share" || !!primary || inherited.length > 0 || effectivePublic;
+  const inheritedPublic =
+    effectivePublic && (!canMakePrivate || publication?.source === "inherited");
+  const effectiveShare = access.data?.access === "share" || !!primary || inherited.length > 0;
 
   const [choice, setChoice] = useState<AccessChoice>("private");
   const viewing: AccessChoice = effectivePublic ? "public" : effectiveShare ? "share" : choice;
@@ -106,11 +114,19 @@ export function ShareDialog({
 
   async function shareNow() {
     if (create.isPending) return;
+    if (inheritedPublic) {
+      toast.error(
+        "This item is public through a parent folder. Move it out of that folder to share it.",
+      );
+      return;
+    }
     if (effectivePublic) {
       const ok = await confirmDialog({
         title:
-          targetType === "folder" ? "Switch this folder to Share?" : "Switch this Note to Share?",
-        description: "The public URL stops working. A new share link is created.",
+          targetType === "folder" ? "Switch this folder to Share?" : "Switch this item to Share?",
+        description: publication
+          ? "The public URL stops working. A new share link is created."
+          : "A new share link is created.",
         confirmLabel: "Switch to Share",
       });
       if (!ok) return;
@@ -131,6 +147,12 @@ export function ShareDialog({
 
   async function publishNow() {
     if (!canPublish || publishing) return;
+    if (inheritedPublic) {
+      toast.error(
+        "This item is public through a parent folder. Move it out of that folder to change its access.",
+      );
+      return;
+    }
     if (targetType === "folder") {
       let preview: Awaited<ReturnType<typeof folders.publicationPreview>>;
       try {
@@ -207,7 +229,7 @@ export function ShareDialog({
       toast.error(
         inherited[0]
           ? `This item is still available through ${inherited[0].folderName}. Move it out of that folder to make it Private.`
-          : "This item is still available through a parent folder.",
+          : "This item is still available through a parent folder. Move it out of that folder to make it Private.",
       );
       return;
     }
@@ -353,7 +375,7 @@ export function ShareDialog({
                   <div className="text-xs text-muted-foreground">
                     {targetType === "folder"
                       ? "Anyone can browse this folder."
-                      : "Anyone can read this Note."}
+                      : "Anyone can read this item."}
                   </div>
                 </button>
               ) : null}
@@ -366,7 +388,7 @@ export function ShareDialog({
               </p>
             ) : null}
 
-            {publication?.source === "inherited" ? (
+            {inheritedPublic ? (
               <p className="mt-3 text-sm text-foreground">
                 This item is public through a parent folder. Move it out of that folder to change
                 its access.

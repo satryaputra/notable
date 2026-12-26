@@ -23,6 +23,7 @@ const HOSTED_APP_PATHS = new Set([
   "account-recovery",
   "admin",
   "dashboard",
+  "drawio",
   "f",
   "files",
   "folders",
