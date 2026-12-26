@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Unstable_DevWorker, unstable_dev } from "wrangler";
 
-// Worker HTTP acceptance for publishing Notes with slugs (T10, T12–T15).
+// Worker HTTP acceptance for publishing Notes and profile curation (T10, T12–T15, #32).
 // Disposable D1/R2 and a local Clerk mock. Tokens are minted locally.
 
 const ROOT = process.cwd();
@@ -837,6 +837,178 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     expect(slugs).toEqual(["race-title", "race-title-2"]);
   });
 
+  it("persists creator-only public pinning and ordering in API and server-rendered profiles", async () => {
+    const firstId = await createNote("Layout first");
+    const secondId = await createNote("Layout second");
+    for (const id of [firstId, secondId]) {
+      expect(
+        (await hosted(`/api/files/${id}/publication`, "user_alice", { method: "PUT" })).status,
+      ).toBe(200);
+    }
+
+    const current = await hosted("/api/publications", "user_alice");
+    expect(current.status).toBe(200);
+    const publications = (
+      current.json as {
+        publications: Array<{
+          id: string;
+          type: "file" | "folder";
+          pinned: boolean;
+          position: number | null;
+        }>;
+      }
+    ).publications;
+    expect(publications.find((item) => item.id === firstId)).toMatchObject({
+      type: "file",
+      pinned: false,
+      position: null,
+    });
+    expect(publications.find((item) => item.id === secondId)).toMatchObject({
+      type: "file",
+      pinned: false,
+      position: null,
+    });
+    const layout = [
+      { type: "file", id: secondId, pinned: true, position: 0 },
+      { type: "file", id: firstId, pinned: false, position: 1 },
+    ] as const;
+    const saved = await hosted("/api/publications/layout", "user_alice", {
+      method: "PATCH",
+      body: { items: layout },
+    });
+    expect(saved.status).toBe(200);
+
+    const profile = await guest("/api/public/alice-notes");
+    const slugs = (profile.json as { items: Array<{ slug: string }> }).items.map(
+      (item) => item.slug,
+    );
+    expect(slugs.slice(0, 2)).toEqual(["layout-second", "layout-first"]);
+    for (const view of ["grid", "list"]) {
+      const html = await guest(`/alice-notes?view=${view}`);
+      expect(html.status).toBe(200);
+      expect(html.body.indexOf("/alice-notes/layout-second")).toBeLessThan(
+        html.body.indexOf("/alice-notes/layout-first"),
+      );
+    }
+
+    const outsider = await hosted("/api/publications/layout", "user_bob", {
+      method: "PATCH",
+      body: { items: layout },
+    });
+    expect(outsider.status).toBe(404);
+    const unchanged = await guest("/api/public/alice-notes");
+    expect(
+      (unchanged.json as { items: Array<{ slug: string }> }).items
+        .slice(0, 2)
+        .map((item) => item.slug),
+    ).toEqual(["layout-second", "layout-first"]);
+  });
+
+  it("carries creator layout changes through nested Grid and List after visitor reload", async () => {
+    const createdFolder = await hosted("/api/folders", "user_alice", {
+      method: "POST",
+      body: { name: "Curated collection" },
+    });
+    expect(createdFolder.status).toBe(200);
+    const folderId = (createdFolder.json as { id: string }).id;
+    const childId = await createNote("Nested child note");
+    expect(
+      (
+        await hosted(`/api/files/${childId}`, "user_alice", {
+          method: "PATCH",
+          body: { folderId },
+        })
+      ).status,
+    ).toBe(200);
+
+    const folderPublished = await hosted(`/api/folders/${folderId}/publication`, "user_alice", {
+      method: "PUT",
+      body: { confirm: true },
+    });
+    expect(folderPublished.status).toBe(200);
+    const folderSlug = (folderPublished.json as { publication: { slug: string } }).publication.slug;
+
+    const rootNoteId = await createNote("Pinned root note");
+    expect(
+      (await hosted(`/api/files/${rootNoteId}/publication`, "user_alice", { method: "PUT" }))
+        .status,
+    ).toBe(200);
+
+    const current = await hosted("/api/publications", "user_alice");
+    expect(current.status).toBe(200);
+    const direct = (
+      current.json as {
+        publications: Array<{
+          id: string;
+          type: "file" | "folder";
+          pinned: boolean;
+          position: number | null;
+        }>;
+      }
+    ).publications;
+    const ordered = [
+      { type: "file" as const, id: rootNoteId, pinned: true, position: 0 },
+      { type: "folder" as const, id: folderId, pinned: false, position: 1 },
+      ...direct
+        .filter((item) => item.id !== rootNoteId && item.id !== folderId)
+        .map((item, index) => ({
+          type: item.type,
+          id: item.id,
+          pinned: false,
+          position: index + 2,
+        })),
+    ];
+    expect(
+      (
+        await hosted("/api/publications/layout", "user_alice", {
+          method: "PATCH",
+          body: { items: ordered },
+        })
+      ).status,
+    ).toBe(200);
+
+    const visitorProfile = await guest("/api/public/alice-notes");
+    expect(visitorProfile.status).toBe(200);
+    expect(
+      (visitorProfile.json as { items: Array<{ slug: string }> }).items
+        .slice(0, 2)
+        .map((item) => item.slug),
+    ).toEqual(["pinned-root-note", folderSlug]);
+
+    for (const view of ["grid", "list"]) {
+      for (let reload = 0; reload < 2; reload += 1) {
+        const html = await guest(`/alice-notes?view=${view}`);
+        expect(html.status).toBe(200);
+        expect(html.body.indexOf("/alice-notes/pinned-root-note")).toBeLessThan(
+          html.body.indexOf(`/alice-notes/${folderSlug}`),
+        );
+      }
+    }
+
+    const nested = await guest(`/api/public/alice-notes/items/${folderSlug}`);
+    expect(nested.status).toBe(200);
+    expect(
+      (nested.json as { items: Array<{ slug: string }> }).items.map((item) => item.slug),
+    ).toEqual(["nested-child-note"]);
+    for (const view of ["grid", "list"]) {
+      const html = await guest(`/alice-notes/${folderSlug}?view=${view}`);
+      expect(html.status).toBe(200);
+      expect(html.body).toContain("/alice-notes/nested-child-note");
+    }
+
+    const inheritedOverride = await hosted("/api/publications/layout", "user_alice", {
+      method: "PATCH",
+      body: { items: [{ type: "file", id: childId, pinned: true, position: 0 }] },
+    });
+    expect(inheritedOverride.status).toBe(404);
+    const afterAttempt = await guest("/api/public/alice-notes");
+    expect(
+      (afterAttempt.json as { items: Array<{ slug: string }> }).items
+        .slice(0, 2)
+        .map((item) => item.slug),
+    ).toEqual(["pinned-root-note", folderSlug]);
+  });
+
   it("rejects a mixed invalid or unconfirmed slug PATCH without changing downloads", async () => {
     const noteId = await createNote("Atomic patch note");
     const published = await hosted(`/api/files/${noteId}/publication`, "user_alice", {
@@ -1109,9 +1281,9 @@ describe("hosted Note publication (T10 T12 T13)", () => {
     });
     expect(shared.status).toBe(200);
     expect((await guest("/alice-notes/guarded-child-note")).status).toBe(404);
-    expect(
-      (await guest(`/api/share/${(shared.json as { token: string }).token}`)).status,
-    ).toBe(200);
+    expect((await guest(`/api/share/${(shared.json as { token: string }).token}`)).status).toBe(
+      200,
+    );
   });
 
   it("refuses unsupported legacy BlockNote publication instead of showing an empty article", async () => {

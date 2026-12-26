@@ -48,6 +48,13 @@ export interface PublicationRow {
   source: "direct" | "inherited";
 }
 
+export interface PublicLayoutItem {
+  type: ShareTargetType;
+  id: string;
+  pinned: boolean;
+  position: number;
+}
+
 export class PublicationError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -737,55 +744,136 @@ export async function listOwnerPublications(env: Env, owner: string) {
   if (!hostedMode(env)) return [];
   const username = await hostedUsernameForUser(env, owner);
   const files = await env.DB.prepare(
-    `SELECT p.slug, p.allow_download, p.target_id, f.name, f.kind, f.updated_at
+    `SELECT p.slug, p.allow_download, p.target_id, p.public_pin, p.public_position,
+            f.name, f.kind, f.updated_at
      FROM hosted_publications p
      JOIN files f ON f.id = p.target_id AND f.owner = p.owner
      WHERE p.owner = ? AND p.target_type = 'file' AND p.source = 'direct'
        AND f.deleted_at IS NULL
-     ORDER BY f.updated_at DESC`,
+     `,
   )
     .bind(owner)
     .all<{
       slug: string;
       allow_download: number;
       target_id: string;
+      public_pin: number | null;
+      public_position: number | null;
       name: string;
       kind: string;
       updated_at: number;
     }>();
   const folders = await env.DB.prepare(
-    `SELECT p.slug, p.allow_download, p.target_id, f.name, f.updated_at
+    `SELECT p.slug, p.allow_download, p.target_id, p.public_pin, p.public_position,
+            f.name, f.updated_at
      FROM hosted_publications p
      JOIN folders f ON f.id = p.target_id AND f.owner = p.owner
      WHERE p.owner = ? AND p.target_type = 'folder' AND p.source = 'direct'
        AND f.deleted_at IS NULL
-     ORDER BY f.updated_at DESC`,
+     `,
   )
     .bind(owner)
     .all<{
       slug: string;
       allow_download: number;
       target_id: string;
+      public_pin: number | null;
+      public_position: number | null;
       name: string;
       updated_at: number;
     }>();
   const fileItems = (files.results ?? []).map((row) => ({
     id: row.target_id,
+    type: "file" as const,
     name: row.name,
     kind: row.kind,
     slug: row.slug,
     allowDownload: row.allow_download === 1,
     updatedAt: row.updated_at,
     canonicalPath: username ? `/${username}/${row.slug}` : null,
+    pinned: row.public_pin !== null,
+    position: row.public_position,
   }));
   const folderItems = (folders.results ?? []).map((row) => ({
     id: row.target_id,
+    type: "folder" as const,
     name: row.name,
     kind: "folder",
     slug: row.slug,
     allowDownload: row.allow_download === 1,
     updatedAt: row.updated_at,
     canonicalPath: username ? `/${username}/${row.slug}` : null,
+    pinned: row.public_pin !== null,
+    position: row.public_position,
   }));
-  return [...folderItems, ...fileItems].sort((a, b) => b.updatedAt - a.updatedAt);
+  return [...folderItems, ...fileItems].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.position != null || b.position != null) {
+      const byPosition =
+        (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER);
+      if (byPosition !== 0) return byPosition;
+    }
+    if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+    return b.updatedAt - a.updatedAt || a.name.localeCompare(b.name);
+  });
+}
+
+export async function updateOwnerPublicLayout(
+  env: Env,
+  owner: string,
+  items: PublicLayoutItem[],
+): Promise<void> {
+  if (!hostedMode(env)) throw new PublicationError(404, "publication not found");
+  if (!(await hostedUsernameForUser(env, owner))) {
+    throw new PublicationError(404, "publication not found");
+  }
+
+  const live = await env.DB.prepare(
+    `SELECT p.target_type, p.target_id
+     FROM hosted_publications p
+     LEFT JOIN files f
+       ON p.target_type = 'file' AND f.id = p.target_id AND f.owner = p.owner
+     LEFT JOIN folders d
+       ON p.target_type = 'folder' AND d.id = p.target_id AND d.owner = p.owner
+     WHERE p.owner = ? AND p.source = 'direct'
+       AND ((p.target_type = 'file' AND f.deleted_at IS NULL)
+         OR (p.target_type = 'folder' AND d.deleted_at IS NULL))`,
+  )
+    .bind(owner)
+    .all<{ target_type: ShareTargetType; target_id: string }>();
+  const owned = new Set((live.results ?? []).map((row) => `${row.target_type}:${row.target_id}`));
+  if (items.some((item) => !owned.has(`${item.type}:${item.id}`))) {
+    throw new PublicationError(404, "publication not found");
+  }
+  if (items.length === 0) return;
+
+  await env.DB.prepare(
+    `WITH requested AS (
+       SELECT json_extract(value, '$.type') AS target_type,
+              json_extract(value, '$.id') AS target_id,
+              json_extract(value, '$.pinned') AS pinned,
+              json_extract(value, '$.position') AS position
+       FROM json_each(?)
+     )
+     UPDATE hosted_publications
+     SET public_pin = CASE WHEN (
+           SELECT pinned FROM requested
+           WHERE requested.target_type = hosted_publications.target_type
+             AND requested.target_id = hosted_publications.target_id
+         ) = 1 THEN 1 ELSE NULL END,
+         public_position = (
+           SELECT position FROM requested
+           WHERE requested.target_type = hosted_publications.target_type
+             AND requested.target_id = hosted_publications.target_id
+         ),
+         updated_at = ?
+     WHERE owner = ? AND source = 'direct'
+       AND EXISTS (
+         SELECT 1 FROM requested
+         WHERE requested.target_type = hosted_publications.target_type
+           AND requested.target_id = hosted_publications.target_id
+       )`,
+  )
+    .bind(JSON.stringify(items), now(), owner)
+    .run();
 }

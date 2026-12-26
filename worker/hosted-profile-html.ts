@@ -59,7 +59,7 @@ function kindLabel(kind: string): string {
 const PAGE_CSS = `
 :root{color-scheme:light dark;--bg:#fff;--fg:#1c1c1c;--muted:#666;--border:#e8e8e8;--card:#fff;--sidebar:#f8f8f8;--input:#d9d9d9;--ink-top:#363635;--ink-bottom:#252525;--ink-fg:#fff;--folder:#9979d0;--brand:#c7aff8;--tile-violet-bg:#ede9fe;--tile-violet-fg:#6d28d9;--tile-slate-bg:#f3f3f3;--tile-slate-fg:#57534e}
 @media (prefers-color-scheme:dark){:root{--bg:#171717;--fg:#f2f2f2;--muted:#b0b0b0;--border:#323232;--card:#202020;--sidebar:#111;--input:#484848;--ink-top:#fff;--ink-bottom:#fafafa;--ink-fg:#252525;--tile-violet-bg:#3b2a58;--tile-violet-fg:#c4b5fd;--tile-slate-bg:#292929;--tile-slate-fg:#d6d3d1}}
-*{box-sizing:border-box}html{margin:0;font-size:16px}body{margin:0;background:var(--bg);color:var(--fg);font:400 14px/1.45 Inter,system-ui,sans-serif}
+*{box-sizing:border-box}html{margin:0;font-size:16px}body{margin:0;background:var(--bg);color:var(--fg);font:400 14px/1.45 "Inter Variable",Inter,system-ui,sans-serif}
 @layer base{a{color:inherit}}img{max-width:100%}
 .wrap{width:min(1056px,calc(100% - 32px));margin:0 auto}
 header.top{height:80px;display:flex;align-items:center;justify-content:space-between}
@@ -69,9 +69,10 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .signin:hover,.foot a:hover{text-decoration:underline;text-underline-offset:4px}
 .banner{display:flex;align-items:stretch;height:286px;border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--card)}
 .banner-copy{flex:1;display:flex;flex-direction:column;justify-content:center;padding:24px 32px}
-.banner h1{margin:0;font:600 34px/39px Inter,system-ui,sans-serif;letter-spacing:-.043em}
-.banner p{margin:14px 0 24px;font-size:16px;line-height:25px;letter-spacing:-.012em;color:var(--muted)}
+.banner h1{margin:0;font:600 34px/39px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.043em}
+.banner p{margin:14px 0 24px;font-size:15px;line-height:25px;letter-spacing:-.012em;color:var(--muted)}
 .banner p strong{color:var(--fg);font-weight:520;white-space:nowrap}
+.banner p svg{display:inline-block;vertical-align:middle;position:relative;top:-1px;margin-right:5px}
 .ctas{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 14px;border-radius:8px;border:1px solid transparent;text-decoration:none;font-weight:520}
 .btn-ink{background:linear-gradient(var(--ink-top),var(--ink-bottom));color:var(--ink-fg)}
@@ -92,17 +93,16 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .node.d1{top:11.3%}.node.r2{top:62.3%}
 .node.d1 svg{width:5.8cqw;color:#6546af}
 .node.r2 svg{width:5.4cqw;color:#2176a2}
-.identity{display:flex;justify-content:space-between;align-items:center;margin:36px 0 16px;gap:12px}
-.who{display:flex;align-items:center;gap:11px}
-.who img{width:34px;height:34px;border-radius:999px;object-fit:cover;background:var(--sidebar)}
-.who h2{margin:0;font:570 20px/28px Inter,system-ui,sans-serif;letter-spacing:-.024em}
+.identity{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;margin:36px 0 22px;gap:12px}
+.who{display:flex;min-width:0;flex:1;align-items:center;gap:11px}
+.who img{width:34px;height:34px;flex:none;border-radius:999px;object-fit:cover;background:var(--sidebar)}
+.who h2{margin:0;font:570 20px/28px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.024em;overflow-wrap:anywhere}
 .views{display:inline-flex;height:34px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:3px;background:var(--card)}
 .views a{display:grid;place-items:center;width:32px;height:28px;border-radius:8px;text-decoration:none;color:var(--muted)}
 .views a[aria-current=page]{background:var(--muted);color:var(--fg)}
 .views svg{width:16px;height:16px}
-.collection{display:flex;flex-direction:column;gap:16px}
-.folders{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.files{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.collections{display:flex;flex-direction:column;gap:24px}
+.collection{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:16px;row-gap:24px;align-items:start}
 .folder-card,.file-card{display:flex;border:1px solid var(--border);border-radius:14px;background:var(--card);text-decoration:none;color:inherit}
 .folder-card{height:58px;align-items:center;gap:12px;padding:0 12px}
 .folder-card:hover,.file-card:hover{border-color:var(--input)}
@@ -133,8 +133,8 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .list thead tr{height:40px;background:var(--sidebar)}
 .list th{color:var(--muted);font-size:12px;font-weight:400;padding:0 16px}
 .list th:first-child{text-align:left}
-.list th.modified,.list td.modified{width:104px;text-align:right;padding-right:16px}
-.list th.size,.list td.size{width:80px;text-align:right;padding-right:16px}
+.list th.modified,.list td.modified{width:208px;text-align:left;padding-left:0;padding-right:12px}
+.list th.size,.list td.size{width:92px;text-align:left;padding-left:0;padding-right:0}
 .list tbody tr{height:48px;border-top:1px solid var(--border)}
 .list td{padding:0 16px;font-size:13px}
 .list td a{display:flex;align-items:center;gap:12px;font-weight:500;text-decoration:none}
@@ -150,7 +150,7 @@ article p,article li{font-size:16px;line-height:1.65}article img{display:block;m
 article pre{overflow:auto;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--sidebar)}
 article code{font-family:ui-monospace,Menlo,monospace;font-size:13px}
 @media (max-width:1023px){
-  .folders,.files{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .collection{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:860px){
   .banner{flex-direction:column;height:auto}
@@ -159,11 +159,14 @@ article code{font-family:ui-monospace,Menlo,monospace;font-size:13px}
   header.top{height:64px}
   .banner h1{font-size:28px;line-height:34px}
 }
+@media (min-width:768px){
+  .banner p{font-size:16px}
+}
 @media (max-width:639px){
-  .folders,.files{grid-template-columns:minmax(0,1fr)}
+  .collection{grid-template-columns:minmax(0,1fr)}
   .list th.size,.list td.size{display:none}
   .list th,.list td{padding-left:12px}
-  .list th.modified,.list td.modified{padding-right:12px}
+  .list th.modified,.list td.modified{width:116px;padding-right:12px}
   .list td a{gap:10px}
 }
 `;
@@ -177,6 +180,12 @@ const SERVER_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 const GRID_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>`;
 
 const LIST_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>`;
+
+const MARKDOWN_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="21" height="14" viewBox="0 0 208 128"><g fill="#000"><path clip-rule="evenodd" d="m15 10c-2.7614 0-5 2.2386-5 5v98c0 2.761 2.2386 5 5 5h178c2.761 0 5-2.239 5-5v-98c0-2.7614-2.239-5-5-5zm-15 5c0-8.28427 6.71573-15 15-15h178c8.284 0 15 6.71573 15 15v98c0 8.284-6.716 15-15 15h-178c-8.28427 0-15-6.716-15-15z" fill-rule="evenodd"/><path d="m30 98v-68h20l20 25 20-25h20v68h-20v-39l-20 25-20-25v39zm125 0-30-33h20v-35h20v35h20z"/></g></svg>`;
+
+const EXCALIDRAW_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18" viewBox="0 0 107 101"><path style="fill:none" d="M24 17h121v121H24z" transform="matrix(.8843 0 0 .83471 -21.223 -14.19)"/><path d="M119.81 105.98a.549.549 0 0 0-.53-.12c-4.19-6.19-9.52-12.06-14.68-17.73l-.85-.93c0-.11-.05-.21-.12-.3a.548.548 0 0 0-.34-.2l-.17-.18-.12-.09c-.15-.32-.53-.56-.95-.35-1.58.81-3 1.97-4.4 3.04-1.87 1.43-3.7 2.92-5.42 4.52-.7.65-1.39 1.33-1.97 2.09-.28.37-.07.72.27.87-1.22 1.2-2.45 2.45-3.68 3.74-.11.12-.17.28-.16.44.01.16.09.31.22.41l2.16 1.65s.01.03.03.04c3.09 3.05 8.51 7.28 14.25 11.76.85.67 1.71 1.34 2.57 2.01.39.47.76.94 1.12 1.4.19.25.55.3.8.11.13.1.26.21.39.31a.57.57 0 0 0 .8-.1c.07-.09.1-.2.11-.31.04 0 .07.03.1.03.15 0 .31-.06.42-.18l10.18-11.12a.56.56 0 0 0-.04-.8l.01-.01Zm-29.23-3.85c.07.09.14.17.21.25 1.16.98 2.4 2.04 3.66 3.12l-5.12-3.91s-.32-.22-.52-.36c-.11-.08-.21-.16-.31-.24l-.38-.32s.07-.07.1-.11l.35-.35c1.72-1.74 4.67-4.64 6.19-6.06-1.61 1.62-4.87 6.37-4.17 7.98h-.01Zm17.53 13.81-4.22-3.22c-1.65-1.71-3.43-3.4-5.24-5.03 2.28 1.76 4.23 3.25 4.52 3.51 2.21 1.97 2.11 1.61 3.63 2.91l1.83 1.33c-.18.16-.36.33-.53.49l.01.01Zm1.06.81-.08-.06c.16-.13.33-.25.49-.38l-.4.44h-.01ZM42.24 51.45c.14.72.27 1.43.4 2.11.69 3.7 1.33 7.03 2.55 9.56l.48 1.92c.19.73.46 1.64.71 1.83 2.85 2.52 7.22 6.28 11.89 9.82.21.16.5.15.7-.01.01.02.03.03.04.04.11.1.24.15.38.15.16 0 .31-.06.42-.19 5.98-6.65 10.43-12.12 13.6-16.7.2-.25.3-.54.29-.84.2-.24.41-.48.6-.68a.558.558 0 0 0-.1-.86.578.578 0 0 0-.17-.36c-1.39-1.34-2.42-2.31-3.46-3.28-1.84-1.72-3.74-3.5-7.77-7.51-.02-.02-.05-.04-.07-.06a.555.555 0 0 0-.22-.14c-1.11-.39-3.39-.78-6.26-1.28-4.22-.72-10-1.72-15.2-3.27h-.04v-.01s-.02 0-.03.02h-.01l.04-.02s-.31.01-.37.04c-.08.04-.14.09-.19.15-.05.06-.09.12-.47.2-.38.08.08 0 .11 0h-.11v.03c.07.34.05.58.16.97-.02.1.21 1.02.24 1.11l1.83 7.26h.03Zm30.95 6.54s-.03.04-.04.05l-.64-.71c.22.21.44.42.68.66Zm-7.09 9.39s-.07.08-.1.12l-.02-.02c.04-.03.08-.07.13-.1h-.01Zm-7.07 8.47Zm3.02-28.57c.35.35 1.74 1.65 2.06 1.97-1.45-.66-5.06-2.34-6.74-2.88 1.65.29 3.93.66 4.68.91Zm-19.18-2.77c.84 1.44 1.5 6.49 2.16 11.4-.37-1.58-.69-3.12-.99-4.6-.52-2.56-1-4.85-1.67-6.88.14.01.31.03.49.05 0 .01 0 .02.02.03h-.01Zm-.29-1.21c-.23-.02-.44-.04-.62-.05-.02-.04-.03-.08-.04-.12l.66.18v-.01Zm-2.22.45v-.02.02ZM118.9 42.57c.04-.23-1.1-1.24-.74-1.26.85-.04.86-1.35 0-1.31-1.13.06-2.27.32-3.37.53-1.98.37-3.95.78-5.92 1.21-4.39.94-8.77 1.93-13.1 3.11-1.36.37-2.86.7-4.11 1.36-.42.22-.4.67-.17.95-.09.05-.18.08-.28.09-.37.07-.74.13-1.11.19a.566.566 0 0 0-.39.86c-2.32 3.1-4.96 6.44-7.82 9.95-2.81 3.21-5.73 6.63-8.72 10.14-9.41 11.06-20.08 23.6-31.9 34.64-.23.21-.24.57-.03.8.05.06.12.1.19.13-.16.15-.32.3-.48.44-.1.09-.14.2-.16.32-.08.08-.16.17-.23.25-.21.23-.2.59.03.8.23.21.59.2.8-.03.04-.04.08-.09.12-.13a.84.84 0 0 1 1.22 0c.69.74 1.34 1.44 1.95 2.09l-1.38-1.15a.57.57 0 0 0-.8.07c-.2.24-.17.6.07.8l14.82 12.43c.11.09.24.13.37.13.15 0 .29-.06.4-.17l.36-.36a.56.56 0 0 0 .63-.12c20.09-20.18 36.27-35.43 54.8-49.06.17-.12.25-.32.23-.51a.57.57 0 0 0 .48-.39c3.42-10.46 4.08-19.72 4.28-24.27 0-.03.01-.05.02-.07.02-.05.03-.1.04-.14.03-.11.05-.19.05-.19.26-.78.17-1.53-.15-2.15v.02ZM82.98 58.94c.9-1.03 1.79-2.04 2.67-3.02-5.76 7.58-15.3 19.26-28.81 33.14 9.2-10.18 18.47-20.73 26.14-30.12Zm-32.55 52.81-.03-.03c.11.02.19.04.2.04a.47.47 0 0 0-.17 0v-.01Zm6.9 6.42-.05-.04.03-.03c.02 0 .03.02.04.02 0 .02-.02.03-.03.05h.01Zm8.36-7.21 1.38-1.44c.01.01.02.03.03.05-.47.46-.94.93-1.42 1.39h.01Zm2.24-2.21c.26-.3.56-.65.87-1.02.01-.01.02-.03.04-.04 3.29-3.39 6.68-6.82 10.18-10.25.02-.02.05-.04.07-.06.86-.66 1.82-1.39 2.72-2.08-4.52 4.32-9.11 8.78-13.88 13.46v-.01Zm21.65-55.88c-1.86 2.42-3.9 5.56-5.63 8.07-5.46 7.91-23.04 27.28-23.43 27.65-2.71 2.62-10.88 10.46-16.09 15.37-.14.13-.25.24-.34.35a.794.794 0 0 1 .03-1.13c24.82-23.4 39.88-42.89 46-51.38-.13.33-.24.69-.55 1.09l.01-.02Zm16.51 7.1-.01.02c0-.02-.02-.07.01-.02Zm-.91-5.13Zm-5.89 9.45c-2.26-1.31-3.32-3.27-2.71-5.25l.19-.66c.08-.19.17-.38.28-.57.59-.98 1.49-1.85 2.52-2.36.05-.02.1-.03.15-.04a.795.795 0 0 1-.04-.43c.05-.31.25-.58.66-.58.67 0 2.75.62 3.54 1.3.24.19.47.4.68.63.3.35.74.92.96 1.33.13.06.23.62.38.91.14.46.2.93.18 1.4 0 .02 0 .02.01.03-.03.07 0 .37-.04.4-.1.72-.36 1.43-.75 2.05-.04.05-.07.11-.11.16 0 .01-.02.02-.03.04-.3.43-.65.83-1.08 1.13-1.26.89-2.73 1.16-4.2.79a6.33 6.33 0 0 1-.57-.25l-.02-.03Zm16.27-1.63c-.49 2.05-1.09 4.19-1.8 6.38-.03.08-.03.16-.03.23-.1.01-.19.05-.27.11-4.44 3.26-8.73 6.62-12.98 10.11 3.67-3.32 7.39-6.62 11.23-9.95a6.409 6.409 0 0 0 2.11-3.74l.56-3.37.03-.1c.25-.71 1.34-.4 1.17.33h-.02Z" style="fill:#6965db;fill-rule:nonzero" transform="matrix(1 0 0 1 -26.41 -29.49)"/></svg>`;
+
+const DRAWIO_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="16" height="16" viewBox="0 0 225 225"><path fill="#F08705" d="M225,215.4c0,5.3-4.3,9.6-9.5,9.6l0,0H9.6c-5.3,0-9.6-4.3-9.6-9.5l0,0V9.6C0,4.3,4.3,0,9.5,0l0,0h205.9 c5.3,0,9.6,4.3,9.6,9.5l0,0V215.4z"/><path fill="#DF6C0C" d="M225,215.4c0,5.3-4.3,9.6-9.5,9.6l0,0H77.1l-44.8-45.5L60.2,134l82.7-102.7l82.1,84.5V215.4z"/><path fill="#FFFFFF" d="M184.6,125.8h-23.7l-25-42.7c5.7-1.2,9.8-6.2,9.7-12V39c0-6.8-5.4-12.3-12.2-12.3h-0.1H91.6 c-6.8,0-12.3,5.4-12.3,12.2V39v32.1c0,5.8,4,10.8,9.7,12l-25,42.7H40.4c-6.8,0-12.3,5.4-12.3,12.2v0.1v32.1 c0,6.8,5.4,12.3,12.2,12.3h0.1h41.7c6.8,0,12.3-5.4,12.3-12.2v-0.1v-32.1c0-6.8-5.4-12.3-12.2-12.3h-0.1h-4l24.8-42.4h19.3 l24.9,42.4H143c-6.8,0-12.3,5.4-12.3,12.2v0.1v32.1c0,6.8,5.4,12.3,12.2,12.3h0.1h41.7c6.8,0,12.3-5.4,12.3-12.2v-0.1v-32.1 c0-6.8-5.4-12.3-12.2-12.3C184.7,125.8,184.7,125.8,184.6,125.8z"/></svg>`;
 
 const WORKERS_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 48 49"><path fill="currentColor" d="m18.63 37.418-9.645-12.9 9.592-12.533-1.852-2.527L5.917 23.595l-.015 1.808 10.86 14.542z"/><path fill="currentColor" d="M21.997 6.503h-3.712l13.387 18.3-13.072 17.7h3.735L35.4 24.81z"/><path fill="currentColor" d="M29.175 6.503h-3.758l13.598 18.082-13.598 17.918h3.765l12.908-17.01v-1.808z"/></svg>`;
 
@@ -226,7 +235,7 @@ function banner(): string {
   return `<section class="banner" aria-label="Try Notable">
     <div class="banner-copy">
       <h1>Your engineering tools,<br/>in one workspace.</h1>
-      <p>Bring <strong><span class="type-icon sm notes"></span>Markdown</strong>, <strong><span class="type-icon sm excalidraw"></span>Excalidraw</strong>, and <strong><span class="type-icon sm drawio"></span>draw.io</strong> together.<br/>Use Notable for free or self-host on Cloudflare Workers.</p>
+      <p>Bring <strong>${MARKDOWN_MARK}Markdown</strong>, <strong>${EXCALIDRAW_MARK}Excalidraw</strong>, and <strong>${DRAWIO_MARK}draw.io</strong> together.<br/>Use Notable for free or self-host on Cloudflare Workers.</p>
       <div class="ctas">
         <a class="btn btn-ink" href="/login">Try free</a>
         <a class="btn btn-outline" href="https://github.com/satryaputra/notable">Self hosted</a>
@@ -277,32 +286,53 @@ function typeIcon(item: PublicProfileItem, index: number, size: "sm" | "md" = "s
   return `<span class="type-icon ${escapeHtml(kind)}${size === "sm" ? "" : " sm"}"></span>`;
 }
 
+// Contiguous runs of folders and files render in separate grids so short
+// folder rows never share a grid row with tall file cards.
+function gridRuns(
+  items: PublicProfileItem[],
+): Array<{ type: PublicProfileItem["type"]; start: number; items: PublicProfileItem[] }> {
+  const runs: Array<{
+    type: PublicProfileItem["type"];
+    start: number;
+    items: PublicProfileItem[];
+  }> = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    const last = runs.at(-1);
+    if (last && last.type === item.type) last.items.push(item);
+    else runs.push({ type: item.type, start: index, items: [item] });
+  }
+  return runs;
+}
+
 function gridItems(
   username: string,
   items: PublicProfileItem[],
   view: PublicProfileView,
   now: number,
 ): string {
-  const folders = items.filter((item) => item.type === "folder");
-  const files = items.filter((item) => item.type === "file");
-  const folderHtml = folders
-    .map((item, index) => {
-      const count = item.itemCount ?? 0;
-      return `<a class="folder-card" href="${escapeHtml(itemHref(username, item, view))}">${typeIcon(item, index, "md")}<span><span class="name">${escapeHtml(item.name)}</span><div class="sub">${count} ${count === 1 ? "item" : "items"}</div></span></a>`;
+  const grids = gridRuns(items)
+    .map((run) => {
+      const cards = run.items
+        .map((item, offset) => {
+          const index = run.start + offset;
+          if (item.type === "folder") {
+            const count = item.itemCount ?? 0;
+            return `<a class="folder-card" href="${escapeHtml(itemHref(username, item, view))}">${typeIcon(item, index, "md")}<span><span class="name">${escapeHtml(item.name)}</span><div class="sub">${count} ${count === 1 ? "item" : "items"}</div></span></a>`;
+          }
+          const thumb = item.hasThumb
+            ? `/api/public/${encodeURIComponent(username)}/thumbs/${encodeURIComponent(item.id)}?v=${item.thumbUpdatedAt}`
+            : null;
+          const preview = thumb
+            ? `<img alt="" src="${escapeHtml(thumb)}"/>`
+            : `<span class="type-icon ${escapeHtml(item.kind)} art-lg"></span>`;
+          return `<a class="file-card" href="${escapeHtml(itemHref(username, item, view))}"><div class="preview">${preview}</div><div class="meta">${typeIcon(item, 0)}<div class="meta-lines"><div class="name">${escapeHtml(item.name)}</div><div class="meta-foot"><span class="sub">${escapeHtml(kindLabel(item.kind))}</span><span class="sub">${escapeHtml(relTime(item.updatedAt, now))}</span></div></div></div></a>`;
+        })
+        .join("");
+      return `<div class="collection">${cards}</div>`;
     })
     .join("");
-  const fileHtml = files
-    .map((item) => {
-      const thumb = item.hasThumb
-        ? `/api/public/${encodeURIComponent(username)}/thumbs/${encodeURIComponent(item.id)}?v=${item.thumbUpdatedAt}`
-        : null;
-      const preview = thumb
-        ? `<img alt="" src="${escapeHtml(thumb)}"/>`
-        : `<span class="type-icon ${escapeHtml(item.kind)} art-lg"></span>`;
-      return `<a class="file-card" href="${escapeHtml(itemHref(username, item, view))}"><div class="preview">${preview}</div><div class="meta">${typeIcon(item, 0)}<div class="meta-lines"><div class="name">${escapeHtml(item.name)}</div><div class="meta-foot"><span class="sub">${escapeHtml(kindLabel(item.kind))}</span><span class="sub">${escapeHtml(relTime(item.updatedAt, now))}</span></div></div></div></a>`;
-    })
-    .join("");
-  return `<div class="collection">${folders.length ? `<div class="folders">${folderHtml}</div>` : ""}${files.length ? `<div class="files">${fileHtml}</div>` : ""}</div>`;
+  return `<div class="collections">${grids}</div>`;
 }
 
 function listItems(

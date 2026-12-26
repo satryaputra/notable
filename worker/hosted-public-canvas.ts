@@ -2,7 +2,7 @@
 // from Note HTML so Owner files (#29) and folders (#30) can add their
 // own public readers without rewriting canvas sanitization.
 
-import { parseStoredFileBlob, r2FileKey } from "./lib/responses";
+import { parseStoredFileBlob, readCommittedBlob } from "./lib/responses";
 import type { Env } from "./types";
 
 export type PublicCanvasKind = "excalidraw" | "drawio";
@@ -147,11 +147,11 @@ export function publicCanvasDownload(name: string, projection: PublicCanvasProje
 
 export async function loadPublicCanvasProjection(
   env: Env,
-  fileId: string,
+  row: { id: string; committed_key?: string | null },
   kind: string,
 ): Promise<PublicCanvasProjection> {
   if (!isPublicCanvasKind(kind)) return { whiteboard: null, diagramXml: null };
-  const obj = await env.R2.get(r2FileKey(fileId));
+  const obj = await readCommittedBlob(env, row);
   if (!obj) return { whiteboard: null, diagramXml: null };
   const blob = await parseStoredFileBlob(obj);
   return publicCanvasProjection(kind, blob);

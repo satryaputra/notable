@@ -477,14 +477,11 @@ export const auth = {
   me: () => request<MeResponse>("/api/me"),
   changePassword: (currentPassword: string, newPassword: string) =>
     postJson<{ ok: true }>("/api/me/password", { currentPassword, newPassword }),
-  requestDeletion: () => postJson<{ requestedAt: number; recoveryDeadline: number }>(
-    "/api/me/deletion",
-    { confirm: true },
-  ),
-  recoverDeletion: () => postJson<{ ok: true; suspended: boolean }>(
-    "/api/me/deletion/recover",
-    {},
-  ),
+  requestDeletion: () =>
+    postJson<{ requestedAt: number; recoveryDeadline: number }>("/api/me/deletion", {
+      confirm: true,
+    }),
+  recoverDeletion: () => postJson<{ ok: true; suspended: boolean }>("/api/me/deletion/recover", {}),
 };
 
 export const usernames = {
@@ -515,10 +512,9 @@ export const admin = {
   ) => patchJson<AdminUser>(`/api/admin/users/${id}`, patch),
   deleteUser: (id: string) => request<{ ok: true }>(`/api/admin/users/${id}`, { method: "DELETE" }),
   requestHostedUserDeletion: (id: string) =>
-    postJson<{ requestedAt: number; recoveryDeadline: number }>(
-      `/api/admin/users/${id}/deletion`,
-      { confirm: true },
-    ),
+    postJson<{ requestedAt: number; recoveryDeadline: number }>(`/api/admin/users/${id}/deletion`, {
+      confirm: true,
+    }),
 
   listInvites: () => request<{ invites: Invite[] }>("/api/admin/invites").then((r) => r.invites),
   createInvite: (expiresInHours: number | null, note?: string | null) =>
@@ -836,14 +832,25 @@ export const publications = {
     request<{
       publications: Array<{
         id: string;
+        type: "file" | "folder";
         name: string;
         kind: string;
         slug: string;
         allowDownload: boolean;
         updatedAt: number;
         canonicalPath: string | null;
+        pinned: boolean;
+        position: number | null;
       }>;
     }>("/api/publications").then((r) => r.publications),
+  updateLayout: (
+    items: Array<{
+      type: "file" | "folder";
+      id: string;
+      pinned: boolean;
+      position: number;
+    }>,
+  ) => patchJson<{ ok: true }>("/api/publications/layout", { items }),
 };
 
 // Static-site mutators for `kind === "static-site"` files. The worker

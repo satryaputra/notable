@@ -633,7 +633,7 @@ export async function loadPublicPublishedItem(
   const note = file.kind === "notes" ? await loadNotePublicationSource(env, file) : null;
   if (note?.state === "unsupported") return null;
   const markdown = note?.state === "markdown" ? note.source : null;
-  const canvas = await loadPublicCanvasProjection(env, file.id, file.kind);
+  const canvas = await loadPublicCanvasProjection(env, file, file.kind);
   const siteEntry =
     file.kind === "static-site" ? ((await readManifest(env, file.id))?.entry ?? null) : null;
   const attachmentPrefix = `/api/public/${encodeURIComponent(resolved.username)}/notes/${encodeURIComponent(pub.slug)}/attachments`;
