@@ -62,6 +62,22 @@ export function truncateMiddle(s: string, max = 48): string {
   return `${s.slice(0, keepStart)}…${s.slice(s.length - keepEnd)}`;
 }
 
+const BYTE_UNITS = ["B", "KB", "MB", "GB"] as const;
+
+/** Compact storage label, e.g. "1.5 MB". */
+export function fmtBytes(bytes: number): string {
+  const value = Math.max(0, bytes);
+  if (value < 1024) return `${Math.round(value)} B`;
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < BYTE_UNITS.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  const rounded = size >= 10 || Number.isInteger(size) ? Math.round(size) : Number(size.toFixed(1));
+  return `${rounded} ${BYTE_UNITS[unit]}`;
+}
+
 /**
  * "Expires in 6d" / "expires Jan 12" / null when no expiry. Used by share
  * rows so the fact-of-expiry is at-a-glance visible without computing in

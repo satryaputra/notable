@@ -41,7 +41,7 @@ import { fileSharesNested, folderSharesNested, sharesRoot } from "./routes/share
 import tagsRoutes from "./routes/tags";
 import trashRoutes from "./routes/trash";
 import usernameRoutes from "./routes/usernames";
-import { QuotaError } from "./services/quota";
+import { QuotaError, reconcileHostedStorage } from "./services/quota";
 import { purgeExpired } from "./services/trash";
 
 const app = new Hono<AppEnv>();
@@ -244,6 +244,9 @@ export default {
   ): Promise<void> {
     ctx.waitUntil(
       purgeExpired(env, Date.now()).catch((e) => console.error("purgeExpired failed", e)),
+    );
+    ctx.waitUntil(
+      reconcileHostedStorage(env).catch((e) => console.error("reconcileHostedStorage failed", e)),
     );
   },
 };

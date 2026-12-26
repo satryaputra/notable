@@ -14,12 +14,28 @@ export interface User {
   avatarUrl?: string | null;
 }
 
+export interface WorkspaceUsageLimits {
+  maxStorageBytes: number;
+  maxFiles: number;
+  maxFolders: number;
+  maxDocumentBytes: number;
+  maxAttachmentBytes: number;
+}
+
+export interface WorkspaceUsage {
+  storageBytes: number;
+  fileCount: number;
+  folderCount: number;
+  limits: WorkspaceUsageLimits | null;
+}
+
 export interface MeResponse extends User {
   expiresAt: number;
   onboardingComplete?: boolean;
   suggestedUsername?: string | null;
   githubLogin?: string | null;
   capabilities?: { htmlSites: boolean; genericUploads: boolean };
+  usage?: WorkspaceUsage;
 }
 
 export interface UsernameAvailability {

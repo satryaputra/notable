@@ -9,6 +9,11 @@
 import * as identitiesRepo from "../db/repos/hosted-identities";
 import { type DeploymentLimits, resolveDeploymentConfig } from "../deployment";
 import { resolveOwnerUserId } from "../hosted-identity";
+import {
+  consumeHostedRateLimit,
+  HOSTED_WRITE_LIMIT,
+  HOSTED_WRITE_WINDOW_MS,
+} from "../hosted-rate-limit";
 import { newId } from "../lib/crypto";
 import { errorResponse, r2ThumbKey } from "../lib/responses";
 import { now } from "../lib/util";
@@ -81,6 +86,25 @@ export function largestImageBytes(assets: readonly { contentType: string; bytes:
 
 export function growthBytes(nextBytes: number, previousBytes: number): number {
   return Math.max(0, nextBytes - previousBytes);
+}
+
+export const STORAGE_WARNING_RATIO = 0.8;
+
+export function storageWarningDue(storageBytes: number, maxStorageBytes: number): boolean {
+  if (maxStorageBytes <= 0) return false;
+  return storageBytes / maxStorageBytes >= STORAGE_WARNING_RATIO;
+}
+
+export interface WorkspaceUsageLimits {
+  maxStorageBytes: number;
+  maxFiles: number;
+  maxFolders: number;
+  maxDocumentBytes: number;
+  maxAttachmentBytes: number;
+}
+
+export interface WorkspaceUsage extends MeasuredUsage {
+  limits: WorkspaceUsageLimits | null;
 }
 
 function hostedLimits(env: Env): DeploymentLimits | null {
@@ -344,6 +368,126 @@ export async function setFileThumbBytes(env: Env, fileId: string, bytes: number)
     .run();
 }
 
+async function hasLiveHolds(env: Env, userId: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    "SELECT 1 AS live FROM hosted_quota_holds WHERE user_id = ? AND expires_at > ? LIMIT 1",
+  )
+    .bind(userId, now())
+    .first<{ live: number }>();
+  return Boolean(row);
+}
+
+async function currentRevision(env: Env, userId: string): Promise<number> {
+  await env.DB.prepare("INSERT OR IGNORE INTO hosted_quota_usage (user_id) VALUES (?)")
+    .bind(userId)
+    .run();
+  const row = await env.DB.prepare("SELECT revision FROM hosted_quota_usage WHERE user_id = ?")
+    .bind(userId)
+    .first<{ revision: number }>();
+  return Number(row?.revision ?? 0);
+}
+
+async function casKnownBytes(
+  env: Env,
+  userId: string,
+  fileId: string,
+  previousThumb: number,
+  previousAttachment: number | null,
+  nextThumb: number,
+  nextAttachment: number,
+  revision: number,
+): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE file_storage_bytes
+     SET thumb_bytes = ?, attachment_bytes = ?
+     WHERE file_id = ?
+       AND thumb_bytes IS ?
+       AND attachment_bytes IS ?
+       AND NOT EXISTS (
+         SELECT 1 FROM hosted_quota_holds WHERE user_id = ? AND expires_at > ?
+       )
+       AND EXISTS (
+         SELECT 1 FROM hosted_quota_usage WHERE user_id = ? AND revision = ?
+       )`,
+  )
+    .bind(
+      nextThumb,
+      nextAttachment,
+      fileId,
+      previousThumb,
+      previousAttachment,
+      userId,
+      now(),
+      userId,
+      revision,
+    )
+    .run();
+}
+
+const RECONCILE_KNOWN_LIMIT = 32;
+const SCHEDULED_RECONCILE_LIMIT = 200;
+
+export async function reconcileKnownStorage(
+  env: Env,
+  userId: string,
+  limit = RECONCILE_KNOWN_LIMIT,
+): Promise<void> {
+  if (!(await storageTableReady(env))) return;
+  // Known counters are rewritten only when no write hold is live, so an
+  // in-flight upload cannot lose a committed increment to a stale R2 list.
+  if (await hasLiveHolds(env, userId)) return;
+
+  const revision = await currentRevision(env, userId);
+  const rows = await env.DB.prepare(
+    `SELECT f.id, f.kind, f.has_thumb, s.thumb_bytes, s.attachment_bytes
+     FROM files f
+     INNER JOIN file_storage_bytes s ON s.file_id = f.id
+     WHERE f.owner = ? AND s.thumb_bytes IS NOT NULL
+       AND (f.kind != 'notes' OR s.attachment_bytes IS NOT NULL)
+     ORDER BY f.id
+     LIMIT ?`,
+  )
+    .bind(userId, limit)
+    .all<{
+      id: string;
+      kind: string;
+      has_thumb: number;
+      thumb_bytes: number;
+      attachment_bytes: number | null;
+    }>();
+
+  await mapLimit(rows.results ?? [], MEASURE_NOTE_CONCURRENCY, async (row) => {
+    const thumbBytes = await readThumbBytesFromR2(env, row.id, Boolean(row.has_thumb));
+    const attachmentBytes = row.kind === "notes" ? await noteAttachmentBytes(env, row.id) : 0;
+    if (thumbBytes === row.thumb_bytes && attachmentBytes === (row.attachment_bytes ?? 0)) return;
+    await casKnownBytes(
+      env,
+      userId,
+      row.id,
+      row.thumb_bytes,
+      row.attachment_bytes,
+      thumbBytes,
+      attachmentBytes,
+      revision,
+    );
+  });
+}
+
+export async function reconcileHostedStorage(env: Env): Promise<void> {
+  if (!(await storageTableReady(env))) return;
+  const users = await env.DB.prepare("SELECT user_id FROM hosted_identities").all<{
+    user_id: string;
+  }>();
+  for (const row of users.results ?? []) {
+    try {
+      await backfillUnknownStorage(env, row.user_id);
+      await reconcileKnownStorage(env, row.user_id, SCHEDULED_RECONCILE_LIMIT);
+    } catch (error) {
+      console.error("hosted storage reconcile failed", row.user_id, error);
+    }
+  }
+}
+
 async function backfillUnknownStorage(env: Env, userId: string): Promise<void> {
   const rows = await env.DB.prepare(
     `SELECT f.id, f.kind, f.has_thumb, s.thumb_bytes, s.attachment_bytes
@@ -376,11 +520,19 @@ async function backfillUnknownStorage(env: Env, userId: string): Promise<void> {
   });
 }
 
-export async function measureUsage(env: Env, userId: string): Promise<MeasuredUsage> {
+export async function measureUsage(
+  env: Env,
+  userId: string,
+  options: { backfillUnknown?: boolean } = {},
+): Promise<MeasuredUsage> {
   if (!(await storageTableReady(env))) {
     throw new QuotaError(503, "hosted quota store is unavailable");
   }
-  await backfillUnknownStorage(env, userId);
+  // Known counters stay on the D1 aggregate. Missing or NULL counters are
+  // backfilled once from R2; stale known values use reconcileKnownStorage.
+  if (options.backfillUnknown !== false) {
+    await backfillUnknownStorage(env, userId);
+  }
 
   const files = await env.DB.prepare(
     `SELECT COALESCE(SUM(
@@ -403,6 +555,32 @@ export async function measureUsage(env: Env, userId: string): Promise<MeasuredUs
     storageBytes: Number(files?.storage_bytes ?? 0),
     fileCount: Number(files?.file_count ?? 0),
     folderCount: Number(folders?.folder_count ?? 0),
+  };
+}
+
+export async function workspaceUsage(
+  env: Env,
+  userId: string,
+): Promise<WorkspaceUsage | undefined> {
+  const deployment = resolveDeploymentConfig(env);
+  if (!deployment.ok || deployment.config.mode !== "hosted") return undefined;
+  // Owner sign-in must not wait on a workspace-wide R2 backfill of legacy files.
+  const measured = await measureUsage(env, userId, {
+    backfillUnknown: await memberQuotaApplies(env, userId),
+  });
+  if (!(await memberQuotaApplies(env, userId))) {
+    return { ...measured, limits: null };
+  }
+  const limits = await requireLimits(env);
+  return {
+    ...measured,
+    limits: {
+      maxStorageBytes: mbToBytes(limits.maxStorageMb),
+      maxFiles: limits.maxFiles,
+      maxFolders: limits.maxFolders,
+      maxDocumentBytes: mbToBytes(limits.maxDocumentMb),
+      maxAttachmentBytes: mbToBytes(limits.maxAttachmentMb),
+    },
   };
 }
 
@@ -437,7 +615,11 @@ async function reserve(env: Env, userId: string, delta: Required<QuotaDelta>): P
       throw new QuotaError(429, "too many concurrent writes");
     }
 
-    const measured = await measureUsage(env, userId);
+    await measureUsage(env, userId);
+    if (!(await hasLiveHolds(env, userId))) {
+      await reconcileKnownStorage(env, userId);
+    }
+    const measured = await measureUsage(env, userId, { backfillUnknown: false });
     if (delta.files && measured.fileCount + snapshot.files + delta.files > limits.maxFiles) {
       throw new QuotaError(413, `file quota exceeded (max ${limits.maxFiles})`);
     }
@@ -503,6 +685,14 @@ export async function withQuota<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   if (!(await memberQuotaApplies(env, userId))) return await fn();
+
+  const allowed = await consumeHostedRateLimit(
+    env,
+    `write:${userId}`,
+    HOSTED_WRITE_LIMIT,
+    HOSTED_WRITE_WINDOW_MS,
+  );
+  if (!allowed) throw new QuotaError(429, "too many writes");
 
   const needed = positive(delta);
   const holdId = await reserve(env, userId, needed);
