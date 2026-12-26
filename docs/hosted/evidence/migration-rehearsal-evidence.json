@@ -1,6 +1,6 @@
 {
   "issue": "satryaputra/notable#34",
-  "generatedAt": "2026-12-26T15:02:08.012Z",
+  "generatedAt": "2026-12-26T15:10:49.785Z",
   "environment": {
     "localOnly": true,
     "networkDisabled": true,
@@ -1105,13 +1105,13 @@
     },
     {
       "phase": "failed-release",
-      "name": "Worker rollback leaves D1 and R2 data unchanged",
+      "name": "Simulated hosted rollback keeps registration and local login closed and leaves D1/R2 unchanged",
       "pass": true,
       "detail": ""
     },
     {
       "phase": "failed-release",
-      "name": "failed release: previous Worker code reads the expanded schema and serves original content",
+      "name": "failed release: previous Worker read queries still run against the expanded schema",
       "pass": true,
       "detail": ""
     },

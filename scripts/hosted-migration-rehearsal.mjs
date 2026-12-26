@@ -22,7 +22,7 @@
 //
 // Env guard: refuses to run when Cloudflare remote credentials are present.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -33,12 +33,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DRIZZLE_DIR = path.join(ROOT, "drizzle");
@@ -100,7 +101,9 @@ function setPhase(name) {
 function check(name, pass, detail = "") {
   const entry = { phase, name, pass: Boolean(pass), detail: sanitize(String(detail)) };
   checks.push(entry);
-  console.log(`${entry.pass ? "PASS" : "FAIL"} [${phase}] ${entry.name}${entry.detail ? ` - ${entry.detail}` : ""}`);
+  console.log(
+    `${entry.pass ? "PASS" : "FAIL"} [${phase}] ${entry.name}${entry.detail ? ` - ${entry.detail}` : ""}`,
+  );
   return entry.pass;
 }
 function fail(e) {
@@ -161,7 +164,7 @@ class LocalD1 {
     return { count: 0, duration: 0 };
   }
   backupTo(destination) {
-    sqliteBackup(this.sqlite, destination);
+    return sqliteBackup(this.sqlite, destination);
   }
   raw(sql, ...params) {
     return this.sqlite.prepare(sql).all(...params);
@@ -278,24 +281,6 @@ function whereSql(cond) {
   if (!cond) return { sql: "", params: [] };
   return { sql: `WHERE ${cond.sql}`, params: cond.params };
 }
-function eq(col, value) {
-  return { sql: `"${col.table}"."${col.name}" = ?`, params: [value] };
-}
-function asc(col) {
-  return { sql: `"${col.table}"."${col.name}" ASC` };
-}
-function is(a, b) {
-  return a === b;
-}
-class SQL {
-  constructor(sql, params) {
-    this.sql = sql;
-    this.params = params;
-  }
-}
-function sql(strings, ...values) {
-  return new SQL(strings.join("?"), values);
-}
 function tableName(source) {
   return typeof source === "string" ? source : source.__table;
 }
@@ -325,7 +310,12 @@ function createDrizzle(d1) {
           : `"${fromTable}".*`;
         const where = whereSql(condition);
         const query = `SELECT ${cols} FROM "${fromTable}" ${where.sql}${order ? ` ORDER BY ${order}` : ""}`;
-        return (await d1.prepare(query).bind(...where.params).all()).results;
+        return (
+          await d1
+            .prepare(query)
+            .bind(...where.params)
+            .all()
+        ).results;
       },
       async get() {
         return (await api.all())[0] ?? null;
@@ -355,7 +345,10 @@ function createDrizzle(d1) {
           const sql = `INSERT ${ignore ? "OR IGNORE " : ""}INTO "${table}" (${names
             .map((n) => `"${n}"`)
             .join(", ")}) VALUES (${names.map(() => "?").join(", ")})`;
-          return await d1.prepare(sql).bind(...names.map((n) => row[n])).run();
+          return await d1
+            .prepare(sql)
+            .bind(...names.map((n) => row[n]))
+            .run();
         },
       };
       return api;
@@ -401,7 +394,10 @@ function createDrizzle(d1) {
         },
         async run() {
           const where = whereSql(condition);
-          return await d1.prepare(`DELETE FROM "${table}" ${where.sql}`).bind(...where.params).run();
+          return await d1
+            .prepare(`DELETE FROM "${table}" ${where.sql}`)
+            .bind(...where.params)
+            .run();
         },
       };
       return api;
@@ -417,7 +413,7 @@ const SHIMS = {
     export function is(a, b) { return a === b; }
     export class SQL { constructor(sql, params) { this.sql = sql; this.params = params; } }
     export function sql(strings, ...values) { return new SQL(strings.join("?"), values); }`,
-  "drizzle": `export const drizzle = globalThis.__notableDrizzle; export class SQLiteAsyncDialect {}`,
+  drizzle: `export const drizzle = globalThis.__notableDrizzle; export class SQLiteAsyncDialect {}`,
   "db-client": `export const t = globalThis.__notableTables;
     export function getDb(env) { return globalThis.__notableDrizzle(env.DB); }
     export function compileBatch(env, items) { return items; }
@@ -452,7 +448,8 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.startsWith("notable-shim:")) return { url: specifier, shortCircuit: true };
     if (specifier === "drizzle-orm") return { url: "notable-shim:drizzle-orm", shortCircuit: true };
-    if (specifier.startsWith("drizzle-orm/")) return { url: "notable-shim:drizzle", shortCircuit: true };
+    if (specifier.startsWith("drizzle-orm/"))
+      return { url: "notable-shim:drizzle", shortCircuit: true };
     if (specifier.startsWith(".") && context.parentURL?.startsWith("file:")) {
       const parent = fileURLToPath(context.parentURL);
       const resolved = path.resolve(path.dirname(parent), specifier);
@@ -508,7 +505,11 @@ function applyMigration(db, name) {
   db.rawRun("BEGIN");
   try {
     for (const statement of statements) db.rawRun(statement);
-    db.rawRun("INSERT OR IGNORE INTO d1_migrations (name, applied_at) VALUES (?, ?)", name, "1970-01-01T00:00:00.000Z");
+    db.rawRun(
+      "INSERT OR IGNORE INTO d1_migrations (name, applied_at) VALUES (?, ?)",
+      name,
+      "1970-01-01T00:00:00.000Z",
+    );
     db.rawRun("COMMIT");
   } catch (error) {
     db.rawRun("ROLLBACK");
@@ -575,71 +576,461 @@ const FIXTURE = {
     },
   ],
   folders: [
-    { id: "fld_root", owner: OWNER_LEGACY_ID, parent_id: null, name: "Root project", created_at: NOW - 60_000, updated_at: NOW - 50_000 },
-    { id: "fld_nested", owner: OWNER_LEGACY_ID, parent_id: "fld_root", name: "Nested design", created_at: NOW - 59_000, updated_at: NOW - 49_000 },
-    { id: "fld_deep", owner: OWNER_LEGACY_ID, parent_id: "fld_nested", name: "Deep notes", created_at: NOW - 58_000, updated_at: NOW - 48_000 },
-    { id: "fld_trash", owner: OWNER_LEGACY_ID, parent_id: "fld_root", name: "Trashed folder", created_at: NOW - 57_000, updated_at: NOW - 47_000, deleted_at: NOW - 4_000, trashed_via: null },
-    { id: "fld_trash_child", owner: OWNER_LEGACY_ID, parent_id: "fld_trash", name: "Trashed child", created_at: NOW - 56_000, updated_at: NOW - 46_000, deleted_at: NOW - 4_000, trashed_via: "fld_trash" },
+    {
+      id: "fld_root",
+      owner: OWNER_LEGACY_ID,
+      parent_id: null,
+      name: "Root project",
+      created_at: NOW - 60_000,
+      updated_at: NOW - 50_000,
+    },
+    {
+      id: "fld_nested",
+      owner: OWNER_LEGACY_ID,
+      parent_id: "fld_root",
+      name: "Nested design",
+      created_at: NOW - 59_000,
+      updated_at: NOW - 49_000,
+    },
+    {
+      id: "fld_deep",
+      owner: OWNER_LEGACY_ID,
+      parent_id: "fld_nested",
+      name: "Deep notes",
+      created_at: NOW - 58_000,
+      updated_at: NOW - 48_000,
+    },
+    {
+      id: "fld_trash",
+      owner: OWNER_LEGACY_ID,
+      parent_id: "fld_root",
+      name: "Trashed folder",
+      created_at: NOW - 57_000,
+      updated_at: NOW - 47_000,
+      deleted_at: NOW - 4_000,
+      trashed_via: null,
+    },
+    {
+      id: "fld_trash_child",
+      owner: OWNER_LEGACY_ID,
+      parent_id: "fld_trash",
+      name: "Trashed child",
+      created_at: NOW - 56_000,
+      updated_at: NOW - 46_000,
+      deleted_at: NOW - 4_000,
+      trashed_via: "fld_trash",
+    },
   ],
   files: [
-    { id: "fil_note_img", owner: OWNER_LEGACY_ID, folder_id: "fld_deep", name: "Note with images", kind: "notes", version: 3, size_bytes: 412, has_thumb: 1, thumb_updated_at: NOW - 10_000, created_at: NOW - 55_000, updated_at: NOW - 10_000, starred_at: NOW - 9_000, committed_key: "committed/fil_note_img/s3.json" },
-    { id: "fil_canvas", owner: OWNER_LEGACY_ID, folder_id: "fld_nested", name: "Excalidraw canvas", kind: "excalidraw", version: 2, size_bytes: 980, has_thumb: 1, thumb_updated_at: NOW - 11_000, created_at: NOW - 54_000, updated_at: NOW - 11_000, starred_at: null, committed_key: "committed/fil_canvas/s2.json" },
-    { id: "fil_board", owner: OWNER_LEGACY_ID, folder_id: "fld_root", name: "Drawio board", kind: "drawio", version: 1, size_bytes: 640, has_thumb: 1, thumb_updated_at: NOW - 12_000, created_at: NOW - 53_000, updated_at: NOW - 12_000, starred_at: null, committed_key: null },
-    { id: "fil_site", owner: OWNER_LEGACY_ID, folder_id: "fld_root", name: "HTML site", kind: "static-site", version: 4, size_bytes: 1_220, has_thumb: 1, thumb_updated_at: NOW - 13_000, created_at: NOW - 52_000, updated_at: NOW - 13_000, starred_at: NOW - 8_000, committed_key: null },
-    { id: "fil_generic", owner: OWNER_LEGACY_ID, folder_id: "fld_nested", name: "Generic upload", kind: "file", version: 1, size_bytes: 256, has_thumb: 0, thumb_updated_at: 0, created_at: NOW - 51_000, updated_at: NOW - 51_000, starred_at: null, committed_key: null, mime: "application/octet-stream" },
-    { id: "fil_trashed", owner: OWNER_LEGACY_ID, folder_id: "fld_trash", name: "Trashed note", kind: "notes", version: 2, size_bytes: 120, has_thumb: 1, thumb_updated_at: NOW - 20_000, created_at: NOW - 50_000, updated_at: NOW - 20_000, deleted_at: NOW - 4_000, trashed_via: "fld_trash", starred_at: null, committed_key: null },
-    { id: "fil_member", owner: "usr_member_active", folder_id: null, name: "Member note", kind: "notes", version: 1, size_bytes: 88, has_thumb: 0, thumb_updated_at: 0, created_at: NOW - 40_000, updated_at: NOW - 40_000, starred_at: null, committed_key: null },
-    { id: "fil_suspended", owner: "usr_member_suspend", folder_id: null, name: "Suspended member note", kind: "notes", version: 1, size_bytes: 72, has_thumb: 0, thumb_updated_at: 0, created_at: NOW - 39_000, updated_at: NOW - 39_000, starred_at: null, committed_key: null },
-    { id: "fil_deletion", owner: "usr_member_delete", folder_id: null, name: "Pending deletion note", kind: "notes", version: 1, size_bytes: 64, has_thumb: 0, thumb_updated_at: 0, created_at: NOW - 38_000, updated_at: NOW - 38_000, starred_at: null, committed_key: null },
+    {
+      id: "fil_note_img",
+      owner: OWNER_LEGACY_ID,
+      folder_id: "fld_deep",
+      name: "Note with images",
+      kind: "notes",
+      version: 3,
+      size_bytes: 412,
+      has_thumb: 1,
+      thumb_updated_at: NOW - 10_000,
+      created_at: NOW - 55_000,
+      updated_at: NOW - 10_000,
+      starred_at: NOW - 9_000,
+      committed_key: "committed/fil_note_img/s3.json",
+    },
+    {
+      id: "fil_canvas",
+      owner: OWNER_LEGACY_ID,
+      folder_id: "fld_nested",
+      name: "Excalidraw canvas",
+      kind: "excalidraw",
+      version: 2,
+      size_bytes: 980,
+      has_thumb: 1,
+      thumb_updated_at: NOW - 11_000,
+      created_at: NOW - 54_000,
+      updated_at: NOW - 11_000,
+      starred_at: null,
+      committed_key: "committed/fil_canvas/s2.json",
+    },
+    {
+      id: "fil_board",
+      owner: OWNER_LEGACY_ID,
+      folder_id: "fld_root",
+      name: "Drawio board",
+      kind: "drawio",
+      version: 1,
+      size_bytes: 640,
+      has_thumb: 1,
+      thumb_updated_at: NOW - 12_000,
+      created_at: NOW - 53_000,
+      updated_at: NOW - 12_000,
+      starred_at: null,
+      committed_key: null,
+    },
+    {
+      id: "fil_site",
+      owner: OWNER_LEGACY_ID,
+      folder_id: "fld_root",
+      name: "HTML site",
+      kind: "static-site",
+      version: 4,
+      size_bytes: 1_220,
+      has_thumb: 1,
+      thumb_updated_at: NOW - 13_000,
+      created_at: NOW - 52_000,
+      updated_at: NOW - 13_000,
+      starred_at: NOW - 8_000,
+      committed_key: null,
+    },
+    {
+      id: "fil_generic",
+      owner: OWNER_LEGACY_ID,
+      folder_id: "fld_nested",
+      name: "Generic upload",
+      kind: "file",
+      version: 1,
+      size_bytes: 256,
+      has_thumb: 0,
+      thumb_updated_at: 0,
+      created_at: NOW - 51_000,
+      updated_at: NOW - 51_000,
+      starred_at: null,
+      committed_key: null,
+      mime: "application/octet-stream",
+    },
+    {
+      id: "fil_trashed",
+      owner: OWNER_LEGACY_ID,
+      folder_id: "fld_trash",
+      name: "Trashed note",
+      kind: "notes",
+      version: 2,
+      size_bytes: 120,
+      has_thumb: 1,
+      thumb_updated_at: NOW - 20_000,
+      created_at: NOW - 50_000,
+      updated_at: NOW - 20_000,
+      deleted_at: NOW - 4_000,
+      trashed_via: "fld_trash",
+      starred_at: null,
+      committed_key: null,
+    },
+    {
+      id: "fil_member",
+      owner: "usr_member_active",
+      folder_id: null,
+      name: "Member note",
+      kind: "notes",
+      version: 1,
+      size_bytes: 88,
+      has_thumb: 0,
+      thumb_updated_at: 0,
+      created_at: NOW - 40_000,
+      updated_at: NOW - 40_000,
+      starred_at: null,
+      committed_key: null,
+    },
+    {
+      id: "fil_suspended",
+      owner: "usr_member_suspend",
+      folder_id: null,
+      name: "Suspended member note",
+      kind: "notes",
+      version: 1,
+      size_bytes: 72,
+      has_thumb: 0,
+      thumb_updated_at: 0,
+      created_at: NOW - 39_000,
+      updated_at: NOW - 39_000,
+      starred_at: null,
+      committed_key: null,
+    },
+    {
+      id: "fil_deletion",
+      owner: "usr_member_delete",
+      folder_id: null,
+      name: "Pending deletion note",
+      kind: "notes",
+      version: 1,
+      size_bytes: 64,
+      has_thumb: 0,
+      thumb_updated_at: 0,
+      created_at: NOW - 38_000,
+      updated_at: NOW - 38_000,
+      starred_at: null,
+      committed_key: null,
+    },
   ],
   tags: [
     { id: "tag_archive", owner: OWNER_LEGACY_ID, name: "archive", created_at: NOW - 45_000 },
     { id: "tag_draft", owner: OWNER_LEGACY_ID, name: "draft", created_at: NOW - 44_000 },
   ],
   taggings: [
-    { tag_id: "tag_archive", target_type: "file", target_id: "fil_note_img", owner: OWNER_LEGACY_ID, created_at: NOW - 43_000 },
-    { tag_id: "tag_draft", target_type: "file", target_id: "fil_canvas", owner: OWNER_LEGACY_ID, created_at: NOW - 42_000 },
-    { tag_id: "tag_archive", target_type: "folder", target_id: "fld_root", owner: OWNER_LEGACY_ID, created_at: NOW - 41_000 },
+    {
+      tag_id: "tag_archive",
+      target_type: "file",
+      target_id: "fil_note_img",
+      owner: OWNER_LEGACY_ID,
+      created_at: NOW - 43_000,
+    },
+    {
+      tag_id: "tag_draft",
+      target_type: "file",
+      target_id: "fil_canvas",
+      owner: OWNER_LEGACY_ID,
+      created_at: NOW - 42_000,
+    },
+    {
+      tag_id: "tag_archive",
+      target_type: "folder",
+      target_id: "fld_root",
+      owner: OWNER_LEGACY_ID,
+      created_at: NOW - 41_000,
+    },
   ],
   // Legacy tokens are synthetic labels; one starts as a legacy write grant so
   // real migration 0005 proves the downgrade without changing the token URL.
   shares: [
-    { token: "tok_direct_note_write_legacy", owner: OWNER_LEGACY_ID, target_type: "file", target_id: "fil_note_img", permission: "write", allow_download: 1, label: "Legacy write grant", created_at: NOW - 30_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_direct_note_read_nodl", owner: OWNER_LEGACY_ID, target_type: "file", target_id: "fil_note_img", permission: "read", allow_download: 0, label: "No download", created_at: NOW - 29_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_direct_site_read", owner: OWNER_LEGACY_ID, target_type: "file", target_id: "fil_site", permission: "read", allow_download: 1, label: "Site reader", created_at: NOW - 28_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_folder_root_inherited", owner: OWNER_LEGACY_ID, target_type: "folder", target_id: "fld_root", permission: "read", allow_download: 1, label: "Inherited subtree", created_at: NOW - 27_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_folder_nested_nodl", owner: OWNER_LEGACY_ID, target_type: "folder", target_id: "fld_nested", permission: "read", allow_download: 0, label: "Inherited no download", created_at: NOW - 26_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_expired", owner: OWNER_LEGACY_ID, target_type: "file", target_id: "fil_canvas", permission: "read", allow_download: 1, label: "Expired", created_at: NOW - 90_000_000, expires_at: PAST, revoked_at: null, last_accessed_at: null },
-    { token: "tok_revoked", owner: OWNER_LEGACY_ID, target_type: "file", target_id: "fil_site", permission: "read", allow_download: 1, label: "Revoked", created_at: NOW - 25_000, expires_at: FUTURE, revoked_at: NOW - 5_000, last_accessed_at: null },
-    { token: "tok_trashed_target", owner: OWNER_LEGACY_ID, target_type: "file", target_id: "fil_trashed", permission: "read", allow_download: 1, label: "Trashed target", created_at: NOW - 24_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_member_file", owner: "usr_member_active", target_type: "file", target_id: "fil_member", permission: "read", allow_download: 1, label: "Member share", created_at: NOW - 23_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_suspended_member", owner: "usr_member_suspend", target_type: "file", target_id: "fil_suspended", permission: "read", allow_download: 1, label: "Suspended member share", created_at: NOW - 22_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
-    { token: "tok_deletion_member", owner: "usr_member_delete", target_type: "file", target_id: "fil_deletion", permission: "read", allow_download: 1, label: "Pending deletion share", created_at: NOW - 21_000, expires_at: FUTURE, revoked_at: null, last_accessed_at: null },
+    {
+      token: "tok_direct_note_write_legacy",
+      owner: OWNER_LEGACY_ID,
+      target_type: "file",
+      target_id: "fil_note_img",
+      permission: "write",
+      allow_download: 1,
+      label: "Legacy write grant",
+      created_at: NOW - 30_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_direct_note_read_nodl",
+      owner: OWNER_LEGACY_ID,
+      target_type: "file",
+      target_id: "fil_note_img",
+      permission: "read",
+      allow_download: 0,
+      label: "No download",
+      created_at: NOW - 29_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_direct_site_read",
+      owner: OWNER_LEGACY_ID,
+      target_type: "file",
+      target_id: "fil_site",
+      permission: "read",
+      allow_download: 1,
+      label: "Site reader",
+      created_at: NOW - 28_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_folder_root_inherited",
+      owner: OWNER_LEGACY_ID,
+      target_type: "folder",
+      target_id: "fld_root",
+      permission: "read",
+      allow_download: 1,
+      label: "Inherited subtree",
+      created_at: NOW - 27_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_folder_nested_nodl",
+      owner: OWNER_LEGACY_ID,
+      target_type: "folder",
+      target_id: "fld_nested",
+      permission: "read",
+      allow_download: 0,
+      label: "Inherited no download",
+      created_at: NOW - 26_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_expired",
+      owner: OWNER_LEGACY_ID,
+      target_type: "file",
+      target_id: "fil_canvas",
+      permission: "read",
+      allow_download: 1,
+      label: "Expired",
+      created_at: NOW - 90_000_000,
+      expires_at: PAST,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_revoked",
+      owner: OWNER_LEGACY_ID,
+      target_type: "file",
+      target_id: "fil_site",
+      permission: "read",
+      allow_download: 1,
+      label: "Revoked",
+      created_at: NOW - 25_000,
+      expires_at: FUTURE,
+      revoked_at: NOW - 5_000,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_trashed_target",
+      owner: OWNER_LEGACY_ID,
+      target_type: "file",
+      target_id: "fil_trashed",
+      permission: "read",
+      allow_download: 1,
+      label: "Trashed target",
+      created_at: NOW - 24_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_member_file",
+      owner: "usr_member_active",
+      target_type: "file",
+      target_id: "fil_member",
+      permission: "read",
+      allow_download: 1,
+      label: "Member share",
+      created_at: NOW - 23_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_suspended_member",
+      owner: "usr_member_suspend",
+      target_type: "file",
+      target_id: "fil_suspended",
+      permission: "read",
+      allow_download: 1,
+      label: "Suspended member share",
+      created_at: NOW - 22_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
+    {
+      token: "tok_deletion_member",
+      owner: "usr_member_delete",
+      target_type: "file",
+      target_id: "fil_deletion",
+      permission: "read",
+      allow_download: 1,
+      label: "Pending deletion share",
+      created_at: NOW - 21_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
+    },
   ],
   invites: [
-    { token: "inv_synthetic_unused", created_by: OWNER_LEGACY_ID, created_at: NOW - 20_000, expires_at: FUTURE, used_by_user_id: null, used_at: null, revoked_at: null, note: "Synthetic invite" },
+    {
+      token: "inv_synthetic_unused",
+      created_by: OWNER_LEGACY_ID,
+      created_at: NOW - 20_000,
+      expires_at: FUTURE,
+      used_by_user_id: null,
+      used_at: null,
+      revoked_at: null,
+      note: "Synthetic invite",
+    },
   ],
 };
 
 const R2_OBJECTS = [
-  ["scenes/fil_note_img.json", Buffer.from(JSON.stringify({ kind: "notes", version: 3, body: "synthetic note with images" }))],
-  ["committed/fil_note_img/s3.json", Buffer.from(JSON.stringify({ kind: "notes", version: 3, body: "# Synthetic note\n![image](note-attachments/fil_note_img/att_img_1)" }))],
-  ["thumbs/fil_note_img.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-note-preview</text></svg>')],
+  [
+    "scenes/fil_note_img.json",
+    Buffer.from(JSON.stringify({ kind: "notes", version: 3, body: "synthetic note with images" })),
+  ],
+  [
+    "committed/fil_note_img/s3.json",
+    Buffer.from(
+      JSON.stringify({
+        kind: "notes",
+        version: 3,
+        body: "# Synthetic note\n![image](note-attachments/fil_note_img/att_img_1)",
+      }),
+    ),
+  ],
+  [
+    "thumbs/fil_note_img.svg",
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-note-preview</text></svg>',
+    ),
+  ],
   ["note-attachments/fil_note_img/att_img_1", PNG],
   ["note-attachments/fil_note_img/att_img_2", Buffer.from("synthetic-image-bytes-2")],
-  ["scenes/fil_canvas.json", Buffer.from(JSON.stringify({ kind: "excalidraw", version: 2, elements: ["synthetic-shape"] }))],
-  ["committed/fil_canvas/s2.json", Buffer.from(JSON.stringify({ kind: "excalidraw", version: 2, elements: ["synthetic-shape"] }))],
-  ["thumbs/fil_canvas.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-canvas-preview</text></svg>')],
-  ["scenes/fil_board.json", Buffer.from(JSON.stringify({ kind: "drawio", version: 1, diagram: "synthetic" }))],
-  ["thumbs/fil_board.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-board-preview</text></svg>')],
-  ["scenes/fil_site.json", Buffer.from(JSON.stringify({ kind: "static-site", version: 4, assets: ["index.html", "assets/app.css", "assets/logo.svg"] }))],
-  ["thumbs/fil_site.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-site-preview</text></svg>')],
-  ["static-sites/fil_site/index.html", Buffer.from("<!doctype html><title>Synthetic site</title><link rel=stylesheet href=assets/app.css>")],
+  [
+    "scenes/fil_canvas.json",
+    Buffer.from(JSON.stringify({ kind: "excalidraw", version: 2, elements: ["synthetic-shape"] })),
+  ],
+  [
+    "committed/fil_canvas/s2.json",
+    Buffer.from(JSON.stringify({ kind: "excalidraw", version: 2, elements: ["synthetic-shape"] })),
+  ],
+  [
+    "thumbs/fil_canvas.svg",
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-canvas-preview</text></svg>',
+    ),
+  ],
+  [
+    "scenes/fil_board.json",
+    Buffer.from(JSON.stringify({ kind: "drawio", version: 1, diagram: "synthetic" })),
+  ],
+  [
+    "thumbs/fil_board.svg",
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-board-preview</text></svg>',
+    ),
+  ],
+  [
+    "scenes/fil_site.json",
+    Buffer.from(
+      JSON.stringify({
+        kind: "static-site",
+        version: 4,
+        assets: ["index.html", "assets/app.css", "assets/logo.svg"],
+      }),
+    ),
+  ],
+  [
+    "thumbs/fil_site.svg",
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-site-preview</text></svg>',
+    ),
+  ],
+  [
+    "static-sites/fil_site/index.html",
+    Buffer.from(
+      "<!doctype html><title>Synthetic site</title><link rel=stylesheet href=assets/app.css>",
+    ),
+  ],
   ["static-sites/fil_site/assets/app.css", Buffer.from("body{color:#123456}")],
-  ["static-sites/fil_site/assets/logo.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>')],
+  [
+    "static-sites/fil_site/assets/logo.svg",
+    Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>'),
+  ],
   ["scenes/fil_generic.json", Buffer.from("synthetic-generic-upload")],
   ["scenes/fil_trashed.json", Buffer.from("synthetic-trashed-note")],
-  ["thumbs/fil_trashed.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-trashed-preview</text></svg>')],
+  [
+    "thumbs/fil_trashed.svg",
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-trashed-preview</text></svg>',
+    ),
+  ],
   ["scenes/fil_member.json", Buffer.from("synthetic-member-note")],
   ["scenes/fil_suspended.json", Buffer.from("synthetic-suspended-member-note")],
   ["scenes/fil_deletion.json", Buffer.from("synthetic-pending-deletion-note")],
@@ -791,8 +1182,14 @@ async function inventory(db, r2) {
       objects: manifest.objects,
     },
     trash: {
-      files: files.filter((r) => r.deleted_at !== null).map((r) => r.id).sort(),
-      folders: folders.filter((r) => r.deleted_at !== null).map((r) => r.id).sort(),
+      files: files
+        .filter((r) => r.deleted_at !== null)
+        .map((r) => r.id)
+        .sort(),
+      folders: folders
+        .filter((r) => r.deleted_at !== null)
+        .map((r) => r.id)
+        .sort(),
     },
     identity: {
       admins: (tableSnapshot(db, "users") ?? []).filter((u) => u.is_admin === 1).map((u) => u.id),
@@ -875,13 +1272,6 @@ function selfHostedEnv(db) {
   };
 }
 
-function cloneDatabase(sourceFile, destFile) {
-  const src = new LocalD1(sourceFile);
-  src.backupTo(destFile);
-  src.close();
-  return new LocalD1(destFile);
-}
-
 // Restore expansion-only column values that the seeded pre-migration rows
 // would have carried in a real upgraded workspace.
 function finishExpansion(db) {
@@ -906,9 +1296,20 @@ function coreRowSnapshot(db, table, columns) {
 }
 
 const CORE_FILE_COLUMNS = [
-  "id", "owner", "folder_id", "name", "kind", "version", "size_bytes",
-  "has_thumb", "thumb_updated_at", "created_at", "updated_at",
-  "deleted_at", "trashed_via", "starred_at",
+  "id",
+  "owner",
+  "folder_id",
+  "name",
+  "kind",
+  "version",
+  "size_bytes",
+  "has_thumb",
+  "thumb_updated_at",
+  "created_at",
+  "updated_at",
+  "deleted_at",
+  "trashed_via",
+  "starred_at",
 ];
 
 async function restoreR2FromManifest(manifest, destDir) {
@@ -927,7 +1328,8 @@ async function main() {
   const args = process.argv.slice(2);
   const evidenceIdx = args.indexOf("--evidence");
   const evidenceDir = evidenceIdx >= 0 ? path.resolve(args[evidenceIdx + 1] ?? "") : null;
-  if (evidenceIdx >= 0 && !args[evidenceIdx + 1]) throw new Error("--evidence requires a directory");
+  if (evidenceIdx >= 0 && !args[evidenceIdx + 1])
+    throw new Error("--evidence requires a directory");
   for (const forbidden of FORBIDDEN_ENV) {
     if (process.env[forbidden]) throw new Error(`refusing to run with ${forbidden} set`);
   }
@@ -944,7 +1346,16 @@ async function main() {
     opened.push(db);
     return db;
   };
-  const cleanup = () => {
+  const cloneDatabase = async (sourceFile, destFile) => {
+    const src = new LocalD1(sourceFile);
+    try {
+      await src.backupTo(destFile);
+    } finally {
+      src.close();
+    }
+    return open(destFile);
+  };
+  const cleanup = async () => {
     for (const db of opened.splice(0)) {
       try {
         db.close();
@@ -953,11 +1364,10 @@ async function main() {
       }
     }
     try {
-      rmSync(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-    } catch {
-      // Windows may still hold a handle briefly
+      await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    } finally {
+      globalThis.fetch = nativeFetch;
     }
-    globalThis.fetch = nativeFetch;
   };
 
   const realFiles = [
@@ -973,8 +1383,14 @@ async function main() {
 
   try {
     setPhase("preflight");
-    check("local-only environment has no Cloudflare credentials", FORBIDDEN_ENV.every((k) => !process.env[k]));
-    check("no root .dev.vars or production secrets are read", !existsSync(path.join(ROOT, ".dev.vars")));
+    check(
+      "local-only environment has no Cloudflare credentials",
+      FORBIDDEN_ENV.every((k) => !process.env[k]),
+    );
+    check(
+      "no root .dev.vars or production secrets are read",
+      !existsSync(path.join(ROOT, ".dev.vars")),
+    );
     check("real SQL migrations and Worker identity logic are present", realFiles.length >= 20);
 
     // Import real Worker TypeScript modules after the module hook is active.
@@ -998,7 +1414,9 @@ async function main() {
     const freshConfig = deployment.resolveDeploymentConfig(freshEnv);
     check(
       "fresh self-hosted install applies all real migrations and allows local auth",
-      freshConfig.ok && freshConfig.config.mode === "self-hosted" && deployment.localAuthAllowed(freshEnv),
+      freshConfig.ok &&
+        freshConfig.config.mode === "self-hosted" &&
+        deployment.localAuthAllowed(freshEnv),
       `${migrationFiles().length} migrations`,
     );
     check(
@@ -1014,7 +1432,7 @@ async function main() {
     mkdirSync(path.dirname(liveD1File), { recursive: true });
     const liveD1 = open(liveD1File);
     const liveR2 = new LocalR2(liveR2Dir);
-    const seeded = await seedPreMigration(liveD1, liveR2);
+    await seedPreMigration(liveD1, liveR2);
     const preInv = await inventory(liveD1, liveR2);
     check(
       "seeded pre-migration workspace contains all content types, nested folders, previews, images, assets, tags and Trash",
@@ -1052,7 +1470,7 @@ async function main() {
     mkdirSync(backupDir, { recursive: true });
     mkdirSync(restoreDir, { recursive: true });
     const d1BackupFile = path.join(backupDir, "d1-backup.sqlite");
-    liveD1.backupTo(d1BackupFile);
+    await liveD1.backupTo(d1BackupFile);
     R2_BACKUP_OBJECTS = path.join(backupDir, "r2-objects");
     mkdirSync(R2_BACKUP_OBJECTS, { recursive: true });
     const r2BackupManifest = await liveR2.manifest();
@@ -1069,8 +1487,11 @@ async function main() {
     );
 
     const restoredD1File = path.join(restoreDir, "d1-restored.sqlite");
-    const restoredD1 = cloneDatabase(d1BackupFile, restoredD1File);
-    const restoredR2 = await restoreR2FromManifest(r2BackupManifest, path.join(restoreDir, "r2-restored"));
+    const restoredD1 = await cloneDatabase(d1BackupFile, restoredD1File);
+    const restoredR2 = await restoreR2FromManifest(
+      r2BackupManifest,
+      path.join(restoreDir, "r2-restored"),
+    );
     const restoredInv = await inventory(restoredD1, restoredR2);
     const baselineCompare = compareInventories(preInv, restoredInv);
     check(
@@ -1096,14 +1517,17 @@ async function main() {
     const expandedInv = await inventory(liveD1, liveR2);
     check(
       "real schema expansion migrations applied after backup",
-      expansion.length > 0 && expandedInv.tables.hosted_identities?.count === 0 &&
+      expansion.length > 0 &&
+        expandedInv.tables.hosted_identities?.count === 0 &&
         expandedInv.tables.hosted_publications?.count === 0,
       `${expansion.length} files, ${expansionStatements} statements`,
     );
     check(
       "legacy write share downgraded to read-only without changing token, target, expiry or download policy",
       (() => {
-        const share = tableSnapshot(liveD1, "shares").find((s) => s.token === "tok_direct_note_write_legacy");
+        const share = tableSnapshot(liveD1, "shares").find(
+          (s) => s.token === "tok_direct_note_write_legacy",
+        );
         const before = FIXTURE.shares.find((s) => s.token === "tok_direct_note_write_legacy");
         return (
           share?.permission === "read" &&
@@ -1162,11 +1586,20 @@ async function main() {
       config.ok && config.config.mode === "hosted" && config.config.registrationEnabled === false,
       `${config.ok ? config.config.hostedDomain : "invalid"}`,
     );
-    check("legacy password login is rejected at the hosted API", (await auth.loginWithPassword(env, "owner@synthetic.invalid", "any-password")).reason === "hosted_mode");
+    check(
+      "legacy password login is rejected at the hosted API",
+      (await auth.loginWithPassword(env, "owner@synthetic.invalid", "any-password")).reason ===
+        "hosted_mode",
+    );
     check("local auth is disallowed in hosted mode", deployment.localAuthAllowed(env) === false);
     const legacyCookie = `inkwell_session=${OWNER_LEGACY_ID}.${FUTURE}.synthetic-signature`;
-    const legacyCookieRequest = new Request(`${REHEARSAL_DOMAIN}/api/me`, { headers: { cookie: legacyCookie } });
-    check("old local session cookie is ignored on hosted requests", (await auth.validateSession(legacyCookieRequest, env)) === null);
+    const legacyCookieRequest = new Request(`${REHEARSAL_DOMAIN}/api/me`, {
+      headers: { cookie: legacyCookie },
+    });
+    check(
+      "old local session cookie is ignored on hosted requests",
+      (await auth.validateSession(legacyCookieRequest, env)) === null,
+    );
 
     const beforeMigration = await inventory(liveD1, liveR2);
     const first = await identity.linkHostedOwnerIdentity(env, {
@@ -1188,9 +1621,13 @@ async function main() {
     );
     check(
       "second migration run is idempotent with no duplicate rows or objects",
-      second.ok && second.userId === OWNER_LEGACY_ID && second.created === false &&
-        afterFirst.tables.hosted_identities.digest === afterSecond.tables.hosted_identities.digest &&
-        afterFirst.tables.hosted_reserved_names.digest === afterSecond.tables.hosted_reserved_names.digest,
+      second.ok &&
+        second.userId === OWNER_LEGACY_ID &&
+        second.created === false &&
+        afterFirst.tables.hosted_identities.digest ===
+          afterSecond.tables.hosted_identities.digest &&
+        afterFirst.tables.hosted_reserved_names.digest ===
+          afterSecond.tables.hosted_reserved_names.digest,
       JSON.stringify(second),
     );
     const allowedIdentityTables = ["hosted_identities", "hosted_reserved_names"];
@@ -1218,14 +1655,17 @@ async function main() {
       "existing valid direct and inherited links remain readable without edits and never grant write",
       validReads.length === 8 &&
         validReads.every((r) => r.readable && !r.writePermission) &&
-        afterSecond.expectedReads.find((r) => r.tokenLabel === "tok_direct_note_write_legacy")?.downloadable === true &&
-        afterSecond.expectedReads.find((r) => r.tokenLabel === "tok_direct_note_read_nodl")?.downloadable === false,
+        afterSecond.expectedReads.find((r) => r.tokenLabel === "tok_direct_note_write_legacy")
+          ?.downloadable === true &&
+        afterSecond.expectedReads.find((r) => r.tokenLabel === "tok_direct_note_read_nodl")
+          ?.downloadable === false,
       `${validReads.length} valid links`,
     );
     check(
       "expired, revoked and Trash-target links stay unreadable (no lifetime extension or revival)",
       ["tok_expired", "tok_revoked", "tok_trashed_target"].every(
-        (token) => afterSecond.expectedReads.find((r) => r.tokenLabel === token)?.readable === false,
+        (token) =>
+          afterSecond.expectedReads.find((r) => r.tokenLabel === token)?.readable === false,
       ),
     );
     check(
@@ -1235,25 +1675,36 @@ async function main() {
     );
     check(
       "Owner username is reserved to the original user and original R2 keys are unchanged",
-      afterSecond.identity.reservedNames.some((r) => r.name === RESERVED_NAME && r.user_id === OWNER_LEGACY_ID) &&
-        afterSecond.r2.digest === beforeMigration.r2.digest,
+      afterSecond.identity.reservedNames.some(
+        (r) => r.name === RESERVED_NAME && r.user_id === OWNER_LEGACY_ID,
+      ) && afterSecond.r2.digest === beforeMigration.r2.digest,
     );
 
     // ── Phase 6: ambiguous and mismatched Owner fail safely ────────
     setPhase("identity-failures");
-    const mismatchDb = cloneDatabase(liveD1File, path.join(workspace, "mismatch.sqlite"));
+    const mismatchDb = await cloneDatabase(liveD1File, path.join(workspace, "mismatch.sqlite"));
     const mismatchEnv = hostedEnv(mismatchDb);
     const mismatch = await identity.linkHostedOwnerIdentity(mismatchEnv, {
       clerkUserId: "user_other",
       githubId: "9999",
       githubLogin: "not-owner",
     });
-    check("mismatched GitHub provider ID fails safely", !mismatch.ok && mismatch.reason === "owner_mismatch", JSON.stringify(mismatch));
+    check(
+      "mismatched GitHub provider ID fails safely",
+      !mismatch.ok && mismatch.reason === "owner_mismatch",
+      JSON.stringify(mismatch),
+    );
 
-    const ambiguousDb = cloneDatabase(liveD1File, path.join(workspace, "ambiguous.sqlite"));
+    const ambiguousDb = await cloneDatabase(liveD1File, path.join(workspace, "ambiguous.sqlite"));
     ambiguousDb.rawRun(
       "INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, NULL)",
-      "usr_second_admin", "second@synthetic.invalid", "synthetic", "Second", "Admin", NOW, NOW,
+      "usr_second_admin",
+      "second@synthetic.invalid",
+      "synthetic",
+      "Second",
+      "Admin",
+      NOW,
+      NOW,
     );
     const beforeAmbiguous = await inventory(ambiguousDb, liveR2);
     const ambiguous = await identity.linkHostedOwnerIdentity(hostedEnv(ambiguousDb), {
@@ -1264,44 +1715,66 @@ async function main() {
     const afterAmbiguous = await inventory(ambiguousDb, liveR2);
     check(
       "ambiguous Owner (two admins) fails safely with no writes",
-      !ambiguous.ok && ambiguous.reason === "ambiguous_owner" &&
-        beforeAmbiguous.tables.hosted_identities.digest === afterAmbiguous.tables.hosted_identities.digest,
+      !ambiguous.ok &&
+        ambiguous.reason === "ambiguous_owner" &&
+        beforeAmbiguous.tables.hosted_identities.digest ===
+          afterAmbiguous.tables.hosted_identities.digest,
       JSON.stringify(ambiguous),
     );
 
-    const openRegDb = cloneDatabase(liveD1File, path.join(workspace, "registration-open.sqlite"));
-    const openReg = await identity.linkHostedOwnerIdentity(hostedEnv(openRegDb, { REGISTRATION_ENABLED: "true" }), {
-      clerkUserId: "user_new",
-      githubId: OWNER_GITHUB_ID,
-      githubLogin: RESERVED_NAME,
-    });
-    check("open registration fails closed for Owner linking", !openReg.ok && openReg.reason === "registration_open", JSON.stringify(openReg));
+    const openRegDb = await cloneDatabase(
+      liveD1File,
+      path.join(workspace, "registration-open.sqlite"),
+    );
+    const openReg = await identity.linkHostedOwnerIdentity(
+      hostedEnv(openRegDb, { REGISTRATION_ENABLED: "true" }),
+      {
+        clerkUserId: "user_new",
+        githubId: OWNER_GITHUB_ID,
+        githubLogin: RESERVED_NAME,
+      },
+    );
+    check(
+      "open registration fails closed for Owner linking",
+      !openReg.ok && openReg.reason === "registration_open",
+      JSON.stringify(openReg),
+    );
 
-    const collisionDb = cloneDatabase(liveD1File, path.join(workspace, "collision.sqlite"));
+    const collisionDb = await cloneDatabase(liveD1File, path.join(workspace, "collision.sqlite"));
     collisionDb.rawRun("DELETE FROM hosted_identities");
     collisionDb.rawRun(
       "UPDATE hosted_reserved_names SET user_id = ? WHERE name = ?",
-      "usr_member_active", RESERVED_NAME,
+      "usr_member_active",
+      RESERVED_NAME,
     );
     const collision = await identity.linkHostedOwnerIdentity(hostedEnv(collisionDb), {
       clerkUserId: OWNER_CLERK_USER_ID,
       githubId: OWNER_GITHUB_ID,
       githubLogin: RESERVED_NAME,
     });
-    check("reserved-name collision aborts without linking an identity", !collision.ok && collision.reason === "collision", JSON.stringify(collision));
+    check(
+      "reserved-name collision aborts without linking an identity",
+      !collision.ok && collision.reason === "collision",
+      JSON.stringify(collision),
+    );
 
     // ── Phase 7: interrupted migration and recovery ────────────────
     setPhase("interrupted-migration");
     const interruptedFile = path.join(workspace, "interrupted.sqlite");
     copyFileSync(d1BackupFile, interruptedFile);
-    let interruptedD1 = open(interruptedFile);
+    const interruptedD1 = open(interruptedFile);
     for (const name of expansion) applyMigration(interruptedD1, name);
     finishExpansion(interruptedD1);
     // Crash inside a transaction: no partial rows survive.
     interruptedD1.rawRun("BEGIN");
     interruptedD1.rawRun(
       "INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-      OWNER_LEGACY_ID, OWNER_CLERK_USER_ID, OWNER_GITHUB_ID, RESERVED_NAME, NOW, NOW,
+      OWNER_LEGACY_ID,
+      OWNER_CLERK_USER_ID,
+      OWNER_GITHUB_ID,
+      RESERVED_NAME,
+      NOW,
+      NOW,
     );
     interruptedD1.rawRun("ROLLBACK");
     check(
@@ -1314,7 +1787,11 @@ async function main() {
       githubId: OWNER_GITHUB_ID,
       githubLogin: RESERVED_NAME,
     });
-    check("re-running migration after crash completes cleanly", afterCrash.ok && afterCrash.created === true, JSON.stringify(afterCrash));
+    check(
+      "re-running migration after crash completes cleanly",
+      afterCrash.ok && afterCrash.created === true,
+      JSON.stringify(afterCrash),
+    );
 
     // Partial non-transactional write: identity exists, reservation missing.
     const partialFile = path.join(workspace, "partial.sqlite");
@@ -1324,7 +1801,12 @@ async function main() {
     finishExpansion(partialD1);
     partialD1.rawRun(
       "INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-      OWNER_LEGACY_ID, OWNER_CLERK_USER_ID, OWNER_GITHUB_ID, RESERVED_NAME, NOW, NOW,
+      OWNER_LEGACY_ID,
+      OWNER_CLERK_USER_ID,
+      OWNER_GITHUB_ID,
+      RESERVED_NAME,
+      NOW,
+      NOW,
     );
     const partialRecover = await identity.linkHostedOwnerIdentity(hostedEnv(partialD1), {
       clerkUserId: OWNER_CLERK_USER_ID,
@@ -1333,8 +1815,11 @@ async function main() {
     });
     check(
       "interrupted identity-only write is completed idempotently by re-run",
-      partialRecover.ok && partialRecover.created === false &&
-        (tableSnapshot(partialD1, "hosted_reserved_names") ?? []).some((r) => r.name === RESERVED_NAME && r.user_id === OWNER_LEGACY_ID),
+      partialRecover.ok &&
+        partialRecover.created === false &&
+        (tableSnapshot(partialD1, "hosted_reserved_names") ?? []).some(
+          (r) => r.name === RESERVED_NAME && r.user_id === OWNER_LEGACY_ID,
+        ),
       JSON.stringify(partialRecover),
     );
 
@@ -1342,11 +1827,22 @@ async function main() {
     setPhase("failed-release");
     const beforeRollback = await inventory(liveD1, liveR2);
     // A Worker rollback is a code/config promotion only: D1 and R2 stay intact.
-    const oldDeployConfig = deployment.resolveDeploymentConfig({ DEPLOYMENT_MODE: "self-hosted" });
+    const rollbackEnv = hostedEnv(liveD1);
+    const oldDeployConfig = deployment.resolveDeploymentConfig(rollbackEnv);
+    const passwordAttempt = await auth.loginWithPassword(
+      rollbackEnv,
+      "owner@synthetic.invalid",
+      "any-password",
+    );
     const afterRollback = await inventory(liveD1, liveR2);
     check(
-      "Worker rollback leaves D1 and R2 data unchanged",
-      oldDeployConfig.ok && compareInventories(beforeRollback, afterRollback).ok,
+      "Simulated hosted rollback keeps registration and local login closed and leaves D1/R2 unchanged",
+      oldDeployConfig.ok &&
+        oldDeployConfig.config.mode === "hosted" &&
+        !oldDeployConfig.config.registrationEnabled &&
+        !deployment.localAuthAllowed(rollbackEnv) &&
+        passwordAttempt.reason === "hosted_mode" &&
+        compareInventories(beforeRollback, afterRollback).ok,
     );
     let oldCodeReadable = true;
     for (const query of oldReads) {
@@ -1356,12 +1852,21 @@ async function main() {
         oldCodeReadable = false;
       }
     }
-    check("failed release: previous Worker code reads the expanded schema and serves original content", oldCodeReadable);
+    check(
+      "failed release: previous Worker read queries still run against the expanded schema",
+      oldCodeReadable,
+    );
 
     // Independent data recovery from separate backups, without relying on
     // any Worker release or identity link.
-    const recoveryD1 = cloneDatabase(d1BackupFile, path.join(restoreDir, "recovery-d1.sqlite"));
-    const recoveryR2 = await restoreR2FromManifest(r2BackupManifest, path.join(restoreDir, "recovery-r2"));
+    const recoveryD1 = await cloneDatabase(
+      d1BackupFile,
+      path.join(restoreDir, "recovery-d1.sqlite"),
+    );
+    const recoveryR2 = await restoreR2FromManifest(
+      r2BackupManifest,
+      path.join(restoreDir, "recovery-r2"),
+    );
     const recoveryInv = await inventory(recoveryD1, recoveryR2);
     check(
       "data recovery from separate backups succeeds independently of application rollback",
@@ -1379,7 +1884,8 @@ async function main() {
     });
     check(
       "forward fix after recovery restores hosted Owner link without data loss",
-      recoveredRelink.ok && recoveredRelink.userId === OWNER_LEGACY_ID &&
+      recoveredRelink.ok &&
+        recoveredRelink.userId === OWNER_LEGACY_ID &&
         compareInventories(afterSecond, await inventory(recoveryD1, recoveryR2), {
           allowedTableChanges: ["d1_migrations"],
         }).ok,
@@ -1392,14 +1898,32 @@ async function main() {
     liveD1.rawRun(
       `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, has_thumb, thumb_updated_at, created_at, updated_at, committed_key)
        VALUES (?, ?, ?, ?, 'notes', 1, 64, 0, 0, ?, ?, ?)`,
-      newerFileId, OWNER_LEGACY_ID, "fld_nested", "Post-backup note", NOW + 1_000, NOW + 1_000, newerKey,
+      newerFileId,
+      OWNER_LEGACY_ID,
+      "fld_nested",
+      "Post-backup note",
+      NOW + 1_000,
+      NOW + 1_000,
+      newerKey,
     );
-    liveD1.rawRun("UPDATE files SET version = version + 1, updated_at = ? WHERE id = ?", NOW + 2_000, "fil_canvas");
+    liveD1.rawRun(
+      "UPDATE files SET version = version + 1, updated_at = ? WHERE id = ?",
+      NOW + 2_000,
+      "fil_canvas",
+    );
     await liveR2.put(newerKey, Buffer.from("synthetic newer committed blob"));
     const newerShare = {
-      token: "tok_newer_write", owner: OWNER_LEGACY_ID, target_type: "file", target_id: newerFileId,
-      permission: "read", allow_download: 1, label: "Newer write", created_at: NOW + 3_000,
-      expires_at: FUTURE, revoked_at: null, last_accessed_at: null,
+      token: "tok_newer_write",
+      owner: OWNER_LEGACY_ID,
+      target_type: "file",
+      target_id: newerFileId,
+      permission: "read",
+      allow_download: 1,
+      label: "Newer write",
+      created_at: NOW + 3_000,
+      expires_at: FUTURE,
+      revoked_at: null,
+      last_accessed_at: null,
     };
     insertRows(liveD1, "shares", [newerShare]);
     const newerInv = await inventory(liveD1, liveR2);
@@ -1421,8 +1945,14 @@ async function main() {
       (tableSnapshot(damagedD1, "files") ?? []).length === newerInv.tables.files.count - 1 &&
         (await inventory(liveD1, liveR2)).tables.files.digest === newerInv.tables.files.digest,
     );
-    const reconcileD1 = cloneDatabase(d1BackupFile, path.join(restoreDir, "reconcile-d1.sqlite"));
-    const reconcileR2 = await restoreR2FromManifest(r2BackupManifest, path.join(restoreDir, "reconcile-r2"));
+    const reconcileD1 = await cloneDatabase(
+      d1BackupFile,
+      path.join(restoreDir, "reconcile-d1.sqlite"),
+    );
+    const reconcileR2 = await restoreR2FromManifest(
+      r2BackupManifest,
+      path.join(restoreDir, "reconcile-r2"),
+    );
     for (const name of expansion) applyMigration(reconcileD1, name);
     finishExpansion(reconcileD1);
     const reconcileRelink = await identity.linkHostedOwnerIdentity(hostedEnv(reconcileD1), {
@@ -1430,14 +1960,27 @@ async function main() {
       githubId: OWNER_GITHUB_ID,
       githubLogin: RESERVED_NAME,
     });
-    check("isolated recovery re-applies the Owner binding via real migration logic", reconcileRelink.ok);
+    check(
+      "isolated recovery re-applies the Owner binding via real migration logic",
+      reconcileRelink.ok,
+    );
     insertRows(reconcileD1, "shares", [newerShare]);
     reconcileD1.rawRun(
       `INSERT INTO files (id, owner, folder_id, name, kind, version, size_bytes, has_thumb, thumb_updated_at, created_at, updated_at, committed_key)
        VALUES (?, ?, ?, ?, 'notes', 1, 64, 0, 0, ?, ?, ?)`,
-      newerFileId, OWNER_LEGACY_ID, "fld_nested", "Post-backup note", NOW + 1_000, NOW + 1_000, newerKey,
+      newerFileId,
+      OWNER_LEGACY_ID,
+      "fld_nested",
+      "Post-backup note",
+      NOW + 1_000,
+      NOW + 1_000,
+      newerKey,
     );
-    reconcileD1.rawRun("UPDATE files SET version = 3, updated_at = ? WHERE id = ?", NOW + 2_000, "fil_canvas");
+    reconcileD1.rawRun(
+      "UPDATE files SET version = 3, updated_at = ? WHERE id = ?",
+      NOW + 2_000,
+      "fil_canvas",
+    );
     await reconcileR2.put(newerKey, (await liveR2.get(newerKey)).body);
     const reconciled = await inventory(reconcileD1, reconcileR2);
     check(
@@ -1455,24 +1998,60 @@ async function main() {
     const statusD1 = clonedFrom(liveD1File, path.join(workspace, "status.sqlite"), open);
     // Hosted members carry verified Clerk/GitHub identity links.
     insertRows(statusD1, "hosted_identities", [
-      { user_id: "usr_member_active", clerk_user_id: "user_MemberActive", github_id: "2403", github_login: "active-case", created_at: NOW, updated_at: NOW },
-      { user_id: "usr_member_suspend", clerk_user_id: "user_MemberSuspend", github_id: "2401", github_login: "suspend-case", created_at: NOW, updated_at: NOW },
-      { user_id: "usr_member_delete", clerk_user_id: "user_MemberDelete", github_id: "2402", github_login: "delete-case", created_at: NOW, updated_at: NOW },
+      {
+        user_id: "usr_member_active",
+        clerk_user_id: "user_MemberActive",
+        github_id: "2403",
+        github_login: "active-case",
+        created_at: NOW,
+        updated_at: NOW,
+      },
+      {
+        user_id: "usr_member_suspend",
+        clerk_user_id: "user_MemberSuspend",
+        github_id: "2401",
+        github_login: "suspend-case",
+        created_at: NOW,
+        updated_at: NOW,
+      },
+      {
+        user_id: "usr_member_delete",
+        clerk_user_id: "user_MemberDelete",
+        github_id: "2402",
+        github_login: "delete-case",
+        created_at: NOW,
+        updated_at: NOW,
+      },
     ]);
     const statusEnv = hostedEnv(statusD1);
-    check("active Owner account passes hosted account check", await account.hostedAccountIsActive(statusEnv, OWNER_LEGACY_ID));
-    check("active member account passes hosted account check", await account.hostedAccountIsActive(statusEnv, "usr_member_active"));
+    check(
+      "active Owner account passes hosted account check",
+      await account.hostedAccountIsActive(statusEnv, OWNER_LEGACY_ID),
+    );
+    check(
+      "active member account passes hosted account check",
+      await account.hostedAccountIsActive(statusEnv, "usr_member_active"),
+    );
 
     statusD1.rawRun("UPDATE users SET disabled = 1 WHERE id = ?", "usr_member_suspend");
-    check("suspended member fails hosted account check immediately", !(await account.hostedAccountIsActive(statusEnv, "usr_member_suspend")));
+    check(
+      "suspended member fails hosted account check immediately",
+      !(await account.hostedAccountIsActive(statusEnv, "usr_member_suspend")),
+    );
     const suspendedInv = await inventory(statusD1, liveR2);
     check(
       "suspension withdraws member share access immediately",
-      suspendedInv.expectedReads.find((r) => r.tokenLabel === "tok_suspended_member")?.readable === false &&
-        suspendedInv.expectedReads.filter((r) => r.readable).length === newerInv.expectedReads.filter((r) => r.readable).length - 1,
+      suspendedInv.expectedReads.find((r) => r.tokenLabel === "tok_suspended_member")?.readable ===
+        false &&
+        suspendedInv.expectedReads.filter((r) => r.readable).length ===
+          newerInv.expectedReads.filter((r) => r.readable).length - 1,
     );
 
-    const deletion = await account.requestHostedAccountDeletion(statusEnv, "usr_member_delete", NOW + 10_000);
+    const deletion = await account.requestHostedAccountDeletion(
+      statusEnv,
+      "usr_member_delete",
+      NOW + 10_000,
+    );
     const pendingState = await account.hostedAccountDeletion(statusEnv, "usr_member_delete");
     check(
       "pending deletion sets a 30-day recovery deadline and immediately blocks access",
@@ -1483,21 +2062,31 @@ async function main() {
     const pendingInv = await inventory(statusD1, liveR2);
     check(
       "pending deletion withdraws share access without deleting R2 objects",
-      pendingInv.expectedReads.find((r) => r.tokenLabel === "tok_deletion_member")?.readable === false &&
-        pendingInv.expectedReads.filter((r) => r.readable).length === suspendedInv.expectedReads.filter((r) => r.readable).length - 1 &&
+      pendingInv.expectedReads.find((r) => r.tokenLabel === "tok_deletion_member")?.readable ===
+        false &&
+        pendingInv.expectedReads.filter((r) => r.readable).length ===
+          suspendedInv.expectedReads.filter((r) => r.readable).length - 1 &&
         pendingInv.r2.digest === suspendedInv.r2.digest &&
         pendingInv.publications.count === 0,
     );
     await account.recoverHostedAccount(statusEnv, "usr_member_delete", deletion.recoveryDeadline);
     check(
       "same verified identity can recover at the inclusive deadline",
-      await account.hostedAccountIsActive(statusEnv, "usr_member_delete") &&
+      (await account.hostedAccountIsActive(statusEnv, "usr_member_delete")) &&
         (await account.hostedAccountDeletion(statusEnv, "usr_member_delete")) === null,
     );
-    const expiredRecovery = await account.requestHostedAccountDeletion(statusEnv, "usr_member_delete", NOW + 20_000);
+    const expiredRecovery = await account.requestHostedAccountDeletion(
+      statusEnv,
+      "usr_member_delete",
+      NOW + 20_000,
+    );
     let lateRecoveryBlocked = false;
     try {
-      await account.recoverHostedAccount(statusEnv, "usr_member_delete", expiredRecovery.recoveryDeadline + 1);
+      await account.recoverHostedAccount(
+        statusEnv,
+        "usr_member_delete",
+        expiredRecovery.recoveryDeadline + 1,
+      );
     } catch (error) {
       lateRecoveryBlocked = error?.message === "recovery_expired";
     }
@@ -1511,16 +2100,45 @@ async function main() {
     check("Owner cannot request self-deletion", ownerProtected);
 
     // No local auth fallback, new registrations or legacy edits in hosted mode.
-    const postAuth = await auth.loginWithPassword(statusEnv, "member.suspend@synthetic.invalid", "any-password");
-    check("hosted password login fails closed for suspended member", !postAuth.ok && postAuth.reason === "hosted_mode");
-    const invite = await auth.loginWithPassword(statusEnv, "owner@synthetic.invalid", "any-password");
-    check("hosted password/invite endpoints cannot establish a session", !invite.ok && invite.reason === "hosted_mode");
-    check("hosted registration remains closed", !(await identity.linkHostedOwnerIdentity(hostedEnv(statusD1, { REGISTRATION_ENABLED: "true" }), {
-      clerkUserId: "user_stranger", githubId: "123456", githubLogin: "stranger",
-    })).ok);
-    check("no legacy write grants remain in any D1 resource", ["liveD1", "statusD1"].every((label) =>
-      (tableSnapshot(label === "liveD1" ? liveD1 : statusD1, "shares") ?? []).every((s) => s.permission === "read"),
-    ));
+    const postAuth = await auth.loginWithPassword(
+      statusEnv,
+      "member.suspend@synthetic.invalid",
+      "any-password",
+    );
+    check(
+      "hosted password login fails closed for suspended member",
+      !postAuth.ok && postAuth.reason === "hosted_mode",
+    );
+    const invite = await auth.loginWithPassword(
+      statusEnv,
+      "owner@synthetic.invalid",
+      "any-password",
+    );
+    check(
+      "hosted password/invite endpoints cannot establish a session",
+      !invite.ok && invite.reason === "hosted_mode",
+    );
+    check(
+      "hosted registration remains closed",
+      !(
+        await identity.linkHostedOwnerIdentity(
+          hostedEnv(statusD1, { REGISTRATION_ENABLED: "true" }),
+          {
+            clerkUserId: "user_stranger",
+            githubId: "123456",
+            githubLogin: "stranger",
+          },
+        )
+      ).ok,
+    );
+    check(
+      "no legacy write grants remain in any D1 resource",
+      ["liveD1", "statusD1"].every((label) =>
+        (tableSnapshot(label === "liveD1" ? liveD1 : statusD1, "shares") ?? []).every(
+          (s) => s.permission === "read",
+        ),
+      ),
+    );
 
     // ── Phase 11: evidence and go/no-go ────────────────────────────
     setPhase("evidence");
@@ -1538,7 +2156,11 @@ async function main() {
       "Post-backup writes survive isolated restore and reconciliation",
       "Suspension and pending deletion withdraw access; recovery works at the inclusive deadline only",
       "Local password/invite fallback and legacy session cookies fail closed in hosted mode",
-    ].map((item) => ({ item, scope: "local rehearsal", status: failed.length === 0 ? "PASS" : "BLOCKED" }));
+    ].map((item) => ({
+      item,
+      scope: "local rehearsal",
+      status: failed.length === 0 ? "PASS" : "BLOCKED",
+    }));
     const operatorGates = [
       "Confirm exact production Worker, domain, Clerk app, GitHub OAuth callback, D1 database and R2 bucket",
       "Record release version, bindings, config and site signing secret in a private change record",
@@ -1574,12 +2196,23 @@ async function main() {
         backupRestore: baselineCompare,
         doubleMigration: doubleCompare,
         expectedReadsUnchanged:
-          digestOf(preInv.expectedReads.map((r) => ({ tokenLabel: r.tokenLabel, readable: r.readable }))) ===
-          digestOf(afterSecond.expectedReads.map((r) => ({ tokenLabel: r.tokenLabel, readable: r.readable }))),
+          digestOf(
+            preInv.expectedReads.map((r) => ({ tokenLabel: r.tokenLabel, readable: r.readable })),
+          ) ===
+          digestOf(
+            afterSecond.expectedReads.map((r) => ({
+              tokenLabel: r.tokenLabel,
+              readable: r.readable,
+            })),
+          ),
       },
       checks,
       goNoGo,
-      summary: { total: checks.length, passed: checks.length - failed.length, failed: failed.length },
+      summary: {
+        total: checks.length,
+        passed: checks.length - failed.length,
+        failed: failed.length,
+      },
       limitations: [
         "No live Cloudflare D1/R2, Wrangler dev, Clerk or GitHub OAuth network calls; heavy HTTP/browser verification is coordinated separately.",
         "No real production data, credentials, backup contents or live share URLs are included.",
@@ -1587,33 +2220,54 @@ async function main() {
       ],
     };
     const evidenceText = JSON.stringify(evidence, null, 2);
-    if (SENSITIVE_PATTERNS.some((pattern) => {
-      pattern.lastIndex = 0;
-      return pattern.test(evidenceText);
-    })) {
+    if (
+      SENSITIVE_PATTERNS.some((pattern) => {
+        pattern.lastIndex = 0;
+        return pattern.test(evidenceText);
+      })
+    ) {
       throw new Error("sanitization check failed: sensitive pattern found in evidence");
     }
     check("sanitized evidence contains no credentials, tokens or real links", true);
-    evidence.summary = { total: checks.length, passed: checks.length - failed.length, failed: checks.filter((c) => !c.pass).length };
+    evidence.summary = {
+      total: checks.length,
+      passed: checks.length - failed.length,
+      failed: checks.filter((c) => !c.pass).length,
+    };
     const finalEvidence = JSON.stringify(evidence, null, 2);
     const finalMarkdown = renderEvidenceMarkdown(evidence);
     if (evidenceDir) {
       mkdirSync(evidenceDir, { recursive: true });
-      writeFileSync(path.join(evidenceDir, "migration-rehearsal-evidence.json"), `${finalEvidence}\n`, "utf8");
-      writeFileSync(path.join(evidenceDir, "migration-rehearsal-evidence.md"), finalMarkdown, "utf8");
+      writeFileSync(
+        path.join(evidenceDir, "migration-rehearsal-evidence.json"),
+        `${finalEvidence}\n`,
+        "utf8",
+      );
+      writeFileSync(
+        path.join(evidenceDir, "migration-rehearsal-evidence.md"),
+        finalMarkdown,
+        "utf8",
+      );
       console.log(`Evidence: ${evidenceDir}`);
     }
-    console.log(`\nMigration rehearsal: ${evidence.summary.passed}/${evidence.summary.total} checks passed`);
+    console.log(
+      `\nMigration rehearsal: ${evidence.summary.passed}/${evidence.summary.total} checks passed`,
+    );
     if (evidence.summary.failed > 0) {
       console.log("Failures:");
-      for (const f of checks.filter((c) => !c.pass)) console.log(`- [${f.phase}] ${f.name} (${f.detail})`);
+      for (const f of checks.filter((c) => !c.pass))
+        console.log(`- [${f.phase}] ${f.name} (${f.detail})`);
       process.exitCode = 1;
     }
   } catch (error) {
-    fail(error?.stack ? `${error.message}\n${error.stack.split(/\r?\n/).slice(1, 4).join(" | ")}` : error);
+    fail(
+      error?.stack
+        ? `${error.message}\n${error.stack.split(/\r?\n/).slice(1, 4).join(" | ")}`
+        : error,
+    );
     process.exitCode = 1;
   } finally {
-    cleanup();
+    await cleanup();
   }
 }
 
@@ -1668,9 +2322,17 @@ function renderEvidenceMarkdown(evidence) {
     "| --- | --- | --- | --- |",
   );
   for (const read of evidence.inventorySummary.expectedShareReads) {
-    lines.push(`| \`${read.tokenLabel}\` | ${read.readable} | ${read.downloadable} | ${read.writePermission} |`);
+    lines.push(
+      `| \`${read.tokenLabel}\` | ${read.readable} | ${read.downloadable} | ${read.writePermission} |`,
+    );
   }
-  lines.push("", "## Checks", "", "| Phase | Check | Result | Detail |", "| --- | --- | --- | --- |");
+  lines.push(
+    "",
+    "## Checks",
+    "",
+    "| Phase | Check | Result | Detail |",
+    "| --- | --- | --- | --- |",
+  );
   for (const c of evidence.checks) {
     lines.push(`| ${c.phase} | ${c.name} | ${c.pass ? "PASS" : "FAIL"} | ${c.detail || "—"} |`);
   }

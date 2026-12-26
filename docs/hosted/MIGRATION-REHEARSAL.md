@@ -14,6 +14,15 @@ node scripts/hosted-migration-rehearsal.mjs
 node scripts/hosted-migration-rehearsal.mjs --evidence docs/hosted/evidence
 ```
 
+The preflight requires a checkout without a root `.dev.vars`. To keep local credentials in place, run the committed revision in a disposable directory from PowerShell.
+
+```powershell
+$clean = New-Item -ItemType Directory (Join-Path $env:TEMP ("notable-rehearsal-" + [guid]::NewGuid()))
+git archive -o "$clean/source.tar" HEAD worker drizzle scripts/hosted-migration-rehearsal.mjs
+tar -xf "$clean/source.tar" -C $clean
+node "$clean/scripts/hosted-migration-rehearsal.mjs"
+```
+
 Expected outcome: `56/56 checks passed` and exit code `0`. Any failed check prints the phase, check name and sanitized detail, sets a non-zero exit code, and marks the local go/no-go gates as `BLOCKED`.
 
 Outputs when `--evidence` is supplied:

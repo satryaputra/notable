@@ -1,6 +1,6 @@
 # Migration rehearsal — sanitized evidence (issue #34)
 
-- Generated: 2026-12-26T15:02:08.012Z
+- Generated: 2026-12-26T15:10:49.785Z
 - Mode: local-only, network disabled, synthetic D1/R2 fixtures, real Drizzle SQL and Worker migration logic
 - Result: **56/56 checks passed**
 
@@ -77,8 +77,8 @@
 | interrupted-migration | interrupted transaction rolls back with zero identity or reservation rows | PASS | — |
 | interrupted-migration | re-running migration after crash completes cleanly | PASS | {"ok":true,"userId":"usr_legacy_owner","created":true} |
 | interrupted-migration | interrupted identity-only write is completed idempotently by re-run | PASS | {"ok":true,"userId":"usr_legacy_owner","created":false} |
-| failed-release | Worker rollback leaves D1 and R2 data unchanged | PASS | — |
-| failed-release | failed release: previous Worker code reads the expanded schema and serves original content | PASS | — |
+| failed-release | Simulated hosted rollback keeps registration and local login closed and leaves D1/R2 unchanged | PASS | — |
+| failed-release | failed release: previous Worker read queries still run against the expanded schema | PASS | — |
 | failed-release | data recovery from separate backups succeeds independently of application rollback | PASS | — |
 | failed-release | forward fix after recovery restores hosted Owner link without data loss | PASS | — |
 | newer-writes | newer writes exist only in the live resource and not in the baseline backup | PASS | — |
