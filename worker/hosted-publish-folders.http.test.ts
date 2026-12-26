@@ -723,6 +723,114 @@ describe("hosted folder publication (T10 T11 T12)", () => {
     expect((await guest("/alice-notes/restored-draft")).status).toBe(200);
   });
 
+  it("confirms conflicting Share grants before restoring a child under a no-download parent", async () => {
+    const folderId = await createFolder("No-download guides");
+    const noteId = await createNote("Shared child", folderId);
+    const created = await hosted(`/api/files/${noteId}/shares`, "user_alice", {
+      method: "POST",
+      body: { allowDownload: true },
+    });
+    expect(created.status).toBe(200);
+    const token = (created.json as { token: string }).token;
+    expect((await guest(`/api/share/${token}?permission=download`)).status).toBe(200);
+
+    const trashed = await hosted(`/api/files/${noteId}`, "user_alice", { method: "DELETE" });
+    expect(trashed.status).toBe(200);
+    expect((await guest(`/api/share/${token}`)).status).toBe(404);
+    expect((await publishFolder(folderId, { allowDownload: false })).status).toBe(200);
+
+    const refused = await hosted("/api/items/restore", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: noteId }] },
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.json).toMatchObject({
+      code: "PUBLICATION_EXPOSURE_CONFIRMATION_REQUIRED",
+      conflicts: [expect.objectContaining({ targetId: noteId, access: "share" })],
+    });
+    expect((await hosted("/api/trash", "user_alice")).body).toContain(noteId);
+    expect((await guest("/alice-notes/shared-child")).status).toBe(404);
+
+    const confirmed = await hosted("/api/items/restore", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: noteId }], confirm: true },
+    });
+    expect(confirmed.status).toBe(200);
+    expect((await guest(`/api/share/${token}`)).status).toBe(404);
+    expect((await guest(`/api/share/${token}?permission=download`)).status).toBe(404);
+    expect((await guest("/alice-notes/shared-child")).status).toBe(200);
+    expect((await guest("/api/public/alice-notes/notes/shared-child/download")).status).toBe(403);
+    expect((await hosted(`/api/files/${noteId}/shares`, "user_alice")).json).toMatchObject({
+      access: "public",
+      tokens: [],
+    });
+
+    // Undo of the restore returns the item to Trash without reviving the
+    // withdrawn link.
+    const undone = await hosted("/api/items/trash", "user_alice", {
+      method: "POST",
+      body: { items: [{ type: "file", id: noteId }] },
+    });
+    expect(undone.status).toBe(200);
+    expect((await guest(`/api/share/${token}`)).status).toBe(404);
+    expect((await guest("/alice-notes/shared-child")).status).toBe(404);
+  });
+
+  it("resolves conflicting Share grants across a bulk restore and trash Undo atomically", async () => {
+    const folderId = await createFolder("Bulk restore guides");
+    const firstId = await createNote("Bulk shared one", folderId);
+    const secondId = await createNote("Bulk shared two", folderId);
+    const tokens: string[] = [];
+    for (const id of [firstId, secondId]) {
+      const created = await hosted(`/api/files/${id}/shares`, "user_alice", {
+        method: "POST",
+        body: { allowDownload: true },
+      });
+      expect(created.status).toBe(200);
+      tokens.push((created.json as { token: string }).token);
+    }
+    const trashed = await hosted("/api/items/trash", "user_alice", {
+      method: "POST",
+      body: {
+        items: [
+          { type: "file", id: firstId },
+          { type: "file", id: secondId },
+        ],
+      },
+    });
+    expect(trashed.status).toBe(200);
+    expect((await publishFolder(folderId, { allowDownload: false })).status).toBe(200);
+
+    // Trash Undo (restore) must prompt once for the whole selection.
+    const items = [
+      { type: "file" as const, id: firstId },
+      { type: "file" as const, id: secondId },
+    ];
+    const refused = await hosted("/api/items/restore", "user_alice", {
+      method: "POST",
+      body: { items },
+    });
+    expect(refused.status).toBe(409);
+    expect((refused.json as { conflicts: unknown[] }).conflicts).toHaveLength(2);
+    expect((await hosted("/api/trash", "user_alice")).body).toContain(firstId);
+    expect((await hosted("/api/trash", "user_alice")).body).toContain(secondId);
+
+    const confirmed = await hosted("/api/items/restore", "user_alice", {
+      method: "POST",
+      body: { items, confirm: true },
+    });
+    expect(confirmed.status).toBe(200);
+    for (const token of tokens) expect((await guest(`/api/share/${token}`)).status).toBe(404);
+    expect((await guest("/alice-notes/bulk-shared-one")).status).toBe(200);
+    expect((await guest("/alice-notes/bulk-shared-two")).status).toBe(200);
+    expect((await guest("/api/public/alice-notes/notes/bulk-shared-one/download")).status).toBe(
+      403,
+    );
+    expect((await guest("/api/public/alice-notes/notes/bulk-shared-two/download")).status).toBe(
+      403,
+    );
+  });
+
   it("rejects restoring ineligible content into a public folder without untrashing it", async () => {
     const folderId = await createFolder("Eligibility after trash");
     const ts = Date.now();
