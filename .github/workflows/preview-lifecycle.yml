@@ -1,0 +1,18 @@
+name: Preview lifecycle (unprivileged)
+
+# Completion wakes the controller on main. It reads current PR state from
+# GitHub and never trusts event data or artifacts from this workflow.
+on:
+  pull_request:
+    types: [closed, converted_to_draft]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: vars.PREVIEW_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Request preview reconciliation"

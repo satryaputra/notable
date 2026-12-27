@@ -2,11 +2,8 @@ name: Manage private previews
 
 on:
   workflow_run:
-    workflows: ["Preview build (unprivileged)"]
+    workflows: ["Preview build (unprivileged)", "Preview lifecycle (unprivileged)"]
     types: [completed]
-  pull_request_target:
-    types: [closed, converted_to_draft]
-    branches: [main]
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
