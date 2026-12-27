@@ -621,7 +621,7 @@ describe("artifact structure, paths and required files", () => {
     }
   });
 
-  it("requires contiguous numbered migrations matching the trusted repository", (t) => {
+  it("requires the exact numbered migrations matching the trusted repository", (t) => {
     const cases = [
       {
         mutate: (dir) => rmSync(path.join(dir, "migrations", "0000_init.sql")),
@@ -745,6 +745,26 @@ describe("staging tree hygiene", () => {
       () => validateArtifact({ artifactDir, trustedRoot, expected: expected(), stagingDir }),
       "unsafe-staging-dir",
     );
+  });
+
+  it("accepts real drawio asset names with spaces and safe punctuation", () => {
+    for (const value of [
+      "drawio/img/lib/allied_telesis/computer_and_terminals/Personal Computer Wireless.svg",
+      "drawio/img/lib/mscae/Azure API for FHIR.svg",
+      "drawio/img/lib/azure2/other/Cloud_Services_(extended_support).svg",
+      "drawio/img/lib/sap/SAP_BTP,_ABAP_environment.svg",
+    ]) {
+      assert.equal(assertSafeRelativePath(value), value);
+    }
+    for (const value of [
+      "drawio/Personal Computer.svg ",
+      "drawio/evil;svg",
+      "drawio/$(whoami).svg",
+      "drawio/file'name.svg",
+      "drawio/..hidden.svg",
+    ]) {
+      assert.throws(() => assertSafeRelativePath(value), /unsafe-path/);
+    }
   });
 
   it("writes sanitized outputs from the CLI without executing artifact code", (t) => {
@@ -891,5 +911,165 @@ describe("staging path ownership and physical overlap", () => {
     assert.deepEqual(readdirSync(stagingDir), []);
     assert.equal(readFileSync(path.join(base, "caller.txt"), "utf8"), "caller-owned");
     assert.deepEqual(collectFiles(artifactDir), artifactFiles);
+  });
+});
+
+describe("real hosted artifact compatibility", () => {
+  const REAL_FIXTURE = process.env.PREVIEW_TEST_ARTIFACT;
+  const REAL_EXPECTED = {
+    repository: "satryaputra/notable",
+    pr_number: 63,
+    head_sha: "b".repeat(40),
+    base_sha: "a".repeat(40),
+    merge_sha: "c".repeat(40),
+    run_id: "1",
+    run_attempt: "1",
+    enabled: "true",
+    eligible: true,
+    trusted: true,
+    workflow_conclusion: "success",
+  };
+  const REAL_STAGED_COUNT = 3875;
+  const REAL_IGNORED_COUNT = 446;
+
+  function assertSanitizedStaging(stagingDir) {
+    const staged = collectFiles(stagingDir);
+    assert.equal(staged.length, REAL_STAGED_COUNT);
+    for (const rel of staged) {
+      assert.equal(rel.endsWith(".map"), false, `source map staged: ${rel}`);
+      assert.equal(
+        !rel.startsWith("worker/") || rel === "worker/index.js",
+        true,
+        `unexpected worker file staged: ${rel}`,
+      );
+      assert.equal(rel.includes("/WEB-INF/"), false, `server file staged: ${rel}`);
+      assert.equal(rel.includes("/META-INF/"), false, `server file staged: ${rel}`);
+      assert.equal(
+        rel.endsWith("INKWELL_DRAWIO_VERSION.txt"),
+        false,
+        `version file staged: ${rel}`,
+      );
+      assert.equal(/secret|client_id|dropbox_client/i.test(rel), false, `secret staged: ${rel}`);
+      assert.equal(/\.(jar|properties|mf)$/i.test(rel), false, `server bundle staged: ${rel}`);
+    }
+    assert.equal(
+      staged.includes(
+        "dist-hosted/drawio/img/lib/allied_telesis/computer_and_terminals/Personal Computer Wireless.svg",
+      ),
+      true,
+    );
+    assert.equal(staged.includes("dist-hosted/drawio/img/LICENSE"), true);
+    assert.equal(staged.includes("dist-hosted/index.html"), true);
+    assert.equal(staged.includes("worker/index.js"), true);
+    assert.equal(staged.includes("migrations/0020_files_committed_blob.sql"), true);
+  }
+
+  it("ignores wrangler dry-run extras in worker/ without staging them", (t) => {
+    const { trustedRoot, artifactDir, stagingDir } = makeFixture(t);
+    write(path.join(artifactDir, "worker", "README.md"), "wrangler build output notes\n");
+    write(path.join(artifactDir, "worker", "index.js.map"), '{"version":3}\n');
+
+    const result = validateArtifact({
+      artifactDir,
+      trustedRoot,
+      expected: expected(),
+      stagingDir,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.stagedFiles.includes("worker/index.js"), true);
+    assert.equal(result.stagedFiles.includes("worker/README.md"), false);
+    assert.equal(result.stagedFiles.includes("worker/index.js.map"), false);
+    assert.equal(result.ignoredFiles.includes("worker/README.md"), true);
+    assert.equal(result.ignoredFiles.includes("worker/index.js.map"), true);
+    assert.equal(collectFiles(stagingDir).includes("worker/README.md"), false);
+    assert.equal(collectFiles(stagingDir).includes("worker/index.js.map"), false);
+  });
+
+  it("accepts numbered migrations with gaps when they match the trusted SQL exactly", (t) => {
+    const { trustedRoot, artifactDir, stagingDir } = makeFixture(t);
+    write(path.join(artifactDir, "migrations", "0009_hosted_quota.sql"), SQL_1);
+    write(path.join(trustedRoot, "drizzle", "0009_hosted_quota.sql"), SQL_1);
+
+    const result = validateArtifact({
+      artifactDir,
+      trustedRoot,
+      expected: expected(),
+      stagingDir,
+    });
+    assert.deepEqual(
+      result.stagedFiles.filter((rel) => rel.startsWith("migrations/")),
+      [
+        "migrations/0000_init.sql",
+        "migrations/0001_scene_kind.sql",
+        "migrations/0009_hosted_quota.sql",
+      ],
+    );
+
+    write(path.join(artifactDir, "migrations", "0009_hosted_quota.sql"), "DROP TABLE files;\n");
+    expectFailure(
+      () => validateArtifact({ artifactDir, trustedRoot, expected: expected(), stagingDir }),
+      "invalid-migrations",
+    );
+  });
+
+  it("stages real hosted extensions, spaces, docs and licenses while rejecting server bundles", (t) => {
+    const { trustedRoot, artifactDir, stagingDir, dist } = makeFixture(t);
+    write(path.join(dist, "drawio", "img", "lib", "Personal Computer Wireless.svg"), "<svg/>");
+    write(path.join(dist, "drawio", "img", "LICENSE"), "Apache-2.0\n");
+    write(path.join(dist, "drawio", "js", "README.md"), "# drawio\n");
+    write(path.join(dist, "drawio", "stencils", "basic.xml"), "<mxlibrary/>");
+    write(path.join(dist, "drawio", "images", "wait.gif"), "GIF89a");
+    write(path.join(dist, "drawio", "WEB-INF", "lib", "servlet.jar"), "PK");
+    write(path.join(dist, "drawio", "WEB-INF", "logging.properties"), "level=INFO\n");
+    write(path.join(dist, "drawio", "META-INF", "MANIFEST.MF"), "Manifest-Version: 1.0\n");
+
+    const result = validateArtifact({
+      artifactDir,
+      trustedRoot,
+      expected: expected(),
+      stagingDir,
+    });
+    const staged = collectFiles(stagingDir);
+    assert.equal(
+      staged.includes("dist-hosted/drawio/img/lib/Personal Computer Wireless.svg"),
+      true,
+    );
+    assert.equal(staged.includes("dist-hosted/drawio/img/LICENSE"), true);
+    assert.equal(staged.includes("dist-hosted/drawio/js/README.md"), true);
+    assert.equal(staged.includes("dist-hosted/drawio/stencils/basic.xml"), true);
+    assert.equal(staged.includes("dist-hosted/drawio/images/wait.gif"), true);
+    assert.equal(staged.includes("dist-hosted/drawio/WEB-INF/lib/servlet.jar"), false);
+    assert.equal(staged.includes("dist-hosted/drawio/WEB-INF/logging.properties"), false);
+    assert.equal(staged.includes("dist-hosted/drawio/META-INF/MANIFEST.MF"), false);
+    assert.equal(result.ignoredFiles.includes("dist-hosted/.assetsignore"), true);
+  });
+
+  it("validates a locally built hosted artifact read-only", { skip: !REAL_FIXTURE }, (t) => {
+    const before = collectFiles(REAL_FIXTURE).map((rel) => {
+      const stat = lstatSync(path.join(REAL_FIXTURE, rel));
+      return `${rel}:${stat.size}:${stat.mtimeMs}`;
+    });
+    const trustedRoot = process.cwd();
+    const stagingDir = mkdtempSync(path.join(tmpdir(), "notable-real-hosted-"));
+    t.after(() => rmSync(stagingDir, { recursive: true, force: true }));
+    const result = validateArtifact({
+      artifactDir: REAL_FIXTURE,
+      trustedRoot,
+      expected: REAL_EXPECTED,
+      stagingDir,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.reason, "valid");
+    assert.equal(result.stagedFiles.length, REAL_STAGED_COUNT);
+    assert.equal(result.ignoredFiles.length, REAL_IGNORED_COUNT);
+    assert.equal(collectFiles(stagingDir).length, REAL_STAGED_COUNT);
+    assertSanitizedStaging(stagingDir);
+    assert.deepEqual(
+      collectFiles(REAL_FIXTURE).map((rel) => {
+        const stat = lstatSync(path.join(REAL_FIXTURE, rel));
+        return `${rel}:${stat.size}:${stat.mtimeMs}`;
+      }),
+      before,
+    );
   });
 });

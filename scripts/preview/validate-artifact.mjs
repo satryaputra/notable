@@ -63,6 +63,7 @@ export const SAFE_STATIC_EXTENSIONS = Object.freeze(
     ".jpg",
     ".js",
     ".json",
+    ".md",
     ".mjs",
     ".otf",
     ".png",
@@ -87,9 +88,11 @@ const MAX_CONFIG_BYTES = 32 * 1024;
 const MAX_WORKER_BYTES = 32 * 1024 * 1024;
 const MIN_WORKER_BYTES = 32;
 const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-const SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9._+-]{0,199}$/;
+// Strictly allowlisted filename characters: draw.io ships names with spaces,
+// commas and parentheses, but never shell metacharacters or whitespace tails.
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9._+(), -]{0,199}$/;
 const NUMBERED_SQL_RE = /^([0-9]{4})_[a-z0-9_]+\.sql$/;
-const BUNDLE_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/;
+const IGNORED_WORKER_FILES = new Set(["worker/README.md", "worker/index.js.map"]);
 
 export class ArtifactValidationError extends Error {
   constructor(reason, detail = "") {
@@ -133,7 +136,8 @@ export function assertSafeRelativePath(value) {
       segment === "." ||
       segment === ".." ||
       segment.startsWith(".") ||
-      !SEGMENT_RE.test(segment)
+      !SAFE_SEGMENT_RE.test(segment) ||
+      /[ .]$/.test(segment)
     ) {
       fail("unsafe-path", value);
     }
@@ -385,14 +389,22 @@ function assertWorkerEntry(artifactDir, files, dirs) {
   if (!files.some((file) => file.rel === BUNDLED_WORKER_ENTRY)) {
     fail("missing-required-file", BUNDLED_WORKER_ENTRY);
   }
+  const ignored = [];
   for (const file of files) {
-    if (
-      file.rel.startsWith("worker/") &&
-      file.rel !== BUNDLED_WORKER_ENTRY &&
-      file.rel !== "worker/wrangler.toml"
-    ) {
-      fail("unexpected-worker-file", file.rel);
+    if (!file.rel.startsWith("worker/") || file.rel === BUNDLED_WORKER_ENTRY) continue;
+    if (file.rel === "worker/wrangler.toml") {
+      ignored.push(file.rel);
+      continue;
     }
+    if (IGNORED_WORKER_FILES.has(file.rel)) {
+      // Wrangler --dry-run emits a README and a source map beside the bundle.
+      // Inspect them as inert text, never stage them.
+      const maxBytes = file.rel.endsWith(".map") ? MAX_WORKER_BYTES : MAX_CONFIG_BYTES;
+      readTextOrFail(file.full, maxBytes, "unexpected-worker-file");
+      ignored.push(file.rel);
+      continue;
+    }
+    fail("unexpected-worker-file", file.rel);
   }
   for (const dir of dirs) {
     if (dir.startsWith("worker/")) fail("unexpected-worker-file", dir);
@@ -403,7 +415,7 @@ function assertWorkerEntry(artifactDir, files, dirs) {
   }
   const content = readFileSync(entry);
   if (content.includes(0)) fail("invalid-worker-entry", BUNDLED_WORKER_ENTRY);
-  return { rel: BUNDLED_WORKER_ENTRY, full: entry };
+  return { rel: BUNDLED_WORKER_ENTRY, full: entry, ignored };
 }
 
 function assertMigrations(files, dirs, trustedMigrations) {
@@ -414,12 +426,14 @@ function assertMigrations(files, dirs, trustedMigrations) {
   }
 
   const staged = [];
+  const ignored = [];
   for (const file of sqlFiles) {
     const rel = file.rel.slice("migrations/".length);
     if (rel.split("/").length !== 1) {
       if (!rel.startsWith("meta/") || !rel.endsWith(".json")) {
         fail("invalid-migrations", file.rel);
       }
+      ignored.push(file.rel);
       continue;
     }
     if (!NUMBERED_SQL_RE.test(rel)) fail("invalid-migrations", file.rel);
@@ -434,16 +448,19 @@ function assertMigrations(files, dirs, trustedMigrations) {
   if (staged.length !== trustedMigrations.size) {
     fail("invalid-migrations", "incomplete migration set");
   }
-  return staged;
+  return { staged, ignored };
 }
 
 function isSafeStaticAsset(rel, publicFiles, publicDirs) {
   const segments = rel.split("/");
   const ext = path.posix.extname(rel);
-  if (!SAFE_STATIC_EXTENSIONS.has(ext)) return false;
+  if (ext === ".map") return false;
+  const isLicense = ext === "" && segments[segments.length - 1] === "LICENSE";
+  if (!isLicense && !SAFE_STATIC_EXTENSIONS.has(ext)) return false;
   for (const segment of segments) {
-    if (!BUNDLE_NAME_RE.test(segment)) return false;
+    if (!SAFE_SEGMENT_RE.test(segment) || /[ .]$/.test(segment)) return false;
   }
+  if (isLicense) return segments[0] === "drawio" && segments.length > 1;
   if (rel === "index.html") return true;
   if (segments.length === 1) return publicFiles.has(rel);
   if (segments[0] === "assets" || segments[0] === "drawio") return true;
@@ -627,7 +644,8 @@ export function validateArtifact({
   const migrations = assertMigrations(files, dirs, trusted.trustedMigrations);
   const assets = assertStaticAssets(files, dirs, trusted);
 
-  const staged = [worker, ...migrations, ...assets.staged];
+  const staged = [worker, ...migrations.staged, ...assets.staged];
+  const ignored = [...worker.ignored, ...migrations.ignored, ...assets.ignored].sort();
   const { target, owned, physicalTarget } = prepareStaging(stagingDir, artifactDir);
   try {
     stageFiles(physicalTarget, staged, copyFile);
@@ -644,7 +662,7 @@ export function validateArtifact({
     stagingDir: target,
     workerConfig,
     stagedFiles: staged.map((file) => file.rel).sort(),
-    ignoredFiles: assets.ignored.sort(),
+    ignoredFiles: ignored,
   };
 }
 
