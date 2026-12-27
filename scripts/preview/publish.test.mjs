@@ -397,7 +397,7 @@ describe("publish preview deployment", () => {
     }
   });
 
-  it("preserves existing D1 and R2 data on redeploy without resetting", async () => {
+  it("refuses to publish unrelated D1 and R2 data without resetting it", async () => {
     const api = makeApi();
     const run = makeRun();
     const options = validOptions({ api, run });
@@ -414,10 +414,7 @@ describe("publish preview deployment", () => {
       );
       const callsBefore = api.calls.length;
 
-      const result = await publish(options);
-      assert.equal(result.ok, true);
-      assert.equal(result.seeded, false);
-      assert.equal(result.reason, "already-seeded");
+      await assert.rejects(publish(options), /Owner identity/);
       assert.deepEqual(
         api.db
           .prepare("SELECT id FROM users ORDER BY id")
@@ -431,7 +428,7 @@ describe("publish preview deployment", () => {
         api.calls.slice(callsBefore).filter((call) => Array.isArray(call.body?.batch)).length,
         0,
       );
-      assert.equal(run.calls.length, 2);
+      assert.equal(run.calls.length, 1);
     } finally {
       api.close();
     }
@@ -649,9 +646,33 @@ describe("publish preview deployment", () => {
 });
 
 import { execFileSync } from "node:child_process";
-import { automate } from "./automation.mjs";
+import { automate, verifyDeployment } from "./automation.mjs";
 import { buildManifest } from "./build-artifact.mjs";
 import { ARTIFACT_ID, BASE, expectedShape, fakeGithub, PR, REPO } from "./github-fixture.mjs";
+
+const versionHost = "abc123ef.notable-preview.satryaputra.com";
+function deployment({ host, bucketName }) {
+  return {
+    env: {
+      DB: { type: "d1", database_id: DATABASE_ID },
+      R2: { type: "r2_bucket", bucket_name: bucketName },
+      PREVIEW_SHA: { text: expectedShape().merge_sha },
+      HOSTED_DOMAIN: { text: `https://${host}` },
+    },
+    urls: [`https://${versionHost}`],
+  };
+}
+
+it("rejects stale deployments, unrelated bindings and unexpected version URLs", () => {
+  const bindings = { ...previewResourceNames(PR), databaseId: DATABASE_ID };
+  const check = (result) => verifyDeployment(result, bindings, expectedShape().merge_sha);
+  for (const key of ["DB", "R2", "PREVIEW_SHA", "HOSTED_DOMAIN"]) {
+    const result = deployment(bindings);
+    delete result.env[key];
+    assert.throws(() => check(result));
+  }
+  assert.throws(() => check({ ...deployment(bindings), urls: ["https://abc123ef.example.org"] }));
+});
 
 it("reconciles a zipped merge build through Access, D1, R2 and a single edited PR comment", async (t) => {
   const gh = fakeGithub();
@@ -698,9 +719,9 @@ it("reconciles a zipped merge build through Access, D1, R2 and a single edited P
   t.mock.method(globalThis, "fetch", async (input, opts) => {
     const u = new URL(input),
       method = opts.method ?? "GET";
-    if (u.hostname === host)
+    if (u.hostname === host || u.hostname === versionHost)
       return Response.redirect(
-        `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${host}`,
+        `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${u.hostname}`,
         302,
       );
     if (u.hostname === "download.invalid") {
@@ -738,6 +759,8 @@ it("reconciles a zipped merge build through Access, D1, R2 and a single edited P
     if (route === "/d1/database") return ok([db]);
     if (route === `/d1/database/${DATABASE_ID}`) return ok(db);
     if (route === `/r2/buckets/${bucketName}`) return ok({ name: bucketName });
+    if (route === `/workers/workers/notable-preview/previews/pr-${PR}/deployments/latest` && worker)
+      return ok(deployment({ host, bucketName }));
     if (route === `/workers/workers/notable-preview/previews/pr-${PR}` && worker)
       return ok({ name: `pr-${PR}` });
     return ok(

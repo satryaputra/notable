@@ -51,9 +51,17 @@ export function stableHostFromInput({ host, pr } = {}) {
   return candidate;
 }
 
+export function isVersionHost(host) {
+  return (
+    typeof host === "string" &&
+    /^[a-f0-9]{8}$/.test(host.split(".")[0]) &&
+    host.slice(8) === `.${PREVIEW_BASE_DOMAIN}`
+  );
+}
+
 export function isAccessLoginRedirect(response, expectedHost) {
   if (!REDIRECT_STATUSES.has(response.status)) return false;
-  if (!STABLE_HOST_PATTERN.test(expectedHost)) return false;
+  if (!STABLE_HOST_PATTERN.test(expectedHost) && !isVersionHost(expectedHost)) return false;
   const location = response.headers.get("location");
   if (!location) return false;
   let url;

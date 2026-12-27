@@ -42,6 +42,7 @@ import { validateMergeSha } from "./build-gate.mjs";
 import { OWNER_REPO } from "./policy.mjs";
 import {
   DEVELOPMENT_CLERK_ISSUER_PATTERN,
+  OWNER_USER_ID,
   previewResourceNames,
   seedPreviewWorkspace,
 } from "./seed.mjs";
@@ -622,8 +623,9 @@ export async function publish({
       migrationConfigPath,
     ]);
 
+    const db = createCloudflareD1Adapter({ api, databaseId: resources.databaseId });
     const seedResult = await seedPreviewWorkspace({
-      db: createCloudflareD1Adapter({ api, databaseId: resources.databaseId }),
+      db,
       bucket: createCloudflareR2Adapter({ api, bucketName: resources.bucketName }),
       prNumber: names.prNumber,
       expectedPrNumber: names.prNumber,
@@ -637,6 +639,15 @@ export async function publish({
       ...(now !== undefined ? { now } : {}),
     });
 
+    // An interrupted seed can leave R2 objects without a committed D1 workspace.
+    const owner = await db
+      .prepare(
+        "SELECT u.id FROM users u JOIN hosted_identities h ON h.user_id = u.id WHERE u.id = ? AND h.clerk_user_id = ? AND h.github_id = ?",
+      )
+      .bind(OWNER_USER_ID, devEnv.CLERK_USER_ID, devEnv.OWNER_GITHUB_ID)
+      .all();
+    if (!owner.success || owner.results.length !== 1 || owner.results[0].id !== OWNER_USER_ID)
+      fail("OWNER_MISSING", "Preview Owner identity is missing or mismatched");
     await beforePublish?.();
     await invokeRun([
       "preview",

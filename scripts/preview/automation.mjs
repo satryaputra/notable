@@ -4,13 +4,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isTrustedAuthor } from "./build-gate.mjs";
-import { createResources } from "./cloud-resources.mjs";
+import { createResources, PREVIEW_WORKER_NAME } from "./cloud-resources.mjs";
 import { reconcile } from "./control.mjs";
 import { sourceForPr } from "./github-source.mjs";
 import { eligibility, MAX_PREVIEWS, OWNER_REPO, occupiesCapacity } from "./policy.mjs";
 import { publish } from "./publish.mjs";
 import { previewResourceNames } from "./seed.mjs";
-import { isAccessLoginRedirect } from "./smoke.mjs";
+import { isAccessLoginRedirect, isVersionHost } from "./smoke.mjs";
 import { validateArtifact } from "./validate-artifact.mjs";
 
 const repo = `https://api.github.com/repos/${OWNER_REPO}`;
@@ -77,6 +77,25 @@ async function download(id, token, dir) {
     },
   );
   return target;
+}
+
+export function verifyDeployment(result, bindings, sha) {
+  const live = result?.env;
+  if (
+    live?.DB?.type !== "d1" ||
+    live.DB.database_id !== bindings.databaseId ||
+    live.R2?.type !== "r2_bucket" ||
+    live.R2.bucket_name !== bindings.bucketName ||
+    live.PREVIEW_SHA?.text !== sha ||
+    live.HOSTED_DOMAIN?.text !== `https://${bindings.host}` ||
+    !Array.isArray(result.urls) ||
+    result.urls.length !== 1
+  )
+    throw Error("Unexpected preview deployment");
+  const url = new URL(result.urls[0]);
+  if (!isVersionHost(url.hostname) || url.href !== `https://${url.hostname}/`)
+    throw Error("Unexpected version origin");
+  return url.hostname;
 }
 
 export async function automate(env, run) {
@@ -216,6 +235,11 @@ export async function automate(env, run) {
           run,
         });
         await access(host);
+        const latest = await cf(
+          "GET",
+          `/workers/workers/${PREVIEW_WORKER_NAME}/previews/pr-${n}/deployments/latest`,
+        );
+        await access(verifyDeployment(latest.result, bindings, build.expected.merge_sha));
         const live = await resources.inspect(n);
         if (
           !live.preview ||
