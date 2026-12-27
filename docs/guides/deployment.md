@@ -98,7 +98,7 @@ Deterministic tests mint local JWTs and mock the Clerk Backend API. Exercise the
 
 `linkHostedOwnerIdentity` binds the configured verified GitHub ID and Clerk subject to the existing sole-admin user ID. It fails closed on `owner_mismatch`, `ambiguous_owner`, `collision`, `registration_open` or a missing user, and is idempotent for the same triple.
 
-- Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`). CI builds both client variants but never deploys the hosted one. Registration stays closed until release checks pass.
+- Build the hosted client with `pnpm build:hosted` (writes `./dist-hosted`). CI builds both client variants. The separate [hosted deployment workflow](../../.github/workflows/deploy.yml) requires a manual dispatch and a commit on main. Registration stays closed until release checks pass.
 
 ### Isolated hosted local development
 

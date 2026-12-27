@@ -10,7 +10,7 @@ Migration [`drizzle/0003_trash_stars.sql`](../../drizzle/0003_trash_stars.sql) a
 
 ```bash
 pnpm db:migrate:local                                   # try it locally first
-wrangler d1 export DB --remote --output backup-$(date +%F).sql
+pnpm exec wrangler d1 export DB --remote --output backup-$(date +%F).sql
 pnpm db:migrate:remote
 pnpm deploy                                             # new Worker needs the new columns
 ```
