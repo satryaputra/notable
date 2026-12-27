@@ -21,6 +21,7 @@ import {
   safeInternalPath,
 } from "@/lib/hosted-navigation";
 import { AppRoutes } from "./routes";
+import { clearSsrLanding, hasSsrLanding } from "./ssrLanding";
 
 const PUBLIC_PATHS = ["/login", "/onboarding", "/account-recovery"] as const;
 const PUBLIC_PREFIXES = ["/share/", "/invite/", "/login/"] as const;
@@ -61,21 +62,19 @@ export default function App() {
   const bootedRef = useRef(false);
   if (sessionReady && !me.isPending) bootedRef.current = true;
   const hostedRoot = config.data?.mode === "hosted" && location.pathname === "/";
-  const splash = !hostedRoot && !visitor && (!sessionReady || (me.isPending && !bootedRef.current));
+  // Worker session hints serve the SPA shell (no SSR landing) on OAuth returns.
+  // Those boots keep the original splash until membership resolves, so an
+  // incomplete member never sees a landing or "Try free" before onboarding.
+  // Guest SSR boots keep their server-rendered landing until React has data.
+  const ssrBoot = useRef(hasSsrLanding());
+  const splash =
+    (hostedRoot && !ssrBoot.current && (!sessionReady || me.isPending)) ||
+    (!hostedRoot && !visitor && (!sessionReady || (me.isPending && !bootedRef.current)));
 
-  // The Worker can deliver a server-rendered landing page alongside the SPA
-  // boot scripts. Keep it visible until React's own landing is ready to paint,
-  // so config and session waits never show a splash or blank frame.
-  const ssrLandingRef = useRef<HTMLElement | null>(
-    typeof document === "undefined" ? null : document.getElementById("ssr-landing"),
-  );
   useLayoutEffect(() => {
-    if (!splash && ssrLandingRef.current) {
-      ssrLandingRef.current.remove();
-      ssrLandingRef.current = null;
-    }
-  }, [splash]);
-  if (splash) return ssrLandingRef.current ? null : <NotableSplash />;
+    if (!splash && !hostedRoot) clearSsrLanding();
+  }, [hostedRoot, splash]);
+  if (splash) return ssrBoot.current ? null : <NotableSplash />;
 
   if (
     config.data?.mode === "hosted" &&

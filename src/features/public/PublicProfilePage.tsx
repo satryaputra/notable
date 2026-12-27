@@ -1,9 +1,10 @@
 import { Grid2x2Icon, ListViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
+import { clearSsrLanding, hasSsrLanding } from "@/app/ssrLanding";
 import { FileKindGlyph } from "@/components/icons/file-kind-icons";
 import { GitHubLogo } from "@/components/icons/GitHubLogo";
 import { NotableLogo, NotableMark } from "@/components/NotableLogo";
@@ -352,11 +353,9 @@ function LayoutToggle({ view, onView }: { view: PublicView; onView: (view: Publi
 function ProfileHeaderPlaceholder({
   view,
   onView,
-  reserveEditLink,
 }: {
   view: PublicView;
   onView: (view: PublicView) => void;
-  reserveEditLink: boolean;
 }) {
   return (
     <div className="mt-9 mb-4 flex flex-col gap-3 sm:mb-[22px] sm:flex-row sm:items-center sm:justify-between">
@@ -366,12 +365,6 @@ function ProfileHeaderPlaceholder({
       </div>
       <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
         <LayoutToggle view={view} onView={onView} />
-        {reserveEditLink ? (
-          <span
-            aria-hidden="true"
-            className="inline-flex h-[34px] w-[150px] rounded-[10px] border border-border/60 bg-muted/40"
-          />
-        ) : null}
       </div>
     </div>
   );
@@ -598,10 +591,20 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
     enabled: !ownerHome || !me.isPending,
     retry: false,
   });
+  // On a guest SSR boot, keep the server-rendered collection visible until
+  // React has real profile data (or an inline error) to swap in on one commit.
+  const keepSsrForHandoff = useRef(ownerHome && hasSsrLanding());
+  useLayoutEffect(() => {
+    if (keepSsrForHandoff.current && (profile.data || profile.isError)) {
+      clearSsrLanding();
+      keepSsrForHandoff.current = false;
+    }
+  }, [profile.data, profile.isError]);
 
   if (params.slug) {
     return <PublicPublishedItemPage username={params.username ?? ""} slug={params.slug} />;
   }
+  if (keepSsrForHandoff.current && !profile.data && !profile.isError) return null;
 
   // Only the hosted landing page gets the stable hero + placeholder handoff.
   // Named public profiles keep their unavailable page when a profile is missing.
@@ -664,7 +667,7 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
         <HeroPromo tryHref={tryHref} />
         {showSkeleton ? (
           <>
-            <ProfileHeaderPlaceholder view={view} onView={setView} reserveEditLink />
+            <ProfileHeaderPlaceholder view={view} onView={setView} />
             <p role="status" aria-live="polite" className="sr-only">
               Loading public files…
             </p>
@@ -672,7 +675,7 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
           </>
         ) : showInlineError ? (
           <>
-            <ProfileHeaderPlaceholder view={view} onView={setView} reserveEditLink />
+            <ProfileHeaderPlaceholder view={view} onView={setView} />
             <div
               role="alert"
               className="flex flex-wrap items-center gap-3 rounded-[14px] border border-border bg-card px-4 py-6 text-sm text-muted-foreground"

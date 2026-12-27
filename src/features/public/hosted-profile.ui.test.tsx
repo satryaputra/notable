@@ -224,7 +224,8 @@ describe("hosted public profile UI", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
-    document.documentElement.classList.remove("dark");
+    document.documentElement.classList.remove("dark", "light");
+    document.getElementById("ssr-landing")?.remove();
     vi.unstubAllGlobals();
   });
 
@@ -477,7 +478,7 @@ describe("hosted public profile UI", () => {
     expect(container.textContent).not.toContain("This page is unavailable");
   });
 
-  it("reserves session-dependent landing actions until the session resolves", async () => {
+  it("does not show landing actions until the session resolves on a hinted SPA boot", async () => {
     let resolveMe: ((value: Response) => void) | undefined;
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -504,16 +505,24 @@ describe("hosted public profile UI", () => {
       </HostedAuthGate>,
       "/",
     );
-    await waitForText("Your engineering tools,");
+    await waitForText("Loading Notable");
+    expect(container.textContent).not.toContain("Try free");
+    expect(container.textContent).not.toContain("Your engineering tools,");
     expect(container.textContent).not.toContain("Sign in");
     expect(container.textContent).not.toContain("Dashboard");
-    expect(container.querySelector("a[href='/dashboard']")).toBeNull();
-    expect(container.querySelector("a[href='/login']")).toBeNull();
 
+    const started = Date.now();
+    while (!resolveMe && Date.now() - started < 4000) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    }
+    expect(resolveMe).toBeDefined();
     await act(async () => {
       resolveMe?.(json(memberMe));
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
+    await waitForText("Your engineering tools,");
     expect(container.textContent).toContain("Dashboard");
     expect(container.textContent).not.toContain("Sign in");
     expect(
@@ -521,6 +530,117 @@ describe("hosted public profile UI", () => {
         link.textContent?.includes("Try free"),
       ),
     ).toBe(true);
+  });
+
+  it("shows no landing or Try free during delayed incomplete membership after a hinted SPA boot", async () => {
+    let resolveMe: ((value: Response) => void) | undefined;
+    clerkAuth.isSignedIn = true;
+    clerkAuth.userId = "user_new";
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) {
+        return new Promise<Response>((resolve) => {
+          resolveMe = resolve;
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Loading Notable");
+    expect(container.textContent).not.toContain("Try free");
+    expect(container.textContent).not.toContain("Your engineering tools,");
+    expect(container.textContent).not.toContain("Loading public files");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/public"))).toBe(false);
+
+    const started = Date.now();
+    while (!resolveMe && Date.now() - started < 4000) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    }
+    expect(resolveMe).toBeDefined();
+    await act(async () => {
+      resolveMe?.(json(incompleteMe));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    await waitForText("Choose your username");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
+      "/onboarding?next=%2Fdashboard",
+    );
+    expect(container.textContent).not.toContain("Try free");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/public"))).toBe(false);
+  });
+
+  it("keeps the guest SSR landing and its files visible until React has profile data", async () => {
+    let resolveProfile: ((value: Response) => void) | undefined;
+    const ssrLanding = document.createElement("div");
+    ssrLanding.id = "ssr-landing";
+    ssrLanding.textContent = "Your engineering tools, in one workspace. Loaded SSR files";
+    document.body.appendChild(ssrLanding);
+    document.documentElement.classList.add("light");
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url === "/api/public" || url.endsWith("/api/public")) {
+        return new Promise<Response>((resolve) => {
+          resolveProfile = resolve;
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(document.getElementById("ssr-landing")?.textContent).toContain("Loaded SSR files");
+    expect(container.textContent).not.toContain("Your engineering tools,");
+    expect(container.textContent).not.toContain("Loading public files");
+    const waitStarted = Date.now();
+    while (!resolveProfile && Date.now() - waitStarted < 4000) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    }
+    expect(resolveProfile).toBeDefined();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/public")).toHaveLength(1);
+
+    await act(async () => {
+      resolveProfile?.(json(ownerProfile));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(document.getElementById("ssr-landing")).toBeNull();
+    expect(document.documentElement.classList.contains("light")).toBe(false);
+    expect(document.body.textContent?.match(/Your engineering tools,/g)).toHaveLength(1);
+    expect(container.textContent).toContain("satryaputra's public files");
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/public")).toHaveLength(1);
   });
 
   it("keeps the unavailable page for a missing named public profile", async () => {

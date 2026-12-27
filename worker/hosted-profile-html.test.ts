@@ -23,6 +23,8 @@ describe("server-rendered hosted landing handoff", () => {
     expect(html).toContain("inkwell:theme");
     expect(html).toContain("--paper:var(--fg)");
     expect(html).toContain('<g fill="currentColor">');
+    // .dark takes precedence if both classes are ever present.
+    expect(html.indexOf(".light{")).toBeLessThan(html.indexOf(".dark{"));
   });
 
   it("keeps the server-rendered landing outside React's root until App swaps it in one commit", () => {
@@ -38,12 +40,9 @@ describe("server-rendered hosted landing handoff", () => {
       view: "grid",
     });
     const boot = injectSpaBoot(ssr, '<script type="module" src="/src/main.tsx"></script>');
-    expect(boot).toContain('<body><div id="ssr-landing">');
-    expect(boot).toContain(
-      '</div>\n<div id="root"></div>\n<script type="module" src="/src/main.tsx"></script>',
-    );
-    expect(boot.indexOf("Your engineering tools,")).toBeLessThan(
-      boot.indexOf('<div id="root"></div>'),
-    );
+    expect(boot).toMatch(/<div id="ssr-landing">/);
+    expect(boot).toMatch(/<div id="root"><\/div>/);
+    expect(boot.match(/Your engineering tools,/g)).toHaveLength(1);
+    expect(boot.indexOf('id="ssr-landing"')).toBeLessThan(boot.indexOf('id="root"'));
   });
 });

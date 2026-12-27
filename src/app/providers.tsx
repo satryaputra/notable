@@ -17,6 +17,7 @@ import { NotesPreferencesProvider } from "@/features/editor/notes/preferences";
 import { createQueryClient } from "@/lib/api/query-client";
 import { isPublicVisitorPath, rememberDeploymentMode } from "@/lib/hosted-navigation";
 import { ThemeProvider } from "@/lib/theme";
+import { hasSsrLanding } from "./ssrLanding";
 
 export function AppProviders({ children }: { children: ReactNode }) {
   // useState ensures we create exactly one QueryClient for the lifetime of
@@ -49,10 +50,8 @@ export function HostedAuthGate({ children }: { children: ReactNode }) {
   const visitor = isPublicVisitorPath(location.pathname, config.data?.mode);
   // When the Worker delivered a server-rendered landing page, keep it visible
   // while config resolves. Otherwise preserve the ordinary boot splash.
-  const hasSsrLanding = useRef(
-    typeof document === "undefined" ? false : Boolean(document.getElementById("ssr-landing")),
-  );
-  if (config.isPending && !visitor) return hasSsrLanding.current ? null : <NotableSplash />;
+  const ssrBoot = useRef(hasSsrLanding());
+  if (config.isPending && !visitor) return ssrBoot.current ? null : <NotableSplash />;
   if (config.data?.mode === "hosted" && config.data.clerkPublishableKey) {
     return (
       <ClerkHostedProvider publishableKey={config.data.clerkPublishableKey}>
