@@ -206,7 +206,7 @@ function HeroPromo({ signedIn }: { signedIn: boolean }) {
               viewBox="0 0 208 128"
               className="relative -top-px mr-[5px] inline-block align-middle"
             >
-              <g fill="#000">
+              <g fill="currentColor">
                 <path
                   clipRule="evenodd"
                   d="m15 10c-2.7614 0-5 2.2386-5 5v98c0 2.761 2.2386 5 5 5h178c2.761 0 5-2.239 5-5v-98c0-2.7614-2.239-5-5-5zm-15 5c0-8.28427 6.71573-15 15-15h178c8.284 0 15 6.71573 15 15v98c0 8.284-6.716 15-15 15h-178c-8.28427 0-15-6.716-15-15z"
@@ -296,6 +296,10 @@ function HeroPromo({ signedIn }: { signedIn: boolean }) {
 }
 
 function LayoutToggle({ view, onView }: { view: PublicView; onView: (view: PublicView) => void }) {
+  const buttonClass =
+    "grid h-7 w-8 place-items-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card";
+  const selectedClass = "bg-accent text-foreground ring-1 ring-inset ring-ring/60";
+  const inactiveClass = "text-muted-foreground hover:bg-accent/40 hover:text-foreground";
   return (
     <fieldset className="inline-flex h-[34px] items-center rounded-[10px] border border-border bg-card p-[3px]">
       <legend className="sr-only">Collection layout</legend>
@@ -305,14 +309,13 @@ function LayoutToggle({ view, onView }: { view: PublicView; onView: (view: Publi
         aria-pressed={view === "grid"}
         aria-current={view === "grid" ? "page" : undefined}
         onClick={() => onView("grid")}
-        className={cn(
-          "grid h-7 w-8 place-items-center rounded-lg transition-colors",
-          view === "grid"
-            ? "bg-muted text-foreground shadow-xs"
-            : "text-muted-foreground hover:bg-accent/60",
-        )}
+        className={cn(buttonClass, view === "grid" ? selectedClass : inactiveClass)}
       >
-        <HugeiconsIcon icon={Grid2x2Icon} strokeWidth={1.8} className="size-4" />
+        <HugeiconsIcon
+          icon={Grid2x2Icon}
+          strokeWidth={view === "grid" ? 2.4 : 1.7}
+          className="size-4"
+        />
       </button>
       <button
         type="button"
@@ -320,14 +323,13 @@ function LayoutToggle({ view, onView }: { view: PublicView; onView: (view: Publi
         aria-pressed={view === "list"}
         aria-current={view === "list" ? "page" : undefined}
         onClick={() => onView("list")}
-        className={cn(
-          "grid h-7 w-8 place-items-center rounded-lg transition-colors",
-          view === "list"
-            ? "bg-muted text-foreground shadow-xs"
-            : "text-muted-foreground hover:bg-accent/60",
-        )}
+        className={cn(buttonClass, view === "list" ? selectedClass : inactiveClass)}
       >
-        <HugeiconsIcon icon={ListViewIcon} strokeWidth={1.8} className="size-4" />
+        <HugeiconsIcon
+          icon={ListViewIcon}
+          strokeWidth={view === "list" ? 2.4 : 1.7}
+          className="size-4"
+        />
       </button>
     </fieldset>
   );
@@ -454,7 +456,7 @@ function PublicCollection({
                 to={itemHref(item.slug)}
                 className="flex flex-col overflow-hidden rounded-[14px] border border-border bg-card transition-colors hover:border-input"
               >
-                <div className="grid aspect-[16/10] place-items-center border-b border-border bg-sidebar">
+                <div className="grid aspect-[16/10] place-items-center border-b border-border bg-sidebar dark:bg-foreground">
                   {item.previewUrl ? (
                     <img src={item.previewUrl} alt="" className="size-full object-cover" />
                   ) : (

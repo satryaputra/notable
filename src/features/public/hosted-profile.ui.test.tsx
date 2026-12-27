@@ -63,6 +63,20 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+function setDarkTheme() {
+  const store = new Map([["inkwell:theme", "dark"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+    clear: () => store.clear(),
+    key: () => store.keys().next().value ?? null,
+    get length() {
+      return store.size;
+    },
+  });
+}
+
 async function render(ui: ReactNode, path = "/") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -210,6 +224,7 @@ describe("hosted public profile UI", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    document.documentElement.classList.remove("dark");
     vi.unstubAllGlobals();
   });
 
@@ -265,6 +280,78 @@ describe("hosted public profile UI", () => {
     expect(toggle).not.toBeNull();
     expect(header?.querySelector('button[aria-label="List view"]')).not.toBeNull();
     expect(header?.querySelector("a[href='/files/public']")).toBeNull();
+  });
+
+  it("uses foreground monochrome hero marks and a clearly distinct selected view in dark mode", async () => {
+    setDarkTheme();
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("satryaputra's public files");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    const markdown = container.querySelector('svg[viewBox="0 0 208 128"] g');
+    expect(markdown?.getAttribute("fill")).toBe("currentColor");
+    const github = container.querySelector('a[href="https://github.com/satryaputra/notable"] svg');
+    expect(github?.getAttribute("fill")).toBe("currentColor");
+
+    const grid = container.querySelector('button[aria-label="Grid view"]');
+    const list = container.querySelector('button[aria-label="List view"]');
+    expect(grid?.getAttribute("aria-pressed")).toBe("true");
+    expect(list?.getAttribute("aria-pressed")).toBe("false");
+    expect(grid?.className).toContain("ring-ring");
+    expect(grid?.className).toContain("focus-visible:ring-ring");
+    expect(list?.className).toContain("focus-visible:ring-ring");
+    const activeStroke = Number(grid?.querySelector("svg")?.getAttribute("stroke-width"));
+    const inactiveStroke = Number(list?.querySelector("svg")?.getAttribute("stroke-width"));
+    expect(activeStroke).toBeGreaterThan(inactiveStroke);
+  });
+
+  it("gives a transparent whiteboard preview a dark-mode paper surface without inverting images", async () => {
+    setDarkTheme();
+    const boardProfile = {
+      ...ownerProfile,
+      items: [
+        {
+          type: "file",
+          name: "Checkout sketches",
+          slug: "checkout-sketches",
+          kind: "excalidraw",
+          sizeBytes: 10240,
+          itemCount: null,
+          updatedAt: Date.now(),
+          previewUrl: "/api/public/satryaputra/thumbs/board-1",
+        },
+      ],
+    };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(boardProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Checkout sketches");
+    const preview = container.querySelector('img[src="/api/public/satryaputra/thumbs/board-1"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.parentElement?.className).toContain("dark:bg-foreground");
+    expect(preview?.className).not.toContain("invert");
   });
 
   it("loads a claimed username home from its own profile address", async () => {
@@ -427,6 +514,11 @@ describe("hosted public profile UI", () => {
     });
     await waitForText("Modified");
     expect(container.textContent).toContain("503 B");
+    expect(
+      [...container.querySelectorAll("button[aria-pressed]")].filter(
+        (button) => button.getAttribute("aria-pressed") === "true",
+      ),
+    ).toHaveLength(1);
   });
 
   it("keeps the ordered array in nested Grid and List after hydration", async () => {
