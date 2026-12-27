@@ -31,7 +31,7 @@ custom_domain = true
 previews_enabled = true
 enabled = false
 
-[vars]
+[previews.vars]
 # Exact stable host allowed to reach the private probe. Any other host,
 # including version-specific Preview URLs and production, is denied.
 PREVIEW_ALLOWED_HOST = "pr-1.notable-preview.satryaputra.com"
