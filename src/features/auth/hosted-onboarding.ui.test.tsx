@@ -205,17 +205,35 @@ describe("hosted username onboarding UI", () => {
     expect(container.textContent).not.toContain("Dashboard home");
   });
 
-  it("sends an incomplete hosted member from the dashboard to onboarding", async () => {
+  it.each(["/", "/dashboard"])("resumes incomplete onboarding from %s", async (path) => {
     await render(
       <HostedAuthGate>
         <App />
       </HostedAuthGate>,
-      "/dashboard",
+      path,
     );
     await waitForText("Choose your username");
-    expect(container.querySelector('[data-testid="location"]')?.textContent).toContain(
-      "/onboarding",
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
+      "/onboarding?next=%2Fdashboard",
     );
+  });
+
+  it("opens the dashboard after a successful username claim with a root return URL", async () => {
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/onboarding" element={<HostedOnboardingPage />} />
+          <Route path="/dashboard" element={<div>Dashboard home</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/onboarding?next=%2F",
+    );
+    await waitForText("This username is available.");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    });
+    await waitForText("Dashboard home");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/dashboard");
   });
 
   it("lets an incomplete member keep browsing a public share page", async () => {

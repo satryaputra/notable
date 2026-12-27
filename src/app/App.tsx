@@ -57,13 +57,21 @@ export default function App() {
   useEffect(() => {
     if (!sessionReady || config.data?.mode !== "hosted" || !me.data) return;
     if (me.data.onboardingComplete !== false) return;
-    if (isPublicVisitorPath(location.pathname, "hosted") || location.pathname === "/onboarding") {
-      return;
-    }
+    // OAuth may finish at the public landing page before a member claims a username.
+    // Keep explicit public profile and share links accessible during onboarding.
+    if (location.pathname === "/onboarding" || (visitor && location.pathname !== "/")) return;
     if (location.pathname === "/login" || location.pathname.startsWith("/login/")) return;
     const next = safeInternalPath(location.pathname + location.search, "hosted");
     navigate(`/onboarding?next=${encodeURIComponent(next)}`, { replace: true });
-  }, [config.data?.mode, location.pathname, location.search, me.data, navigate, sessionReady]);
+  }, [
+    config.data?.mode,
+    location.pathname,
+    location.search,
+    me.data,
+    navigate,
+    sessionReady,
+    visitor,
+  ]);
 
   // First boot only: render the splash while config, hosted Clerk, and the
   // first session probe are in flight. Public visitor routes stay mounted so
