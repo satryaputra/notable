@@ -226,11 +226,11 @@ export function applyMigrations(db, dir = DRIZZLE_DIR) {
   }
 }
 
-async function bucketListing(bucket) {
+async function bucketListing(bucket, limit) {
   if (typeof bucket?.list !== "function") {
     throw new SeedError("INVALID_BUCKET", "bucket must expose list()");
   }
-  const listed = await bucket.list({ limit: 1 });
+  const listed = await bucket.list({ limit });
   if (
     !listed ||
     typeof listed !== "object" ||
@@ -245,13 +245,29 @@ async function bucketListing(bucket) {
   return listed;
 }
 
-async function isSeeded(db, bucket) {
-  const listed = await bucketListing(bucket);
+// Only resume an interrupted first seed if every existing object matches the
+// deterministic fixture. Never delete or overwrite objects from an earlier run.
+async function resumableObjects(db, bucket, fixture) {
+  const listed = await bucketListing(bucket, fixture.objects.length + 1);
   const totals = [];
   for (const table of await appTables(db)) {
     totals.push(await count(db, table, MIGRATION_BOOTSTRAP_EXCLUDE[table]));
   }
-  return totals.some((total) => total > 0) || listed.objects.length > 0;
+  if (totals.some((total) => total > 0)) return null;
+  if (listed.truncated !== false)
+    throw new SeedError("INVALID_BUCKET", "Incomplete R2 inventory on empty D1");
+  const expected = new Map(fixture.objects);
+  const retained = new Set();
+  for (const { key, size } of listed.objects) {
+    if (!expected.has(key) || retained.has(key)) return null;
+    const body = bytesOf(expected.get(key));
+    if (body.length !== size) return null;
+    const existing = await bucket.get?.(key);
+    if (!(existing?.body instanceof Uint8Array) || !Buffer.from(existing.body).equals(body))
+      return null;
+    retained.add(key);
+  }
+  return retained;
 }
 
 function fixtureStatements(db, fixture) {
@@ -297,7 +313,9 @@ export async function seedPreviewWorkspace({ db, bucket, ...input } = {}) {
   if (appliedMigrations < migrationFiles().length) {
     throw new SeedError("NOT_MIGRATED", "D1 must be migrated with repository migrations first");
   }
-  if (await isSeeded(db, bucket)) {
+  const fixture = buildPreviewFixture(config, config.now);
+  const retained = await resumableObjects(db, bucket, fixture);
+  if (!retained) {
     return {
       ok: true,
       seeded: false,
@@ -309,15 +327,14 @@ export async function seedPreviewWorkspace({ db, bucket, ...input } = {}) {
     };
   }
 
-  const fixture = buildPreviewFixture(config, config.now);
   // node:sqlite supports synchronous transactions; D1-like bindings commit all
-  // rows atomically via batch(). Write R2 objects first into a verified empty
-  // bucket so a failed DB write cannot leave partial DB rows behind.
+  // rows atomically via batch(). Write only missing R2 objects first.
   if (transactional) db.exec("BEGIN");
   const writtenKeys = [];
   let commitAttempted = false;
   try {
     for (const [key, body] of fixture.objects) {
+      if (retained.has(key)) continue;
       await bucket.put(key, body);
       writtenKeys.push(key);
     }

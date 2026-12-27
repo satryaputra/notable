@@ -1,5 +1,6 @@
 import {
   allocate,
+  byQueuedAt,
   confirmCleanup,
   MAX_PREVIEWS,
   occupiesCapacity,
@@ -47,6 +48,7 @@ export async function reconcile(io, command = {}) {
   }
   let rows = structuredClone(io.state);
   const find = (n) => rows.find((x) => x.prNumber === n);
+  if (manual && find(target)?.status === "probe") throw Error("Unmanaged probe");
   const persist = async () => io.save(structuredClone(rows));
   const status = (row, value) => {
     const change = setStatus(rows, { ...row, status: value, now });
@@ -86,7 +88,7 @@ export async function reconcile(io, command = {}) {
   const disposition = new Map();
   for (const entry of [...rows]) {
     const n = entry.prNumber;
-    if (entry.status === "destroyed") continue;
+    if (entry.status === "destroyed" || entry.status === "probe") continue;
     const reason = await io.disposition(n);
     disposition.set(n, reason);
     const requested = n === target && ["destroy", "reset"].includes(action);
@@ -139,9 +141,8 @@ export async function reconcile(io, command = {}) {
   rows = warnDue(rows, now).environments;
   await persist();
 
-  const queue = rows
-    .filter((r) => r.status === "queued")
-    .sort((a, b) => a.queuedAt - b.queuedAt || a.prNumber - b.prNumber);
+  const queue = rows.filter((r) => r.status === "queued").sort(byQueuedAt);
+  const deferred = new Set();
   const candidates = new Set([
     ...queue.map((r) => r.prNumber),
     ...rows.filter((r) => r.status === "provisioning").map((r) => r.prNumber),
@@ -154,14 +155,15 @@ export async function reconcile(io, command = {}) {
   for (const n of candidates) {
     if (skip.has(n) || failures.has(n)) continue;
     const row = find(n);
-    if (row?.status === "paused" || row?.status === "pending-cleanup") continue;
+    if (row?.status === "probe" || row?.status === "paused" || row?.status === "pending-cleanup")
+      continue;
     const force = n === target && ["reset", "redeploy"].includes(action);
     try {
       const source = await io.source(n);
       if (!source) {
         if (force) failures.add(n);
         // Never discard FIFO position on a transient GitHub failure or pending build.
-        if (row?.status === "queued" && now - row.queuedAt >= TTL_MS) await destroy(row);
+        if (row?.status === "queued") deferred.add(n);
         continue;
       }
       const { merge_sha: sha, head_sha: head } = source.expected;
@@ -175,8 +177,12 @@ export async function reconcile(io, command = {}) {
         );
         if (!result.environment) throw Error("Cannot allocate");
         rows = result.environments;
-        if (row?.status === "queued")
-          rows = promoteQueued(rows, { ...input, eligible: (r) => r.prNumber === n }).environments;
+        if (result.environment.status === "queued")
+          rows = promoteQueued(rows, {
+            ...input,
+            deferred,
+            eligible: (r) => r.prNumber === n,
+          }).environments;
       } else {
         if (row.revision !== input.revision)
           throw Error("Migration revision changed; confirmed reset required");
@@ -184,6 +190,9 @@ export async function reconcile(io, command = {}) {
         const result = redeploy(rows, { ...input, trigger: row.sha === sha ? "redeploy" : "push" });
         if (!result.extended) throw Error("Cannot redeploy");
         rows = result.environments;
+        // Keep the previous deadline even if the runner dies during the retry.
+        find(n).expiresAt = row.expiresAt;
+        find(n).warnedAt = row.warnedAt;
       }
       find(n).head = head;
       await persist();
@@ -192,6 +201,8 @@ export async function reconcile(io, command = {}) {
       try {
         await io.deploy(n, source);
         status(find(n), "active");
+        find(n).expiresAt = now + TTL_MS;
+        find(n).warnedAt = null;
       } catch {
         status(find(n), "failed");
         failures.add(n);
@@ -202,6 +213,7 @@ export async function reconcile(io, command = {}) {
     }
   }
   for (const row of rows) {
+    if (row.status === "probe") continue;
     try {
       await notify(row.prNumber);
     } catch {

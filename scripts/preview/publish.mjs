@@ -437,6 +437,9 @@ export function createCloudflareR2Adapter({ api, bucketName }) {
         truncated: entries.length > limit,
       };
     },
+    async get(key) {
+      return { body: await request("GET", `${base}/${encodeObjectKey(key)}`) };
+    },
     async put(key, body) {
       if (typeof body !== "string" && !(body instanceof Uint8Array)) {
         fail("INVALID_BUCKET", "R2 body must be a string or bytes");

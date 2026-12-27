@@ -60,6 +60,51 @@ test("concurrent arrivals queue behind three slots; failed cleanup never frees o
   assert.equal(row(5).status, "queued");
 });
 
+test("a pending build keeps its place without blocking ready queued PRs or new arrivals", async () => {
+  const { io, closed, row, calls } = pilot();
+  await reconcile(io);
+  const queuedAt = row(4).queuedAt;
+  const source = io.source;
+  io.source = (n) => (n === 4 ? null : source(n));
+  io.now += 100;
+  io.candidates.push(6);
+  closed.add(1);
+  closed.add(2);
+  await reconcile(io);
+  assert.deepEqual(calls.slice(-2), ["deploy5", "deploy6"]);
+  assert.equal(row(4).queuedAt, queuedAt);
+  io.source = source;
+  closed.add(3);
+  await reconcile(io);
+  assert.equal(row(4).status, "active");
+});
+
+test("a reserved probe occupies a slot without comments, deployment or cleanup", async () => {
+  const { io, calls, comments, closed, row } = pilot();
+  io.state = [{ prNumber: 1, status: "probe", createdAt: 1 }];
+  closed.add(1);
+  await reconcile(io);
+  assert.deepEqual(calls, ["deploy2", "deploy3"]);
+  assert.equal(comments.has(1), false);
+  assert.equal(row(4).status, "queued");
+  await assert.rejects(reconcile(io, { action: "destroy", prNumber: 1, confirm: "pr-1" }));
+});
+
+test("failed retries cannot renew a retained slot indefinitely", async () => {
+  const { io, row, calls } = pilot();
+  io.candidates = [1];
+  io.deploy = async () => {
+    throw Error("offline");
+  };
+  await assert.rejects(reconcile(io));
+  io.now += TTL_MS - 1;
+  await assert.rejects(reconcile(io, { action: "redeploy", prNumber: 1 }));
+  io.now++;
+  await reconcile(io);
+  assert.equal(row(1).status, "destroyed");
+  assert.deepEqual(calls, ["clean1"]);
+});
+
 test("warn then expire without resurrecting an expired build on schedule", async () => {
   const { io, calls, comments } = pilot();
   io.candidates = [1];

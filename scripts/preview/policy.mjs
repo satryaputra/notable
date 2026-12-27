@@ -64,6 +64,7 @@ export const MAX_PREVIEWS = 3;
 export const TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const WARN_MS = 48 * 60 * 60 * 1000;
 export const OCCUPYING_STATUSES = Object.freeze([
+  "probe",
   "provisioning",
   "active",
   "paused",
@@ -86,7 +87,7 @@ function byCreatedAt(a, b) {
   return a.createdAt - b.createdAt || a.prNumber - b.prNumber;
 }
 
-function byQueuedAt(a, b) {
+export function byQueuedAt(a, b) {
   return a.queuedAt - b.queuedAt || a.prNumber - b.prNumber;
 }
 
@@ -463,11 +464,15 @@ export function confirmCleanup(environments = [], input = {}) {
 }
 
 /**
- * Promote the oldest queued PR after a slot is released, rechecking eligibility
+ * Promote the oldest ready PR after a slot is released. The controller defers
+ * unavailable builds for the current pass only, rechecking eligibility
  * first. `eligible` may be a boolean or a predicate on the candidate record;
  * without an explicit pass nothing is promoted.
  */
-export function promoteQueued(environments = [], { now, revision, eligible = false } = {}) {
+export function promoteQueued(
+  environments = [],
+  { now, revision, eligible = false, deferred = new Set() } = {},
+) {
   const state = [...environments];
   if (!hasRevision(revision)) {
     return {
@@ -480,7 +485,9 @@ export function promoteQueued(environments = [], { now, revision, eligible = fal
   if (atCapacity(state)) {
     return { environments: state, environment: null, action: "blocked", reason: "at-capacity" };
   }
-  const oldest = state.filter((env) => env.status === "queued").sort(byQueuedAt)[0];
+  const oldest = state
+    .filter((env) => env.status === "queued" && !deferred.has(env.prNumber))
+    .sort(byQueuedAt)[0];
   if (!oldest) {
     return { environments: state, environment: null, action: "idle", reason: "queue-empty" };
   }
@@ -516,12 +523,16 @@ function byExpiry(a, b) {
   return a.expiresAt - b.expiresAt || a.prNumber - b.prNumber;
 }
 
-/** Issue the 48-hour expiry warning once per active environment. */
+function hasDeadline(env) {
+  return LIVE_STATUSES.has(env.status) || (env.status === "failed" && occupiesCapacity(env));
+}
+
+/** Issue the 48-hour expiry warning once per retained environment. */
 export function warnDue(environments = [], now) {
   const due = [];
   const next = environments.map((env) => {
     if (
-      !LIVE_STATUSES.has(env.status) ||
+      !hasDeadline(env) ||
       env.warnedAt != null ||
       env.expiresAt <= now ||
       env.expiresAt - now > WARN_MS
@@ -543,7 +554,7 @@ export function warnDue(environments = [], now) {
 export function expireDue(environments = [], now) {
   const due = [];
   const next = environments.map((env) => {
-    if (!LIVE_STATUSES.has(env.status) || env.expiresAt > now) return env;
+    if (!hasDeadline(env) || env.expiresAt > now) return env;
     due.push({ prNumber: env.prNumber, sha: env.sha, expiresAt: env.expiresAt });
     return { ...env, status: "pending-cleanup" };
   });

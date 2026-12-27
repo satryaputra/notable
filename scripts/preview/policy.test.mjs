@@ -22,6 +22,20 @@ const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 27, 12, 0, 0);
 const REVISION = "0009_preview_schema";
 
+it("warns and expires only failed environments that still hold resources", () => {
+  const rows = [true, false].map((hasResources, i) =>
+    env({ prNumber: i + 1, status: "failed", hasResources, expiresAt: NOW + WARN_MS }),
+  );
+  assert.deepEqual(
+    warnDue(rows, NOW).due.map((x) => x.prNumber),
+    [1],
+  );
+  assert.deepEqual(
+    expireDue(rows, NOW + WARN_MS).due.map((x) => x.prNumber),
+    [1],
+  );
+});
+
 function env(overrides = {}) {
   return {
     prNumber: 1,

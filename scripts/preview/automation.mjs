@@ -15,7 +15,7 @@ import { validateArtifact } from "./validate-artifact.mjs";
 
 const repo = `https://api.github.com/repos/${OWNER_REPO}`;
 const statePath = "/r2/buckets/notable-preview-control/objects/state-v1.json";
-async function http(url, token, method = "GET", body, headers = {}) {
+async function http(url, token, method = "GET", body, headers = {}, binary = false) {
   const response = await fetch(url, {
     method,
     redirect: "manual",
@@ -28,6 +28,16 @@ async function http(url, token, method = "GET", body, headers = {}) {
   });
   if (!response.ok)
     throw Object.assign(Error(`HTTP ${response.status}`), { status: response.status });
+  if (binary) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > 65536) throw Error("Oversized synthetic object");
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  }
   return response.json();
 }
 async function pages(request, path) {
@@ -131,6 +141,8 @@ export async function automate(env, run) {
     throw Error("Invalid preview ledger");
   for (const row of state) {
     previewResourceNames(row.prNumber);
+    if (row.status === "probe" && row.prNumber === 1 && Number.isSafeInteger(row.createdAt))
+      continue;
     if (
       ![
         "queued",
@@ -230,7 +242,11 @@ export async function automate(env, run) {
           expected: build.expected,
           resources: bindings,
           env,
-          api: async (...args) => (await cf(...args)).result,
+          api: async (method, path, body, headers) => {
+            if (method === "GET" && path.startsWith(`/r2/buckets/${bindings.bucketName}/objects/`))
+              return http(base + path, env.CLOUDFLARE_API_TOKEN, method, body, headers, true);
+            return (await cf(method, path, body, headers)).result;
+          },
           beforePublish: recheck,
           run,
         });

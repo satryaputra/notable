@@ -12,6 +12,12 @@ Keep the repository variable `PREVIEW_ENABLED=false` through review and the manu
 
 ## Operations
 
+The original Access probe occupies one slot as `{"prNumber":1,"status":"probe","createdAt":<epoch milliseconds>}`. The controller never updates, comments on or destroys this reservation. Remove it from the ledger only after separately retiring the probe and verifying its absence. A draft manual pilot uses a paused row with the deployed merge SHA, matching PR head, migration revision and original expiry. Its URL remains available while updates are paused.
+
+An unavailable build keeps its original queue position. On each run, ready builds can use free slots in FIFO order while unavailable builds wait for a later run. A failed retry retains the existing expiry and slot until verified cleanup. Successful deployment or an explicit extension renews the lifetime.
+
+On empty D1, a retry reads each existing R2 object and compares its bytes with the synthetic fixture before writing missing objects. Unknown or changed data prevents publication without a matching Owner. Once D1 contains application data, retries preserve edits and deletions. Investigate mismatches before considering a confirmed reset.
+
 The unprivileged build checks the PR, labels, files, CI and merge parents. Drafts, forks and bots are excluded. Use `preview` to include a documentation-only change. The `skip-preview` label takes precedence and pauses updates to an existing preview.
 
 **Manage private previews** reconciles on build completion, closure, conversion to draft and hourly. A single PR comment tracks the current URL, queue or failure and expiry. Three occupied slots include paused, failed and cleanup-pending resources. The oldest eligible queued PR gets the next verified free slot. A deployment starts a 14-day lifetime. The comment warns during the last 48 hours.

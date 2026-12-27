@@ -409,6 +409,32 @@ describe("synthetic preview seeding on real migrations and fake R2", () => {
 });
 
 describe("preserve existing data and never re-seed on redeploy", () => {
+  it("resumes only an exact interrupted synthetic upload and never rewrites its objects", async () => {
+    const source = createMigratedDb(),
+      db = createMigratedDb(),
+      bucket = createFakeBucket();
+    try {
+      await seedPreviewWorkspace({ db: source, bucket, ...validInput() });
+      const original = new Map(bucket.objects);
+      const [key, body] = original.entries().next().value;
+      bucket.objects.clear();
+      bucket.objects.set(key, Buffer.alloc(body.length, 42));
+      assert.equal((await seedPreviewWorkspace({ db, bucket, ...validInput() })).seeded, false);
+      assert.equal(bucket.objects.size, 1);
+      bucket.objects.set(key, body);
+      const put = bucket.put;
+      bucket.put = async (k, b) => {
+        assert.notEqual(k, key);
+        await put(k, b);
+      };
+      assert.equal((await seedPreviewWorkspace({ db, bucket, ...validInput() })).seeded, true);
+      assert.deepEqual(bucket.objects, original);
+      assert.equal(await countRows(db, "users"), 1);
+    } finally {
+      source.close();
+      db.close();
+    }
+  });
   it("is idempotent on a second run against the same D1 and R2", async () => {
     const db = createMigratedDb();
     const bucket = createFakeBucket();

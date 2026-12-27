@@ -177,6 +177,9 @@ function makeApi({ databaseId = DATABASE_ID, bucketName = "notable-preview-pr-42
       }));
       return page;
     }
+    if (method === "GET" && pathname.startsWith(`${r2Prefix}/`)) {
+      return objects.get(decodeURIComponent(pathname.slice(r2Prefix.length + 1)));
+    }
     if (method === "PUT" && pathname.startsWith(`${r2Prefix}/`)) {
       const key = decodeURIComponent(pathname.slice(r2Prefix.length + 1));
       objects.set(key, Buffer.isBuffer(body) ? body : Buffer.from(String(body), "utf8"));
@@ -573,6 +576,29 @@ describe("publish preview deployment", () => {
     }
   });
 
+  for (const committed of [false, true]) {
+    it(`recovers after a lost D1 response (committed=${committed}) without overwriting R2`, async () => {
+      const api = makeApi(),
+        run = makeRun();
+      try {
+        const interrupted = async (...args) => {
+          if (!args[2]?.batch) return api(...args);
+          if (committed) await api(...args);
+          throw Error("lost response");
+        };
+        await assert.rejects(publish(validOptions({ api: interrupted, run })));
+        assert.equal(api.objects.size, 18);
+        const before = api.calls.length;
+        const retry = await publish(validOptions({ api, run }));
+        assert.equal(retry.seeded, !committed);
+        assert.equal(api.calls.slice(before).filter((c) => c.method === "PUT").length, 0);
+        assert.equal(api.db.prepare("SELECT count(*) AS n FROM hosted_identities").get().n, 1);
+      } finally {
+        api.close();
+      }
+    });
+  }
+
   it("provides pure, reusable D1 and R2 Cloudflare API adapters", async () => {
     const api = makeApi();
     const databaseId = DATABASE_ID;
@@ -607,7 +633,7 @@ describe("publish preview deployment", () => {
       );
       assert.deepEqual(
         api.calls.find((call) => call.method === "GET").path,
-        `/r2/buckets/${bucketName}/objects?per_page=2`,
+        `/r2/buckets/${bucketName}/objects?per_page=${api.objects.size + 2}`,
       );
     } finally {
       api.close();
