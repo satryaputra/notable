@@ -15,6 +15,8 @@ vi.mock("@excalidraw/excalidraw", () => ({
 vi.mock("@clerk/react", () => ({
   ClerkProvider: ({ children }: { children: ReactNode }) => children,
   AuthenticateWithRedirectCallback: () => null,
+  HandleSSOCallback: () => null,
+  SignUp: () => null,
   useAuth: () => ({ isLoaded: true, isSignedIn: false, userId: null }),
   useClerk: () => ({ signOut: vi.fn(async () => undefined) }),
 }));
