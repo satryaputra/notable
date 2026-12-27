@@ -331,6 +331,15 @@ describe("preview build gate", () => {
     assert.equal(result.reason, "stale-pr");
   });
 
+  it("uses the runner merge SHA for a null event SHA only when the live PR matches", async () => {
+    const event = { pull_request: pr({ merge_commit_sha: null }) };
+    const valid = await decide(decisionOptions({ event, runnerSha: MERGE }));
+    assert.equal(valid.eligible, true);
+    assert.equal(valid.outputs.merge_sha, MERGE);
+    const stale = await decide(decisionOptions({ event, runnerSha: "a".repeat(40) }));
+    assert.equal(stale.reason, "stale-pr");
+  });
+
   it("fails closed when the merge SHA is absent or policy loading fails", async () => {
     const noMerge = await decide(
       decisionOptions({
