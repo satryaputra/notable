@@ -154,6 +154,7 @@ describe("server-rendered hosted landing handoff", () => {
       origin: "https://notable.example",
       view: "grid",
     });
+    expect(html).toMatch(/\.preview\{[^}]*background:var\(--sidebar\)/);
     expect(html).toContain(".preview.preview-paper{background:var(--paper)}");
     expect(html).toMatch(
       /<div class="preview preview-paper"><img alt="" src="\/api\/public\/satryaputra\/thumbs\/with-thumb\?v=1"\/>/,
