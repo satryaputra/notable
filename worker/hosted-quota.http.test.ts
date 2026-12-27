@@ -347,24 +347,22 @@ function pngBytes(size: number): Buffer {
   return Buffer.concat([PNG_1X1.subarray(0, PNG_1X1.byteLength - 12), pad, iend]);
 }
 
-function seedUser(id: string, email: string, admin: boolean, persist = persistDir): void {
+function seedHostedAccounts(persist: string): void {
+  // Start Wrangler once per isolated database, not once per fixture row.
   const ts = Date.now();
-  sql(
-    `INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES ('${id}', '${email}', 'unusable-hosted-hash', 'Hosted', 'User', ${admin ? 1 : 0}, 0, ${ts}, ${ts}, NULL)`,
-    persist,
-  );
-}
-
-function seedIdentity(
-  userId: string,
-  clerkUserId: string,
-  githubId: string,
-  login: string,
-  persist = persistDir,
-): void {
-  const ts = Date.now();
-  sql(
-    `INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES ('${userId}', '${clerkUserId}', '${githubId}', '${login}', ${ts}, ${ts})`,
+  sqlFile(
+    `INSERT INTO users (id, email, password_hash, first_name, last_name, is_admin, disabled, created_at, updated_at, last_login_at) VALUES
+      ('${ids.owner}', 'owner@hosted-quota.test', 'unusable-hosted-hash', 'Hosted', 'User', 1, 0, ${ts}, ${ts}, NULL),
+      ('${ids.alice}', 'alice@hosted-quota.test', 'unusable-hosted-hash', 'Hosted', 'User', 0, 0, ${ts}, ${ts}, NULL),
+      ('${ids.bob}', 'bob@hosted-quota.test', 'unusable-hosted-hash', 'Hosted', 'User', 0, 0, ${ts}, ${ts}, NULL);
+    INSERT INTO hosted_identities (user_id, clerk_user_id, github_id, github_login, created_at, updated_at) VALUES
+      ('${ids.owner}', 'user_owner', '${OWNER_GITHUB_ID}', 'satryaputra', ${ts}, ${ts}),
+      ('${ids.alice}', 'user_alice', '2001', 'alice-notes', ${ts}, ${ts}),
+      ('${ids.bob}', 'user_bob', '2002', 'bob-notes', ${ts}, ${ts});
+    INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${ts});
+    INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES
+      ('alice-notes', '${ids.alice}', NULL, ${ts}),
+      ('bob-notes', '${ids.bob}', NULL, ${ts});`,
     persist,
   );
 }
@@ -530,27 +528,6 @@ beforeAll(async () => {
     githubLogin: "bob-notes",
   });
 
-  const seedHostedAccounts = (persist: string) => {
-    seedUser(ids.owner, "owner@hosted-quota.test", true, persist);
-    seedUser(ids.alice, "alice@hosted-quota.test", false, persist);
-    seedUser(ids.bob, "bob@hosted-quota.test", false, persist);
-    seedIdentity(ids.owner, "user_owner", OWNER_GITHUB_ID, "satryaputra", persist);
-    seedIdentity(ids.alice, "user_alice", "2001", "alice-notes", persist);
-    seedIdentity(ids.bob, "user_bob", "2002", "bob-notes", persist);
-    const claimedAt = Date.now();
-    sql(
-      `INSERT INTO hosted_reserved_names (name, user_id, created_at) VALUES ('satryaputra', '${ids.owner}', ${claimedAt})`,
-      persist,
-    );
-    sql(
-      `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('alice-notes', '${ids.alice}', NULL, ${claimedAt})`,
-      persist,
-    );
-    sql(
-      `INSERT INTO hosted_usernames (name, user_id, retired_at, created_at) VALUES ('bob-notes', '${ids.bob}', NULL, ${claimedAt})`,
-      persist,
-    );
-  };
   seedHostedAccounts(persistDir);
   seedHostedAccounts(imagePersistDir);
 

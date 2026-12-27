@@ -8,6 +8,7 @@
 // Trash — see the `[triggers]` block in wrangler.toml.
 
 import { Hono } from "hono";
+import { readClerkSessionToken } from "./clerk-session";
 import { isHostAllowed, isOriginAllowed, resolveDeploymentConfig } from "./deployment";
 import { runHostedAccountDeletionCleanup } from "./hosted-account";
 import { hostedPublicPath, loadPublicProfile, parseProfileView } from "./hosted-profile";
@@ -208,6 +209,20 @@ export default {
     }
 
     if (deployment.config.mode === "hosted") {
+      // A returning browser can paint the public HTML before React knows that
+      // onboarding is required. Session hints only choose the anonymous SPA
+      // shell here. The API still verifies the session and resolves the member.
+      if (
+        url.pathname === "/" &&
+        (readClerkSessionToken(req) ||
+          url.searchParams.has("__clerk_handshake") ||
+          /(?:^|;\s*)__client_uat=[1-9]/.test(req.headers.get("cookie") ?? ""))
+      ) {
+        const shell = await env.ASSETS.fetch(req);
+        const headers = new Headers(shell.headers);
+        headers.set("cache-control", "private, no-store");
+        return new Response(shell.body, { status: shell.status, headers });
+      }
       const publicPath = hostedPublicPath(url.pathname);
       if (publicPath) {
         const origin = deployment.config.hostedOrigin ?? url.origin;

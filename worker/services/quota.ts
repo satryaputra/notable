@@ -6,6 +6,7 @@
 // first so concurrent requests cannot overshoot, and a refused write
 // must not mutate existing objects.
 
+import { HOSTED_MEMBER_WRITE_LIMIT } from "../../src/lib/hosted-limits";
 import * as identitiesRepo from "../db/repos/hosted-identities";
 import { type DeploymentLimits, resolveDeploymentConfig } from "../deployment";
 import { resolveOwnerUserId } from "../hosted-identity";
@@ -26,7 +27,6 @@ export const SAFETY_DOCUMENT_BYTES = 25 * MB;
 export const SAFETY_UPLOAD_BYTES = 100 * MB;
 
 const HOLD_TTL_MS = 2 * 60 * 1000;
-const MAX_CONCURRENT_WRITES = 2;
 const RESERVE_ATTEMPTS = 5;
 
 export interface QuotaDelta {
@@ -655,7 +655,7 @@ async function reserve(
       .bind(now(), userId)
       .first<Required<QuotaDelta> & { count: number; revision: number }>();
     if (!snapshot) throw new QuotaError(503, "hosted quota store is unavailable");
-    if (snapshot.count >= MAX_CONCURRENT_WRITES) {
+    if (snapshot.count >= HOSTED_MEMBER_WRITE_LIMIT) {
       throw new QuotaError(429, "too many concurrent writes");
     }
 

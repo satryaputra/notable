@@ -10,7 +10,7 @@
 // Route definitions and individual pages live in `./routes`.
 
 import { useEffect, useRef } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { NotableSplash } from "@/components/NotableLogo";
 import { useAuthSessionReady, useMe } from "@/data/auth";
@@ -54,32 +54,29 @@ export default function App() {
     });
   }, [anonymous, config.data?.mode, location.pathname, location.search, navigate, sessionReady]);
 
-  useEffect(() => {
-    if (!sessionReady || config.data?.mode !== "hosted" || !me.data) return;
-    if (me.data.onboardingComplete !== false) return;
-    // OAuth may finish at the public landing page before a member claims a username.
-    // Keep explicit public profile and share links accessible during onboarding.
-    if (location.pathname === "/onboarding" || (visitor && location.pathname !== "/")) return;
-    if (location.pathname === "/login" || location.pathname.startsWith("/login/")) return;
-    const next = safeInternalPath(location.pathname + location.search, "hosted");
-    navigate(`/onboarding?next=${encodeURIComponent(next)}`, { replace: true });
-  }, [
-    config.data?.mode,
-    location.pathname,
-    location.search,
-    me.data,
-    navigate,
-    sessionReady,
-    visitor,
-  ]);
-
   // First boot only: render the splash while config, hosted Clerk, and the
   // first session probe are in flight. Public visitor routes stay mounted so
   // share links remain usable even when workspace auth is not ready.
   const bootedRef = useRef(false);
   if (sessionReady && !me.isPending) bootedRef.current = true;
+  // The hosted root doubles as an OAuth return destination. Do not mount
+  // the public profile for even one frame before resolving the session.
+  const hostedRoot = config.data?.mode === "hosted" && location.pathname === "/";
+  if (hostedRoot && (!sessionReady || me.isPending)) return <NotableSplash />;
   if (!visitor && (!sessionReady || (me.isPending && !bootedRef.current))) {
     return <NotableSplash />;
+  }
+
+  if (
+    config.data?.mode === "hosted" &&
+    me.data?.onboardingComplete === false &&
+    (hostedRoot || !visitor) &&
+    location.pathname !== "/onboarding" &&
+    location.pathname !== "/login" &&
+    !location.pathname.startsWith("/login/")
+  ) {
+    const next = safeInternalPath(location.pathname + location.search, "hosted");
+    return <Navigate to={`/onboarding?next=${encodeURIComponent(next)}`} replace />;
   }
 
   return <AppRoutes />;

@@ -179,7 +179,35 @@ export async function hostedOnboardingAndImportJourney(base, fx, fixture, opts) 
       fullPage: true,
     });
 
-    await page.goto(`${base}/`);
+    // Reproduce an OAuth return to / with a slow membership lookup. Check
+    // both the document before React boots and the frames before onboarding.
+    await page.addInitScript(() => {
+      if (location.pathname !== "/") return;
+      window.sawLanding = false;
+      const observer = new MutationObserver(() => {
+        if (
+          document.body?.textContent?.includes("Try free") ||
+          document.body?.textContent?.includes("satryaputra's public files")
+        ) {
+          window.sawLanding = true;
+        }
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
+    await page.route("**/api/me", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await route.continue();
+    });
+    const home = await page.goto(`${base}/`);
+    await page.getByRole("heading", { name: "Choose your username" }).waitFor();
+    check(
+      "[hosted incomplete member] no landing page before username setup",
+      !(await home.text()).includes("Try free") &&
+        (await page.evaluate(() => window.sawLanding)) === false &&
+        new URL(page.url()).pathname === "/onboarding",
+    );
+    await page.unroute("**/api/me");
+    await page.goto(`${base}/satryaputra`);
     await page.getByText("satryaputra's public files").waitFor();
     const dashboardLink = page.getByRole("link", { name: "Dashboard" });
     const dashboardVisible = await dashboardLink
@@ -188,7 +216,7 @@ export async function hostedOnboardingAndImportJourney(base, fx, fixture, opts) 
       .catch(() => false);
     if (!dashboardVisible) await failShot(page, shotsDir, "hosted-incomplete-public-home");
     check(
-      "[hosted incomplete member] public home stays browsable during onboarding",
+      "[hosted incomplete member] named public profile stays browsable during onboarding",
       dashboardVisible &&
         (await dashboardLink.count()) === 1 &&
         (await page.getByText("Choose your username").count()) === 0 &&
