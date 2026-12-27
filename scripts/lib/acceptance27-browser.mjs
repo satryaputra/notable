@@ -556,6 +556,8 @@ export async function creatorJourney(base, fx, fixture, opts) {
       JSON.stringify({ gridOrder, listOrder }),
     );
     await profilePreview.getByRole("button", { name: "Grid view" }).click();
+    // A reload can render the public collection before the owner session resolves.
+    await editLayout.waitFor();
     await profilePreview.getByRole("button", { name: "List view" }).focus();
     await profilePreview.keyboard.press("Tab");
     check(
