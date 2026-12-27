@@ -117,6 +117,52 @@ describe("server-rendered hosted landing handoff", () => {
     expect(named).not.toContain('id="ssr-profile"');
   });
 
+  it("applies the dark paper surface only to preview images, keeping fallback art on the dark surface", () => {
+    const html = renderPublicProfileHtml({
+      profile: {
+        username: "satryaputra",
+        githubId: "9302",
+        avatarUrl: "https://avatars.githubusercontent.test/u/9302",
+        canonicalPath: "/satryaputra",
+        items: [
+          {
+            type: "file",
+            id: "with-thumb",
+            name: "Sketch",
+            slug: "sketch",
+            kind: "excalidraw",
+            sizeBytes: 100,
+            itemCount: null,
+            updatedAt: 1000,
+            hasThumb: true,
+            thumbUpdatedAt: 1,
+          },
+          {
+            type: "file",
+            id: "no-thumb",
+            name: "Empty board",
+            slug: "empty-board",
+            kind: "notes",
+            sizeBytes: 0,
+            itemCount: null,
+            updatedAt: 1000,
+            hasThumb: false,
+            thumbUpdatedAt: 0,
+          },
+        ],
+      },
+      origin: "https://notable.example",
+      view: "grid",
+    });
+    expect(html).toContain(".preview.preview-paper{background:var(--paper)}");
+    expect(html).toMatch(
+      /<div class="preview preview-paper"><img alt="" src="\/api\/public\/satryaputra\/thumbs\/with-thumb\?v=1"\/>/,
+    );
+    expect(html).toContain(
+      '<div class="preview"><span class="type-icon notes art-lg"></span></div>',
+    );
+  });
+
   it("serves a stable guest shell with hero, SEO links and accessible placeholder", () => {
     const html = renderGuestShellHtml({
       origin: "https://notable.example",

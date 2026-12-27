@@ -125,7 +125,8 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .folder-icon.neutral{background:var(--tile-slate-bg);color:var(--tile-slate-fg)}
 .folder-card .name{font-size:13.5px;font-weight:500;letter-spacing:-.015em;line-height:19px}
 .file-card{overflow:hidden;flex-direction:column}
-.preview{aspect-ratio:16/10;background:var(--paper);display:grid;place-items:center;color:var(--muted);border-bottom:1px solid var(--border)}
+.preview{aspect-ratio:16/10;background:var(--sidebar);display:grid;place-items:center;color:var(--muted);border-bottom:1px solid var(--border)}
+.preview.preview-paper{background:var(--paper)}
 .preview img{width:100%;height:100%;object-fit:cover}
 .meta{padding:12px;display:flex;align-items:flex-start;gap:8px}
 .meta-lines{min-width:0;flex:1}
@@ -378,7 +379,7 @@ function gridItems(
           const preview = thumb
             ? `<img alt="" src="${escapeHtml(thumb)}"/>`
             : `<span class="type-icon ${escapeHtml(item.kind)} art-lg"></span>`;
-          return `<a class="file-card" href="${escapeHtml(itemHref(username, item, view))}"><div class="preview">${preview}</div><div class="meta">${typeIcon(item, 0)}<div class="meta-lines"><div class="name">${escapeHtml(item.name)}</div><div class="meta-foot"><span class="sub">${escapeHtml(kindLabel(item.kind))}</span><span class="sub">${escapeHtml(relTime(item.updatedAt, now))}</span></div></div></div></a>`;
+          return `<a class="file-card" href="${escapeHtml(itemHref(username, item, view))}"><div class="preview${thumb ? " preview-paper" : ""}">${preview}</div><div class="meta">${typeIcon(item, 0)}<div class="meta-lines"><div class="name">${escapeHtml(item.name)}</div><div class="meta-foot"><span class="sub">${escapeHtml(kindLabel(item.kind))}</span><span class="sub">${escapeHtml(relTime(item.updatedAt, now))}</span></div></div></div></a>`;
         })
         .join("");
       return `<div class="collection">${cards}</div>`;

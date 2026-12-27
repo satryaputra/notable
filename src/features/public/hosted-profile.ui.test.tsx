@@ -771,6 +771,51 @@ describe("hosted public profile UI", () => {
     expect(tryFree?.className).toContain("sm:h-9");
   });
 
+  it("keeps the dark missing-preview fallback on the dark surface without touching the file art", async () => {
+    const fallbackProfile = {
+      ...ownerProfile,
+      items: [
+        {
+          type: "file",
+          name: "Empty board",
+          slug: "empty-board",
+          kind: "excalidraw",
+          sizeBytes: 0,
+          itemCount: null,
+          updatedAt: Date.now(),
+          previewUrl: null,
+        },
+      ],
+    };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(fallbackProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+    setDarkTheme();
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Empty board");
+    const glyph = container.querySelector('[data-type="excalidraw"]');
+    expect(glyph?.className).toContain("file-art");
+    const frame = glyph?.parentElement;
+    expect(frame?.className).toContain("bg-sidebar");
+    expect(frame?.className).not.toContain("dark:bg-foreground");
+  });
+
   it("loads a claimed username home from its own profile address", async () => {
     await render(
       <HostedAuthGate>

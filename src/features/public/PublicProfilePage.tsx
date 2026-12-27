@@ -594,7 +594,12 @@ function PublicCollection({
                 to={itemHref(item.slug)}
                 className="flex flex-col overflow-hidden rounded-[14px] border border-border bg-card transition-colors hover:border-input"
               >
-                <div className="grid aspect-[16/10] place-items-center border-b border-border bg-sidebar dark:bg-foreground">
+                <div
+                  className={cn(
+                    "grid aspect-[16/10] place-items-center border-b border-border bg-sidebar",
+                    item.previewUrl && "dark:bg-foreground",
+                  )}
+                >
                   {item.previewUrl ? (
                     <img src={item.previewUrl} alt="" className="size-full object-cover" />
                   ) : (
