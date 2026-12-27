@@ -99,7 +99,7 @@ export function ClerkHostedProvider({
       signUpUrl="/login"
       afterSignOutUrl="/login"
       signInFallbackRedirectUrl="/dashboard"
-      signUpFallbackRedirectUrl="/login"
+      signUpFallbackRedirectUrl="/dashboard"
       routerPush={(to) => navigate(to)}
       routerReplace={(to) => navigate(to, { replace: true })}
     >
