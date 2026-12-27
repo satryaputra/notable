@@ -25,6 +25,7 @@ const clerkAuth = {
 };
 const authenticateWithRedirect = vi.fn(async () => undefined);
 const clerkSignOut = vi.fn(async (_options?: { redirectUrl?: string }) => undefined);
+const callbackProps = vi.fn();
 let clerkProviderMounted = false;
 
 vi.mock("@clerk/react", () => ({
@@ -32,7 +33,8 @@ vi.mock("@clerk/react", () => ({
     clerkProviderMounted = true;
     return children;
   },
-  AuthenticateWithRedirectCallback: () => {
+  AuthenticateWithRedirectCallback: (props: unknown) => {
+    callbackProps(props);
     if (!clerkProviderMounted) {
       throw new Error("Clerk is unavailable");
     }
@@ -167,6 +169,41 @@ describe("hosted GitHub login UI", () => {
     container.remove();
     vi.unstubAllGlobals();
   });
+
+  it.each([
+    [true, "/f/example?view=list", "/f/example?view=list"],
+    [true, "//outside.example", "/dashboard"],
+    [false, "/dashboard", "/dashboard"],
+  ] as const)(
+    "handles GitHub callback with registration=%s and next=%s",
+    async (enabled, target, next) => {
+      callbackProps.mockClear();
+      fetchMock.mockImplementation(async () =>
+        json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: enabled,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        }),
+      );
+      await render(
+        <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+          <HostedSsoCallbackPage />
+        </ClerkHostedProvider>,
+        `/login/sso-callback?next=${encodeURIComponent(target)}`,
+      );
+      await waitForText("Returning from GitHub");
+      const signup = enabled ? `/onboarding?next=${encodeURIComponent(next)}` : "/login";
+      expect(callbackProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          transferable: enabled,
+          signInForceRedirectUrl: next,
+          signUpForceRedirectUrl: signup,
+          signUpFallbackRedirectUrl: signup,
+        }),
+      );
+    },
+  );
 
   it("shows only Continue with GitHub and keeps a canceled page usable", async () => {
     await render(

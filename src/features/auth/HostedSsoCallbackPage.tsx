@@ -21,14 +21,17 @@ export function HostedSsoCallbackPage() {
     return <Navigate to="/login" replace />;
   }
 
+  const allowSignUp = config.data.registrationEnabled === true;
+  const afterSignUp = allowSignUp ? `/onboarding?next=${encodeURIComponent(next)}` : "/login";
+
   return (
     <AuthShell title="Finishing sign-in" description="Returning from GitHub…">
       <AuthenticateWithRedirectCallback
         signInFallbackRedirectUrl={next}
         signInForceRedirectUrl={next}
-        signUpFallbackRedirectUrl="/login"
-        signUpForceRedirectUrl="/login"
-        transferable={false}
+        signUpFallbackRedirectUrl={afterSignUp}
+        signUpForceRedirectUrl={afterSignUp}
+        transferable={allowSignUp}
       />
     </AuthShell>
   );
