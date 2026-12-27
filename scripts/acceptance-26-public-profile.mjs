@@ -204,7 +204,14 @@ async function main() {
     async function wordmarkClearance(page) {
       const mark = await page.locator('svg[aria-label="Cloudflare"]').boundingBox();
       const dash = await page.locator("#architecture svg rect[stroke-dasharray]").boundingBox();
-      return { mark, dash, gap: mark && dash ? dash.y - (mark.y + mark.height) : null };
+      const gap = mark && dash ? dash.y - (mark.y + mark.height) : null;
+      const aligned = mark && dash && Math.abs(mark.x - dash.x) <= 2;
+      return {
+        mark,
+        dash,
+        gap,
+        valid: Boolean(aligned && gap !== null && Math.abs(gap - 8) <= 0.5),
+      };
     }
 
     // ─── Desktop 1600 × 900 ───────────────────────────────────────────
@@ -244,14 +251,11 @@ async function main() {
     const desktopWordmark = await wordmarkClearance(desktopPage);
     check(
       "desktop Cloudflare wordmark sits above the dashed outline with clearance",
-      Boolean(desktopWordmark.mark) &&
-        Boolean(desktopWordmark.dash) &&
-        Math.abs(desktopWordmark.mark.x - desktopWordmark.dash.x) <= 2 &&
-        (desktopWordmark.gap ?? -1) >= 8,
+      desktopWordmark.valid,
       JSON.stringify(desktopWordmark),
     );
 
-    const diagram = desktopPage.locator("#architecture svg").first();
+    const diagram = desktopPage.locator("#architecture svg:has(rect[stroke-dasharray])").first();
     const connectors = diagram.locator("path");
     const connectorCount = await connectors.count();
     const diagramBox = await diagram.boundingBox();
@@ -378,7 +382,7 @@ async function main() {
     const mobilePage = mobile.page;
     const mobileHero = await mobileHeroBox(mobilePage);
     const mobileArrows = await mobilePage
-      .locator("#architecture svg")
+      .locator("#architecture svg:has(rect[stroke-dasharray])")
       .first()
       .locator("path")
       .evaluateAll((nodes) =>
@@ -403,10 +407,7 @@ async function main() {
     const mobileWordmark = await wordmarkClearance(mobilePage);
     check(
       "mobile Cloudflare wordmark clears the dashed outline",
-      Boolean(mobileWordmark.mark) &&
-        Boolean(mobileWordmark.dash) &&
-        Math.abs(mobileWordmark.mark.x - mobileWordmark.dash.x) <= 2 &&
-        (mobileWordmark.gap ?? -1) >= 8,
+      mobileWordmark.valid,
       JSON.stringify(mobileWordmark),
     );
     check(

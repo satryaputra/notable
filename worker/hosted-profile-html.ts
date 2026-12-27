@@ -81,7 +81,7 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .btn-ghost{color:var(--fg)}
 .diagram{position:relative;width:492px;flex:none;display:flex;align-items:center;justify-content:center;background-color:var(--sidebar);background-image:radial-gradient(circle,var(--input) .9px,transparent 1px);background-size:14px 14px;background-position:center;border-left:1px solid var(--border);padding:24px}
 .diagram-inner{width:100%;max-width:468px}
-.cf-strip{margin-left:25.2%;width:21.4%;margin-bottom:8px}
+.cf-strip{margin-left:25.2%;width:21.4%;margin-bottom:calc(8px - 100% * 16 / 468)}
 .cf-strip svg{display:block;width:100%;height:auto}
 .flow{position:relative;width:100%;aspect-ratio:468/204;container-type:inline-size;font-weight:570;letter-spacing:-.018em}
 .connections{position:absolute;inset:0;width:100%;height:100%;display:block}
@@ -98,13 +98,13 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .identity{display:flex;flex-direction:column;align-items:stretch;margin:36px 0 16px;gap:12px}
 .who{display:flex;width:100%;min-width:0;align-items:center;gap:12px}
 .who img{width:34px;height:34px;flex:none;border-radius:999px;object-fit:cover;background:var(--sidebar)}
-.who h2{margin:0;font:570 20px/28px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.024em}
+.who h2{min-width:0;margin:0;font:570 20px/28px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.024em}
 .who h2 .username{overflow-wrap:break-word}
 .who h2 .suffix{white-space:nowrap}
 .views{display:inline-flex;height:34px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:3px;background:var(--card)}
 .views a{display:grid;place-items:center;width:32px;height:28px;border-radius:8px;text-decoration:none;color:var(--muted);outline:none}
 .views a:hover{background:color-mix(in srgb,var(--accent) 40%,transparent);color:var(--fg)}
-.views a:focus-visible{box-shadow:0 0 0 2px var(--ring)}
+.views a:focus-visible{outline:2px solid var(--ring);outline-offset:1px}
 .views a[aria-current=page]{background:var(--accent);color:var(--fg);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ring) 60%,transparent)}
 .views svg{width:16px;height:16px}
 .views a[aria-current=page] svg{stroke-width:2.4}

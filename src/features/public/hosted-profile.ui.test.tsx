@@ -302,7 +302,7 @@ describe("hosted public profile UI", () => {
     const list = container.querySelector('button[aria-label="List view"]');
     expect(grid?.getAttribute("aria-pressed")).toBe("true");
     expect(list?.getAttribute("aria-pressed")).toBe("false");
-    expect(grid?.className).toContain("ring-ring");
+    expect(grid?.classList.contains("ring-ring/60")).toBe(true);
     expect(grid?.className).toContain("focus-visible:ring-ring");
     expect(list?.className).toContain("focus-visible:ring-ring");
     const activeStroke = Number(grid?.querySelector("svg")?.getAttribute("stroke-width"));

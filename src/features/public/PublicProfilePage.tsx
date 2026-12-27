@@ -89,7 +89,11 @@ function ArchitectureDiagram() {
       }}
     >
       <div className="w-full max-w-[468px]">
-        <div className="mb-2 ml-[25.2%] w-[21.4%]">
+        {/* Subtract the 16-unit inset above the dashed box in the 468-wide SVG. */}
+        <div
+          className="ml-[25.2%] w-[21.4%]"
+          style={{ marginBottom: "calc(8px - 100% * 16 / 468)" }}
+        >
           <CloudflareWordmark className="block h-auto w-full" />
         </div>
         <div
