@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -778,5 +780,109 @@ describe("staging tree hygiene", () => {
     assert.match(outputs, /validated=true/);
     assert.match(outputs, /merge_sha=3333333333333333333333333333333333333333/);
     assert.equal(collectFiles(stagingDir).includes("worker/index.js"), true);
+  });
+});
+
+describe("staging path ownership and physical overlap", () => {
+  it("rejects a staging parent junction that resolves inside the artifact", (t) => {
+    const { trustedRoot, artifactDir, base } = makeFixture(t);
+    const artifactFiles = collectFiles(artifactDir);
+    const link = path.join(base, "artifact-link");
+    assert.equal(createSymlink(artifactDir, link, "junction"), true);
+    const linkedStaging = path.join(link, "staging");
+
+    expectFailure(
+      () =>
+        validateArtifact({
+          artifactDir,
+          trustedRoot,
+          expected: expected(),
+          stagingDir: linkedStaging,
+        }),
+      "unsafe-staging-dir",
+    );
+    assert.equal(existsSync(linkedStaging), false);
+    assert.equal(readdirSync(artifactDir).includes("staging"), false);
+    assert.deepEqual(collectFiles(artifactDir), artifactFiles);
+  });
+
+  it("rejects an artifact physically inside a junction-resolved staging ancestor", (t) => {
+    const { trustedRoot, artifactDir, base } = makeFixture(t);
+    const stageHost = mkdtempSync(path.join(tmpdir(), "notable-validate-host-"));
+    t.after(() => rmSync(stageHost, { recursive: true, force: true }));
+    const movedArtifact = path.join(stageHost, "staging", "artifact");
+    mkdirSync(path.dirname(movedArtifact), { recursive: true });
+    renameSync(artifactDir, movedArtifact);
+    const link = path.join(base, "stage-link");
+    assert.equal(createSymlink(stageHost, link, "junction"), true);
+    const stagingDir = path.join(link, "staging");
+
+    expectFailure(
+      () =>
+        validateArtifact({
+          artifactDir: movedArtifact,
+          trustedRoot,
+          expected: expected(),
+          stagingDir,
+        }),
+      "unsafe-staging-dir",
+    );
+    assert.equal(existsSync(path.join(stageHost, "staging", "staging")), false);
+  });
+
+  it("removes a fresh private staging directory when a copy fails", (t) => {
+    const { trustedRoot, artifactDir } = makeFixture(t);
+    const before = new Set(
+      readdirSync(tmpdir()).filter((name) => name.startsWith("notable-preview-staging-")),
+    );
+    let copies = 0;
+    expectFailure(
+      () =>
+        validateArtifact({
+          artifactDir,
+          trustedRoot,
+          expected: expected(),
+          copyFile: (src, dest) => {
+            copies += 1;
+            if (copies === 3) throw new Error("simulated copy failure");
+            copyFileSync(src, dest);
+          },
+        }),
+      "staging-failed",
+    );
+    assert.equal(copies, 3);
+    assert.deepEqual(
+      readdirSync(tmpdir()).filter(
+        (name) => name.startsWith("notable-preview-staging-") && !before.has(name),
+      ),
+      [],
+    );
+  });
+
+  it("never recursively cleans unowned paths or caller files when staging fails", (t) => {
+    const { trustedRoot, artifactDir, base, stagingDir } = makeFixture(t);
+    const artifactFiles = collectFiles(artifactDir);
+    write(path.join(base, "caller.txt"), "caller-owned");
+    let copies = 0;
+    expectFailure(
+      () =>
+        validateArtifact({
+          artifactDir,
+          trustedRoot,
+          expected: expected(),
+          stagingDir,
+          copyFile: (src, dest) => {
+            copies += 1;
+            if (copies === 2) throw new Error("simulated copy failure");
+            copyFileSync(src, dest);
+          },
+        }),
+      "staging-failed",
+    );
+    assert.equal(copies, 2);
+    assert.equal(existsSync(stagingDir), true);
+    assert.deepEqual(readdirSync(stagingDir), []);
+    assert.equal(readFileSync(path.join(base, "caller.txt"), "utf8"), "caller-owned");
+    assert.deepEqual(collectFiles(artifactDir), artifactFiles);
   });
 });

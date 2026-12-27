@@ -19,6 +19,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -503,26 +505,91 @@ function isInside(child, parent) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function prepareStaging(stagingDir, artifactDir, created) {
-  const target = stagingDir ?? mkdtempSync(path.join(tmpdir(), "notable-preview-staging-"));
-  const owned = stagingDir === undefined || created;
+/**
+ * Resolve the physical path of a directory, including existing ancestors, so
+ * symlinks and Windows junctions cannot disguise a staging/artifact overlap.
+ */
+function physicalPath(target) {
+  const absolute = path.resolve(target);
+  const pending = [];
+  let current = absolute;
+  while (true) {
+    try {
+      return path.join(realpathSync(current), ...pending);
+    } catch (error) {
+      try {
+        lstatSync(current);
+        // Exists as a broken link or inaccessible entry: never traverse it.
+        fail("unsafe-staging-dir", target);
+      } catch (statError) {
+        if (statError instanceof ArtifactValidationError) throw statError;
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+          fail("unsafe-staging-dir", target);
+        }
+      }
+      const parent = path.dirname(current);
+      const name = path.basename(current);
+      if (parent === current || !name) fail("unsafe-staging-dir", target);
+      pending.unshift(name);
+      current = parent;
+    }
+  }
+}
+
+function prepareStaging(stagingDir, artifactDir) {
+  const physicalArtifact = physicalPath(artifactDir);
+  const owned = stagingDir === undefined || stagingDir === null;
+  const target = owned ? mkdtempSync(path.join(tmpdir(), "notable-preview-staging-")) : stagingDir;
+  if (typeof target !== "string" || target === "") fail("unsafe-staging-dir", target);
+  const physicalTarget = physicalPath(target);
+  if (isInside(physicalTarget, physicalArtifact) || isInside(physicalArtifact, physicalTarget)) {
+    if (owned) rmSync(physicalTarget, { recursive: true, force: true });
+    fail("unsafe-staging-dir", target);
+  }
   const stat = existsSync(target) ? lstatOrFail(target, "unsafe-staging-dir") : null;
   if (stat) {
     if (stat.isSymbolicLink() || !stat.isDirectory()) fail("unsafe-staging-dir", target);
     if (readdirSync(target).length > 0) fail("unsafe-staging-dir", target);
   }
-  if (isInside(target, artifactDir) || isInside(artifactDir, target)) {
-    fail("unsafe-staging-dir", target);
-  }
-  return { target, owned, existed: Boolean(stat) };
+  return { target, owned, physicalTarget };
 }
 
-function stageFiles(target, staged) {
+function stageFiles(target, staged, copy = copyFileSync) {
   mkdirSync(target, { recursive: true });
-  for (const file of staged) {
-    const dest = path.join(target, ...file.rel.split("/"));
-    mkdirSync(path.dirname(dest), { recursive: true });
-    copyFileSync(file.full, dest);
+  const createdFiles = [];
+  const createdDirs = [];
+  function ensureDir(dir) {
+    if (existsSync(dir)) return;
+    const parent = path.dirname(dir);
+    if (parent !== dir) ensureDir(parent);
+    mkdirSync(dir);
+    createdDirs.push(dir);
+  }
+  try {
+    for (const file of staged) {
+      const dest = path.join(target, ...file.rel.split("/"));
+      ensureDir(path.dirname(dest));
+      copy(file.full, dest);
+      createdFiles.push(dest);
+    }
+  } catch (error) {
+    // Remove only entries staged by this attempt; never recursively delete
+    // caller-owned paths.
+    for (const dest of createdFiles) {
+      try {
+        rmSync(dest, { force: true });
+      } catch {
+        continue;
+      }
+    }
+    for (let i = createdDirs.length - 1; i >= 0; i -= 1) {
+      try {
+        rmdirSync(createdDirs[i]);
+      } catch {
+        continue;
+      }
+    }
+    throw error;
   }
 }
 
@@ -535,6 +602,7 @@ export function validateArtifact({
   trustedRoot = process.cwd(),
   expected = {},
   stagingDir = null,
+  copyFile = copyFileSync,
 } = {}) {
   const { manifest } = assertExpected(expected);
   const workerConfig = previewWorkerConfig({
@@ -564,11 +632,12 @@ export function validateArtifact({
   const assets = assertStaticAssets(files, dirs, trusted);
 
   const staged = [worker, ...migrations, ...assets.staged];
-  const { target, owned } = prepareStaging(stagingDir, artifactDir, false);
+  const { target, owned, physicalTarget } = prepareStaging(stagingDir, artifactDir);
   try {
-    stageFiles(target, staged);
+    stageFiles(target, staged, copyFile);
   } catch (error) {
-    if (owned) rmSync(target, { recursive: true, force: true });
+    // Only a freshly created private staging tree may be removed recursively.
+    if (owned) rmSync(physicalTarget, { recursive: true, force: true });
     fail("staging-failed", error.message);
   }
 
