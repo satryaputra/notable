@@ -8,13 +8,17 @@
 import { readFileSync } from "node:fs";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
+import {
+  PREVIEW_BASE_DOMAIN,
+  PROBE_BODY,
+  PROBE_PATH,
+  ROBOTS_TAG,
+  STABLE_HOST_PATTERN,
+} from "../../worker/preview-probe-constants.js";
 
-export const PREVIEW_BASE_DOMAIN = "notable-preview.satryaputra.com";
-export const STABLE_HOST_PATTERN = /^pr-[1-9][0-9]*\.notable-preview\.satryaputra\.com$/;
-export const ACCESS_LOGIN_HOST_PATTERN = /^[a-z0-9-]+\.cloudflareaccess\.com$/;
-export const PROBE_PATH = "/__preview_probe";
-export const PROBE_BODY = "notable-preview-private-probe/1\n";
-export const ROBOTS_TAG = "noindex, nofollow";
+export { PREVIEW_BASE_DOMAIN, PROBE_BODY, PROBE_PATH, ROBOTS_TAG, STABLE_HOST_PATTERN };
+export const ACCESS_LOGIN_HOST = "satryaputra.cloudflareaccess.com";
+export const ACCESS_LOGIN_PATH_PREFIX = "/cdn-cgi/access/login/";
 export const DEFAULT_TIMEOUT_MS = 10_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -47,8 +51,9 @@ export function stableHostFromInput({ host, pr } = {}) {
   return candidate;
 }
 
-export function isAccessLoginRedirect(response) {
+export function isAccessLoginRedirect(response, expectedHost) {
   if (!REDIRECT_STATUSES.has(response.status)) return false;
+  if (!STABLE_HOST_PATTERN.test(expectedHost)) return false;
   const location = response.headers.get("location");
   if (!location) return false;
   let url;
@@ -61,8 +66,10 @@ export function isAccessLoginRedirect(response) {
     url.protocol === "https:" &&
     url.username === "" &&
     url.password === "" &&
-    ACCESS_LOGIN_HOST_PATTERN.test(url.hostname) &&
-    url.pathname.startsWith("/cdn-cgi/access/")
+    url.hostname === ACCESS_LOGIN_HOST &&
+    url.port === "" &&
+    url.hash === "" &&
+    url.pathname === `${ACCESS_LOGIN_PATH_PREFIX}${expectedHost}`
   );
 }
 
@@ -86,11 +93,10 @@ function withTimeout(promise, timeoutMs, code) {
   });
 }
 
-async function request(url, headers, timeoutMs, fetchImpl) {
+async function fetchOnce(url, headers, timeoutMs, fetchImpl) {
   const signal = AbortSignal.timeout(timeoutMs);
-  let response;
   try {
-    response = await fetchImpl(url, {
+    return await fetchImpl(url, {
       method: "GET",
       headers,
       redirect: "manual",
@@ -103,14 +109,6 @@ async function request(url, headers, timeoutMs, fetchImpl) {
     }
     throw new SmokeError("NETWORK_ERROR", "HTTPS probe request failed");
   }
-  if (response.status >= 300 && response.status < 400) {
-    // Never follow a redirect: credentials must not leave the exact stable host.
-    if (!isAccessLoginRedirect(response) || headers["CF-Access-Client-Secret"] !== undefined) {
-      throw new SmokeError("UNEXPECTED_REDIRECT", "refused to follow an unexpected redirect");
-    }
-    return { response, accessMode: "redirect" };
-  }
-  return { response, accessMode: null };
 }
 
 function robotsTokens(value) {
@@ -149,29 +147,31 @@ export async function runSmoke(options = {}) {
   const url = `https://${host}${PROBE_PATH}`;
 
   // Phase 1: unauthenticated HTTPS Access challenge. No service credentials.
-  const { response: challengeResponse, accessMode } = await request(url, {}, timeoutMs, fetchImpl);
-  let challenge;
-  if (accessMode === "redirect") {
-    challenge = { status: challengeResponse.status, mode: "redirect" };
-  } else if (challengeResponse.status === 401 || challengeResponse.status === 403) {
-    challenge = { status: challengeResponse.status, mode: "strict" };
-  } else if (challengeResponse.status === 200) {
-    throw new SmokeError("ACCESS_NOT_ENFORCED", "preview answered 200 without an Access challenge");
-  } else {
-    throw new SmokeError(
-      "UNEXPECTED_ACCESS_STATUS",
-      `unexpected Access status ${challengeResponse.status}`,
-    );
+  // Only the exact Access login redirect proves Access is enforcing this host.
+  const challengeResponse = await fetchOnce(url, {}, timeoutMs, fetchImpl);
+  if (!isAccessLoginRedirect(challengeResponse, host)) {
+    if (REDIRECT_STATUSES.has(challengeResponse.status)) {
+      // Never follow a redirect: credentials must not leave the exact stable host.
+      throw new SmokeError("UNEXPECTED_REDIRECT", "refused to follow an unexpected redirect");
+    }
+    if (challengeResponse.status === 200) {
+      throw new SmokeError("ACCESS_NOT_ENFORCED", "preview answered 200 without an Access challenge");
+    }
+    throw new SmokeError("UNEXPECTED_ACCESS_STATUS", "unexpected Access status");
   }
 
-  // Phase 2: authenticated static probe on the same exact stable host only.
+  // Phase 2: authenticated static probe on the same exact stable host only,
+  // after the Access challenge has been verified.
   const headers = {
     "CF-Access-Client-Id": clientId,
     "CF-Access-Client-Secret": clientSecret,
   };
-  const { response: probeResponse } = await request(url, headers, timeoutMs, fetchImpl);
+  const probeResponse = await fetchOnce(url, headers, timeoutMs, fetchImpl);
+  if (REDIRECT_STATUSES.has(probeResponse.status)) {
+    throw new SmokeError("UNEXPECTED_REDIRECT", "refused to follow an unexpected redirect");
+  }
   if (probeResponse.status !== 200) {
-    throw new SmokeError("PROBE_FAILED", `authenticated probe returned ${probeResponse.status}`);
+    throw new SmokeError("PROBE_FAILED", "authenticated probe failed");
   }
 
   const tokens = robotsTokens(probeResponse.headers.get("x-robots-tag"));
@@ -188,8 +188,8 @@ export async function runSmoke(options = {}) {
     ok: true,
     host,
     url,
-    accessChallenge: challenge,
-    probe: { status: 200, robotsTag: probeResponse.headers.get("x-robots-tag") },
+    accessChallenge: { mode: "redirect" },
+    probe: { status: 200, robotsTag: ROBOTS_TAG },
   };
 }
 

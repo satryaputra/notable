@@ -62,8 +62,8 @@ describe("wrangler.preview.toml isolates the parent preview Worker", () => {
   it("has no production bindings, assets, cron triggers or credential literals", () => {
     assert.doesNotMatch(config, /\[assets\]|\[\[r2_buckets\]\]|\[\[d1_databases\]\]|\[triggers\]/);
     assert.doesNotMatch(config, /\[\[services\]\]|\[\[kv_namespaces\]\]|\[\[queues\]\]/);
-    for (const sqlite of ["database_id", "bucket_name", "SESSION_SECRET", "CLERK_", "ACCESS_"]) {
-      assert.doesNotMatch(config, new RegExp(sqlite), sqlite);
+    for (const forbiddenKey of ["database_id", "bucket_name", "SESSION_SECRET", "CLERK_", "ACCESS_"]) {
+      assert.doesNotMatch(config, new RegExp(forbiddenKey), forbiddenKey);
     }
     assert.doesNotMatch(production, /notable-preview/);
     assert.doesNotMatch(hostedProduction, /notable-preview/);

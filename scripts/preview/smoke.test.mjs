@@ -3,7 +3,20 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { PROBE_BODY, PROBE_PATH, ROBOTS_TAG, runSmoke, stableHostFromInput } from "./smoke.mjs";
+import {
+  PROBE_BODY as WORKER_PROBE_BODY,
+  PROBE_PATH as WORKER_PROBE_PATH,
+  ROBOTS_TAG as WORKER_ROBOTS_TAG,
+  STABLE_HOST_PATTERN as WORKER_STABLE_HOST_PATTERN,
+} from "../../worker/preview-private.js";
+import {
+  PROBE_BODY,
+  PROBE_PATH,
+  ROBOTS_TAG,
+  STABLE_HOST_PATTERN,
+  runSmoke,
+  stableHostFromInput,
+} from "./smoke.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SMOKE_SCRIPT = path.join(ROOT, "scripts", "preview", "smoke.mjs");
@@ -11,7 +24,7 @@ const HOST = "pr-1.notable-preview.satryaputra.com";
 const EXPECTED_URL = `https://${HOST}${PROBE_PATH}`;
 const CLIENT_ID = "test-client-id.access";
 const CLIENT_SECRET = "super-secret-value-must-never-leak";
-const ACCESS_LOGIN = "https://notable.cloudflareaccess.com/cdn-cgi/access/login?redirect_url=1";
+const ACCESS_LOGIN = `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}?redirect_url=1`;
 
 function response(body, init = {}) {
   return new Response(body, init);
@@ -52,6 +65,15 @@ function baseOptions(fetchImpl) {
     timeoutMs: 1000,
   };
 }
+
+describe("shared private preview probe constants", () => {
+  it("uses the same canonical probe constants and stable host regex as the Worker", () => {
+    assert.equal(PROBE_PATH, WORKER_PROBE_PATH);
+    assert.equal(PROBE_BODY, WORKER_PROBE_BODY);
+    assert.equal(ROBOTS_TAG, WORKER_ROBOTS_TAG);
+    assert.equal(STABLE_HOST_PATTERN.source, WORKER_STABLE_HOST_PATTERN.source);
+  });
+});
 
 describe("stable preview host validation", () => {
   it("accepts only exact stable pr-N preview hosts and canonical PR numbers", () => {
@@ -107,12 +129,51 @@ describe("runSmoke Access challenge phase", () => {
     assert.ok(calls[1].init.signal instanceof AbortSignal);
   });
 
-  it("accepts 401/403 from strict service token authentication", async () => {
-    for (const status of [401, 403]) {
-      const { fetchImpl } = recordingFetch([accessChallenge(status, null), authenticatedProbe()]);
+  it("accepts the exact Access login challenge with a query or default port", async () => {
+    for (const location of [
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}`,
+      ACCESS_LOGIN,
+      `https://satryaputra.cloudflareaccess.com:443/cdn-cgi/access/login/${HOST}?kid=abc`,
+    ]) {
+      const { calls, fetchImpl } = recordingFetch([
+        accessChallenge(302, location),
+        authenticatedProbe(),
+      ]);
       const result = await runSmoke(baseOptions(fetchImpl));
       assert.equal(result.ok, true);
-      assert.equal(result.accessChallenge.mode, "strict");
+      assert.equal(result.accessChallenge.mode, "redirect");
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].init.headers["CF-Access-Client-Secret"], undefined);
+    }
+  });
+
+  it("rejects fake Access tenants and lookalike login origins", async () => {
+    for (const location of [
+      `https://notable.cloudflareaccess.com/cdn-cgi/access/login/${HOST}`,
+      `https://satryaputra.cloudflareaccess.com.evil.example/cdn-cgi/access/login/${HOST}`,
+      `https://evil.example/cdn-cgi/access/login/${HOST}`,
+      `http://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}`,
+    ]) {
+      const { calls, fetchImpl } = recordingFetch([accessChallenge(302, location)]);
+      await assert.rejects(runSmoke(baseOptions(fetchImpl)), { code: "UNEXPECTED_REDIRECT" });
+      assert.equal(calls.length, 1);
+    }
+  });
+
+  it("rejects wrong Access login paths, userinfo, fragments and nondefault ports", async () => {
+    for (const location of [
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login`,
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/pr-2.notable-preview.satryaputra.com`,
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}/extra`,
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/wrong/${HOST}`,
+      `https://user@satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}`,
+      `https://user:pass@satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}`,
+      `https://satryaputra.cloudflareaccess.com:8443/cdn-cgi/access/login/${HOST}`,
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}#fragment`,
+    ]) {
+      const { calls, fetchImpl } = recordingFetch([accessChallenge(302, location)]);
+      await assert.rejects(runSmoke(baseOptions(fetchImpl)), { code: "UNEXPECTED_REDIRECT" });
+      assert.equal(calls.length, 1);
     }
   });
 
@@ -126,16 +187,26 @@ describe("runSmoke Access challenge phase", () => {
     for (const location of [
       `https://${HOST}/`,
       "https://notable.satryaputra.com/",
-      "http://notable.cloudflareaccess.com/cdn-cgi/access/login",
-      "https://evil.example/cdn-cgi/access/login",
-      "https://notable.cloudflareaccess.com.evil.example/cdn-cgi/access/login",
-      "https://notable.cloudflareaccess.com/wrong/path",
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}/../other`,
+      `https://satryaputra.cloudflareaccess.com/cdn-cgi/access/login/${HOST}@evil.example`,
       "",
       null,
     ]) {
       const { calls, fetchImpl } = recordingFetch([accessChallenge(302, location)]);
       await assert.rejects(runSmoke(baseOptions(fetchImpl)), { code: "UNEXPECTED_REDIRECT" });
       assert.equal(calls.length, 1);
+    }
+  });
+
+  it("rejects plain 401/403 denials without sending service credentials", async () => {
+    for (const status of [401, 403]) {
+      const { calls, fetchImpl } = recordingFetch([accessChallenge(status, null)]);
+      await assert.rejects(runSmoke(baseOptions(fetchImpl)), {
+        code: "UNEXPECTED_ACCESS_STATUS",
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].init.headers["CF-Access-Client-Id"], undefined);
+      assert.equal(calls[0].init.headers["CF-Access-Client-Secret"], undefined);
     }
   });
 
@@ -174,17 +245,32 @@ describe("runSmoke authenticated probe phase", () => {
     }
   });
 
+  it("returns only the canonical robots tag and never logs raw response headers", async () => {
+    const leakedTag = `noindex, nofollow, reflected:${CLIENT_SECRET}`;
+    const { fetchImpl } = recordingFetch([
+      accessChallenge(),
+      authenticatedProbe({ robotsTag: leakedTag }),
+    ]);
+
+    const result = await runSmoke(baseOptions(fetchImpl));
+
+    assert.equal(result.ok, true);
+    assert.equal(result.probe.robotsTag, ROBOTS_TAG);
+    assert.doesNotMatch(JSON.stringify(result), /super-secret-value|reflected:/);
+  });
+
   it("requires noindex in X-Robots-Tag and the exact static probe body", async () => {
     for (const overrides of [
       { robotsTag: "index, follow" },
       { robotsTag: "" },
       { body: "notable app html with secrets" },
       { body: `${PROBE_BODY}${CLIENT_SECRET}` },
+      { body: `${PROBE_BODY}${CLIENT_SECRET}`, robotsTag: `noindex, nofollow, ${CLIENT_SECRET}` },
     ]) {
       const { fetchImpl } = recordingFetch([accessChallenge(), authenticatedProbe(overrides)]);
       await assert.rejects(runSmoke(baseOptions(fetchImpl)), (error) => {
         assert.equal(error.code, "PROBE_FAILED");
-        assert.doesNotMatch(error.message, /super-secret-value/);
+        assert.doesNotMatch(error.message, /super-secret-value|reflected:/);
         return true;
       });
     }
@@ -219,6 +305,29 @@ describe("runSmoke authenticated probe phase", () => {
       return true;
     });
     assert.equal(calls.length, 1);
+  });
+
+  it("enforces the timeout when the authenticated second phase hangs", async () => {
+    const calls = [];
+    const hangingSecondFetch = (url, init) => {
+      calls.push({ url: String(url), init });
+      if (calls.length === 1) return Promise.resolve(accessChallenge());
+      return new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    };
+    await assert.rejects(
+      runSmoke({ ...baseOptions(hangingSecondFetch), timeoutMs: 20 }),
+      (error) => {
+        assert.equal(error.code, "TIMEOUT");
+        assert.doesNotMatch(error.message, /super-secret-value/);
+        return true;
+      },
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, EXPECTED_URL);
+    assert.equal(calls[1].init.redirect, "manual");
+    assert.equal(calls[1].init.headers["CF-Access-Client-Secret"], CLIENT_SECRET);
   });
 });
 

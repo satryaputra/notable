@@ -4,10 +4,9 @@
 // It exposes no application, static assets, bindings, environment values or
 // request headers, and never follows or issues redirects.
 
-export const PROBE_PATH = "/__preview_probe";
-export const PROBE_BODY = "notable-preview-private-probe/1\n";
-export const ROBOTS_TAG = "noindex, nofollow";
-export const STABLE_HOST_PATTERN = /^pr-[1-9][0-9]*\.notable-preview\.satryaputra\.com$/;
+import { PROBE_BODY, PROBE_PATH, ROBOTS_TAG, STABLE_HOST_PATTERN } from "./preview-probe-constants.js";
+
+export { PROBE_BODY, PROBE_PATH, ROBOTS_TAG, STABLE_HOST_PATTERN };
 
 export function isAllowedStableHost(host) {
   return typeof host === "string" && STABLE_HOST_PATTERN.test(host);
