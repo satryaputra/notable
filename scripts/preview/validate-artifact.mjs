@@ -157,10 +157,16 @@ export function parseAssetsIgnore(text) {
     if (line.startsWith("**/*.") && /^[A-Za-z0-9]+$/.test(line.slice(5))) {
       const suffix = line.slice(4);
       rules.push({ kind: "suffix", value: suffix, exclude: (rel) => rel.endsWith(suffix) });
-    } else if (line.startsWith("/") && line.endsWith("/") && line.length > 2) {
+    } else if (
+      line.startsWith("/") &&
+      line.endsWith("/") &&
+      line.length > 2 &&
+      !/[?*[\]\\]/.test(line) &&
+      !line.includes("..")
+    ) {
       const prefix = line.slice(1);
       rules.push({ kind: "prefix", value: prefix, exclude: (rel) => rel.startsWith(prefix) });
-    } else if (line.startsWith("/") && !line.includes("..")) {
+    } else if (line.startsWith("/") && !/[?*[\]\\]/.test(line) && !line.includes("..")) {
       const exact = line.slice(1);
       rules.push({ kind: "exact", value: exact, exclude: (rel) => rel === exact });
     } else {
@@ -586,8 +592,8 @@ function stageFiles(target, staged, copy = copyFileSync) {
     for (const file of staged) {
       const dest = path.join(target, ...file.rel.split("/"));
       ensureDir(path.dirname(dest));
-      copy(file.full, dest);
       createdFiles.push(dest);
+      copy(file.full, dest);
     }
   } catch (error) {
     // Remove only entries staged by this attempt; never recursively delete
@@ -645,6 +651,12 @@ export function validateArtifact({
   const assets = assertStaticAssets(files, dirs, trusted);
 
   const staged = [worker, ...migrations.staged, ...assets.staged];
+  for (const file of staged) {
+    if (!/\.(?:m?js|css|html)$/i.test(file.rel)) continue;
+    if (/sourceMappingURL\s*=\s*data:/i.test(readFileSync(file.full, "utf8"))) {
+      fail("inline-source-map", file.rel);
+    }
+  }
   const ignored = [...worker.ignored, ...migrations.ignored, ...assets.ignored].sort();
   const { target, owned, physicalTarget } = prepareStaging(stagingDir, artifactDir);
   try {

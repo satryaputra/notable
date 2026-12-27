@@ -228,11 +228,30 @@ describe("trusted static asset exclusion rules", () => {
   });
 
   it("fails closed on unsupported assetsignore patterns", () => {
-    assert.throws(() => parseAssetsIgnore("*.php\n"), /unsupported/i);
+    for (const rule of ["*.php", "/assets/*.js", "/drawio/?/", "/[ab].js"])
+      assert.throws(() => parseAssetsIgnore(rule), /unsupported/i);
   });
 });
 
 describe("trusted offline artifact validation", () => {
+  for (const rel of [
+    "worker/index.js",
+    "dist-hosted/assets/index-abc.css",
+    "dist-hosted/assets/index-abc.js",
+  ]) {
+    it(`rejects embedded source maps in ${rel}`, (t) => {
+      const { trustedRoot, artifactDir, stagingDir } = makeFixture(t);
+      write(
+        path.join(artifactDir, rel),
+        `${WORKER_JS}/*# sourceMappingURL=data:application/json;base64,e30= */`,
+      );
+      expectFailure(
+        () => validateArtifact({ trustedRoot, artifactDir, stagingDir, expected: expected() }),
+        "inline-source-map",
+      );
+    });
+  }
+
   it("stages only the worker entry, numbered SQL and whitelisted static assets", (t) => {
     const { trustedRoot, artifactDir, stagingDir } = makeFixture(t);
     const result = validateArtifact({
@@ -778,7 +797,9 @@ describe("staging tree hygiene", () => {
     const result = spawnSync(process.execPath, [script], {
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.startsWith("PREVIEW_")),
+        ),
         PREVIEW_ARTIFACT_DIR: artifactDir,
         PREVIEW_TRUSTED_ROOT: trustedRoot,
         PREVIEW_STAGING_DIR: stagingDir,
@@ -900,7 +921,10 @@ describe("staging path ownership and physical overlap", () => {
           stagingDir,
           copyFile: (src, dest) => {
             copies += 1;
-            if (copies === 2) throw new Error("simulated copy failure");
+            if (copies === 2) {
+              write(dest, "partial");
+              throw new Error("simulated copy failure");
+            }
             copyFileSync(src, dest);
           },
         }),
