@@ -174,9 +174,9 @@ export async function decide(options = {}) {
   }
   if (eventPr?.base?.ref !== BASE_BRANCH) return failed("wrong-base-branch");
   if (!validateMergeSha(eventPr.base?.sha)) return failed("missing-base-sha");
-  // The opened event may precede merge computation. Recheck this SHA against
+  // The payload can contain the previous merge. Recheck the run SHA against
   // the live PR on every attempt before the build verifies both parents.
-  const mergeSha = eventPr.merge_commit_sha ?? options.runnerSha;
+  const mergeSha = options.runnerSha ?? eventPr.merge_commit_sha;
   if (!validateMergeSha(mergeSha)) return failed("missing-merge-sha");
   if (!validateMergeSha(eventPr.head?.sha)) return failed("missing-head-sha");
 
@@ -214,12 +214,11 @@ export async function decide(options = {}) {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       const fresh = await apiGet(`/repos/${repoSlug}/pulls/${prNumber}`);
       if (!fresh || typeof fresh !== "object") throw new Error("missing PR response");
-      if (
-        fresh.head?.sha !== eventPr.head.sha ||
-        fresh.merge_commit_sha !== mergeSha ||
-        fresh.base?.ref !== BASE_BRANCH ||
-        fresh.base?.sha !== eventPr.base.sha
-      ) {
+      const headChanged = fresh.head?.sha !== eventPr.head.sha;
+      const baseChanged = fresh.base?.ref !== BASE_BRANCH || fresh.base?.sha !== eventPr.base.sha;
+      const mergeChanged = fresh.merge_commit_sha !== mergeSha;
+      if (headChanged || baseChanged || mergeChanged) {
+        options.log?.(`PR mismatch: head=${headChanged} base=${baseChanged} merge=${mergeChanged}`);
         return failed("stale-pr", identity);
       }
       pr = fresh;
@@ -332,6 +331,7 @@ async function main() {
   const result = await decide({
     event,
     runnerSha: process.env.GITHUB_SHA,
+    log: (message) => process.stdout.write(`${message}\n`),
     enabled: process.env.PREVIEW_ENABLED,
     owner,
     repo,
