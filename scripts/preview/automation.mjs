@@ -88,6 +88,20 @@ async function download(id, token, dir) {
   );
   return target;
 }
+function stableValue(value) {
+  if (Array.isArray(value)) return `[${value.map(stableValue).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableValue(value[key])}`)
+      .join(",")}}`;
+  return JSON.stringify(value);
+}
+function sameBuild(a, b) {
+  return Boolean(
+    a && b && a.artifactId === b.artifactId && stableValue(a.expected) === stableValue(b.expected),
+  );
+}
 
 export function verifyDeployment(result, bindings, sha) {
   const live = result?.env;
@@ -174,6 +188,36 @@ export async function automate(env, run) {
     )
     .map((pr) => pr.number);
   const source = (prNumber) => sourceForPr({ prNumber, request });
+  const recheck = async (n, build) => {
+    await current();
+    const fresh = await source(n);
+    if (!sameBuild(fresh, build)) throw Error("Stale build");
+  };
+  const stageBuild = async (n, build) => {
+    const dir = mkdtempSync(join(tmpdir(), "notable-run-"));
+    let staged;
+    let cleaned = false;
+    const handle = {
+      build: { artifactId: build.artifactId, expected: structuredClone(build.expected) },
+      staged: null,
+      cleanup() {
+        if (cleaned) return;
+        cleaned = true;
+        if (staged) rmSync(staged.stagingDir, { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+    try {
+      const artifactDir = await download(build.artifactId, env.GH_TOKEN, dir);
+      staged = validateArtifact({ artifactDir, expected: build.expected });
+      handle.staged = staged;
+      await recheck(n, build);
+      return handle;
+    } catch (error) {
+      handle.cleanup();
+      throw error;
+    }
+  };
   let saved = JSON.stringify(state);
   const io = {
     state,
@@ -190,17 +234,21 @@ export async function automate(env, run) {
     async disposition(n) {
       const pr = await request(`/pulls/${n}`);
       if (pr.number !== n || !["open", "closed"].includes(pr.state)) throw Error("Invalid PR");
-      if (pr.state === "closed") return "closed";
+      const head = typeof pr.head?.sha === "string" ? pr.head.sha : undefined;
+      if (pr.state === "closed") return { reason: "closed", head };
       const files = (await pages(request, `/pulls/${n}/files`)).map((x) => x.filename);
-      return eligibility({
-        pr,
-        files,
-        enabled: true,
-        trusted: isTrustedAuthor(pr.author_association, pr.user),
-        ciPassed: true,
-      }).eligible
-        ? "open"
-        : "paused";
+      return {
+        reason: eligibility({
+          pr,
+          files,
+          enabled: true,
+          trusted: isTrustedAuthor(pr.author_association, pr.user),
+          ciPassed: true,
+        }).eligible
+          ? "open"
+          : "paused",
+        head,
+      };
     },
     async comment(n, body) {
       const path = `/issues/${n}/comments`;
@@ -217,28 +265,27 @@ export async function automate(env, run) {
       await current();
       await resources.cleanup(n);
     },
-    async deploy(n, build) {
-      const dir = mkdtempSync(join(tmpdir(), "notable-run-"));
-      let staged;
+    async stage(n, build) {
+      return stageBuild(n, build);
+    },
+    async discard(handle) {
+      handle?.cleanup?.();
+    },
+    async deploy(n, build, prepared) {
+      let handle = prepared;
       try {
-        const artifactDir = await download(build.artifactId, env.GH_TOKEN, dir);
-        staged = validateArtifact({ artifactDir, expected: build.expected });
+        if (handle) {
+          if (!sameBuild(handle.build, build)) throw Error("Stale build");
+        } else {
+          handle = await stageBuild(n, build);
+        }
         const host = previewResourceNames(n).host;
         await access(host);
-        const recheck = async () => {
-          await current();
-          const fresh = await source(n);
-          if (
-            fresh?.artifactId !== build.artifactId ||
-            fresh.expected.merge_sha !== build.expected.merge_sha
-          )
-            throw Error("Stale build");
-        };
-        await recheck();
+        await recheck(n, build);
         const bindings = await resources.provision(n);
         await publish({
           prNumber: n,
-          ...staged,
+          ...handle.staged,
           expected: build.expected,
           resources: bindings,
           env,
@@ -247,7 +294,7 @@ export async function automate(env, run) {
               return http(base + path, env.CLOUDFLARE_API_TOKEN, method, body, headers, true);
             return (await cf(method, path, body, headers)).result;
           },
-          beforePublish: recheck,
+          beforePublish: () => recheck(n, build),
           run,
         });
         await access(host);
@@ -264,8 +311,7 @@ export async function automate(env, run) {
         )
           throw Error("Incomplete deployment");
       } finally {
-        if (staged) rmSync(staged.stagingDir, { recursive: true, force: true });
-        rmSync(dir, { recursive: true, force: true });
+        handle?.cleanup?.();
       }
     },
   };
