@@ -8,7 +8,7 @@ import type {
   PublicProfileView,
   PublicPublishedItem,
 } from "./hosted-profile";
-import { PUBLIC_UNAVAILABLE } from "./hosted-profile";
+import { PUBLIC_UNAVAILABLE, publicProfileJson } from "./hosted-profile";
 
 const KIND_LABELS: Record<string, string> = {
   notes: "Note",
@@ -64,6 +64,11 @@ const PAGE_CSS = `
 *{box-sizing:border-box}html{margin:0;font-size:16px}body{margin:0;background:var(--bg);color:var(--fg);font:400 14px/1.45 "Inter Variable",Inter,system-ui,sans-serif}
 @layer base{a{color:inherit}}img{max-width:100%}
 .wrap{width:min(1056px,calc(100% - 32px));margin:0 auto}
+main.wrap{padding-top:14px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.avatar-skeleton{width:34px;height:34px;flex:none;border-radius:999px;background:var(--accent)}
+.heading-skeleton{height:28px;width:min(260px,calc(100% - 46px));border-radius:6px;background:var(--accent)}
+.skeleton-bar{background:var(--accent);border-radius:4px}
 header.top{height:80px;display:flex;align-items:center;justify-content:space-between}
 .logo{display:inline-flex;align-items:center;gap:9px;font-weight:600;letter-spacing:-.055em;font-size:20px;text-decoration:none}
 .logo svg{width:28px;height:28px}
@@ -160,7 +165,7 @@ article code{font-family:ui-monospace,Menlo,monospace;font-size:13px}
 @media (max-width:1023px){
   .collection{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-@media (max-width:860px){
+@media (max-width:767px){
   .banner{flex-direction:column;height:auto}
   .banner-copy{padding:28px 24px}
   .diagram{width:100%;border-left:0;border-top:1px solid var(--border);padding:24px 16px}
@@ -205,6 +210,23 @@ const R2_MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" view
 
 const CLOUDFLARE_MARK = `<svg role="img" aria-label="Cloudflare" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 215 26"><g transform="scale(.1666667)" fill="none"><path d="M275.125 68.25C311.507 68.25 341 97.9335 341 134.55C341 141.077 340.063 147.385 338.317 153.343C337.848 154.943 336.363 156 334.706 156H243.056C241.697 156 240.76 154.628 241.247 153.351L242.999 148.76C248.595 134.03 264.56 121.963 279.331 121.256L307.33 119.813C308.826 119.736 310 118.492 310 116.985C310 115.485 308.838 114.245 307.351 114.157L281.059 112.601C266.924 111.877 260.018 99.2932 263.82 86.179L268.195 71.0866C268.64 69.5514 269.971 68.4343 271.557 68.3476C272.738 68.2831 273.928 68.25 275.125 68.25Z" fill="#ff9910"/><path d="M184.062 0C222 0 253.868 26.1297 262.882 61.4824C263.26 62.967 263.142 64.5333 262.601 65.9662L255.383 85.0897C249.787 99.8196 235.406 112.593 219.134 112.593L93.7928 114.043C92.2801 114.061 91.063 115.3 91.0625 116.823C91.0625 118.344 92.2776 119.585 93.789 119.605L217.365 121.248C231.531 121.248 238.406 134.556 234.606 147.671L233.011 153.189C232.53 154.855 231.014 156 229.291 156H3.90889C1.98075 156 0.330745 154.574 0.17634 152.64C0.0594555 151.175 0 149.695 0 148.2C0 119.723 21.6617 96.3403 49.306 93.8266C48.7387 91.2419 48.4375 88.5564 48.4375 85.8C48.4375 65.3379 64.919 48.75 85.25 48.75C93.3413 48.75 100.822 51.3789 106.897 55.8321C117.716 23.3806 148.176 0 184.062 0Z" fill="#ff5f08"/></g><g transform="translate(69 9) scale(.20339)" fill="currentColor"><path d="M77.102 1.1h15.6v42.5h27.1v13.6h-42.7V1.1ZM135.898 29.3v-.1c0-16.1 13-29.2 30.3-29.2s30.1 12.9 30.1 29v.2c0 16.1-13 29.2-30.3 29.2-17.2-.1-30.1-13-30.1-29.1Zm44.6 0v-.1c0-8.1-5.8-15.1-14.4-15.1-8.5 0-14.2 6.9-14.2 15v.2c0 8.1 5.8 15.1 14.3 15.1 8.6-.1 14.3-7 14.3-15.1ZM215.398 32.6V1.1h15.8v31.2c0 8.1 4.1 11.9 10.3 11.9s10.3-3.7 10.3-11.5V1.1h15.8v31.1c0 18.1-10.3 26-26.3 26-15.9.1-25.9-8-25.9-25.6ZM291.398 1.1h21.7c20 0 31.7 11.5 31.7 27.7v.2c0 16.2-11.8 28.2-32 28.2h-21.3l-.1-56.1Zm21.9 42.3c9.3 0 15.5-5.1 15.5-14.2V29c0-9-6.2-14.2-15.5-14.2h-6.3v28.5l6.3.1ZM367.297 1.1h44.9v13.7h-29.4v9.5h26.6v12.9h-26.6v20h-15.5V1.1ZM433.797 1.1h15.5v42.5h27.2v13.6h-42.7V1.1ZM517.097.7h15l23.9 56.5h-16.7l-4.1-10h-21.6l-4 10h-16.3L517.097.7Zm13.7 34.4-6.2-15.9-6.3 15.9h12.5ZM576 1.1h26.5c8.6 0 14.5 2.2 18.3 6.1 3.3 3.2 5 7.5 5 13.1v.2c0 8.6-4.6 14.3-11.5 17.2l13.4 19.6h-18l-11.3-17h-6.8v17h-15.5L576 1.1Zm25.8 27c5.3 0 8.3-2.6 8.3-6.6v-.3c0-4.4-3.2-6.6-8.4-6.6h-10.2v13.5h10.3ZM648.203 1.1h45.1v13.3h-29.7v8.4h26.9v12.3h-26.9V44h30.1v13.2h-45.5V1.1ZM43.1 35.9c-2.2 4.9-6.8 8.4-12.8 8.4-8.5 0-14.3-7.1-14.3-15.1V29c0-8.1 5.7-15 14.2-15 6.4 0 11.3 3.9 13.3 9.3h16.4C57.3 9.9 45.5 0 30.3 0 13 0 0 13.1 0 29.2v.2c0 16.1 12.8 29 30.1 29 14.8 0 26.4-9.6 29.4-22.4l-16.4-.1Z"/></g></svg>`;
 
+function escapeJsonForScript(value: string): string {
+  return value
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+/** Only public profile fields, escaped for an inert JSON script element. */
+function publicProfileBootstrap(profile: PublicProfile | null): string {
+  if (!profile) return "";
+  return `<script type="application/json" id="ssr-profile">${escapeJsonForScript(
+    JSON.stringify(publicProfileJson(profile)),
+  )}</script>`;
+}
+
 function documentShell(opts: {
   title: string;
   description: string;
@@ -212,6 +234,7 @@ function documentShell(opts: {
   origin: string;
   body: string;
   robots?: string;
+  bootstrap?: string;
 }): string {
   const ogImage = `${opts.origin}/apple-touch-icon.png`;
   return `<!doctype html>
@@ -229,6 +252,7 @@ function documentShell(opts: {
   <meta property="og:image" content="${escapeHtml(ogImage)}"/>
   ${opts.robots ? `<meta name="robots" content="${escapeHtml(opts.robots)}"/>` : ""}
   <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+  ${opts.bootstrap ?? ""}
   <script>
     (() => {
       try {
@@ -415,7 +439,57 @@ export function renderPublicProfileHtml(opts: {
   ${collectionHtml(opts.profile.username, opts.profile.items, opts.view, now)}
 </main>
 ${footer()}`;
-  return documentShell({ title, description, canonical, origin: opts.origin, body });
+  return documentShell({
+    title,
+    description,
+    canonical,
+    origin: opts.origin,
+    body,
+    bootstrap: opts.profile.canonicalPath === "/" ? publicProfileBootstrap(opts.profile) : "",
+  });
+}
+
+/** Stable guest shell for the hosted root when profile data is slow or absent. */
+export function renderGuestShellHtml(opts: { origin: string; view: PublicProfileView }): string {
+  const placeholder =
+    opts.view === "list"
+      ? `<div class="list-box" aria-hidden="true"><table class="list"><thead><tr><th>Name</th><th class="modified">Modified</th><th class="size">Size</th></tr></thead><tbody>${[
+          0, 1, 2, 3,
+        ]
+          .map(
+            () =>
+              `<tr><td><span class="skeleton-bar" style="display:inline-block;width:60%;height:19px"></span></td><td class="modified"><span class="skeleton-bar" style="display:inline-block;width:48px;height:12px"></span></td><td class="size"><span class="skeleton-bar" style="display:inline-block;width:40px;height:12px"></span></td></tr>`,
+          )
+          .join("")}</tbody></table></div>`
+      : `<div class="collections" aria-hidden="true"><div class="collection">${[0, 1, 2, 3]
+          .map(
+            () =>
+              `<div class="file-card"><div class="preview"><span class="skeleton-bar" style="width:100%;height:100%;border-radius:0"></span></div><div class="meta"><span class="skeleton-bar" style="width:20px;height:20px;flex:none"></span><div class="meta-lines"><div class="skeleton-bar" style="width:75%;height:19px"></div><div class="meta-foot"><span class="skeleton-bar" style="width:50%;height:12px"></span></div></div></div></div>`,
+          )
+          .join("")}</div></div>`;
+  const body = `${header()}
+<main class="wrap">
+  ${banner()}
+  <div class="identity">
+    <div class="who" aria-hidden="true">
+      <span class="avatar-skeleton"></span>
+      <span class="heading-skeleton"></span>
+    </div>
+    ${viewsHtml("/", opts.view)}
+  </div>
+  <div role="status" aria-live="polite" aria-busy="true">
+    <span class="sr-only">Loading public files…</span>
+    ${placeholder}
+  </div>
+</main>
+${footer()}`;
+  return documentShell({
+    title: "Notable · Your engineering tools, in one workspace",
+    description: "Bring Markdown, Excalidraw, and draw.io together in one workspace on Notable.",
+    canonical: `${opts.origin}/`,
+    origin: opts.origin,
+    body,
+  });
 }
 
 function breadcrumbHtml(item: PublicPublishedItem, view: PublicProfileView): string {

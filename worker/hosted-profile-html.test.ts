@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { injectSpaBoot, renderPublicProfileHtml } from "./hosted-profile-html";
+import {
+  injectSpaBoot,
+  renderGuestShellHtml,
+  renderPublicProfileHtml,
+} from "./hosted-profile-html";
 
 describe("server-rendered hosted landing handoff", () => {
   it("renders the stable hero, theme bootstrap and dark-mode preview tokens", () => {
@@ -44,5 +48,73 @@ describe("server-rendered hosted landing handoff", () => {
     expect(boot).toMatch(/<div id="root"><\/div>/);
     expect(boot.match(/Your engineering tools,/g)).toHaveLength(1);
     expect(boot.indexOf('id="ssr-landing"')).toBeLessThan(boot.indexOf('id="root"'));
+  });
+
+  it("boots only escaped public fields for React and aligns the SSR breakpoint", () => {
+    const html = renderPublicProfileHtml({
+      profile: {
+        username: "satryaputra",
+        githubId: "9302",
+        avatarUrl: "https://avatars.githubusercontent.test/u/9302",
+        canonicalPath: "/",
+        items: [
+          {
+            type: "file",
+            id: "private-id",
+            name: "</script><img src=x onerror=alert(1)>",
+            slug: "safe-note",
+            kind: "notes",
+            sizeBytes: 120,
+            itemCount: null,
+            updatedAt: 1000,
+            hasThumb: true,
+            thumbUpdatedAt: 42,
+          },
+        ],
+      },
+      origin: "https://notable.example",
+      view: "grid",
+    });
+    const match = /<script type="application\/json" id="ssr-profile">([\s\S]*?)<\/script>/.exec(
+      html,
+    );
+    expect(match?.[1]).toBeDefined();
+    expect(match?.[1]).toContain("\\u003c/script\\u003e");
+    expect(match?.[1]).not.toContain('"id":');
+    expect(match?.[1]).not.toContain("githubId");
+    expect(match?.[1]).not.toContain("hasThumb");
+    expect(match?.[1]).not.toContain("thumbUpdatedAt");
+    expect(html).toContain("@media (max-width:767px)");
+    expect(html).toContain("main.wrap{padding-top:14px}");
+    const named = renderPublicProfileHtml({
+      profile: {
+        username: "alice-notes",
+        githubId: "2001",
+        avatarUrl: "https://avatars.githubusercontent.test/u/2001",
+        canonicalPath: "/alice-notes",
+        items: [],
+      },
+      origin: "https://notable.example",
+      view: "grid",
+    });
+    expect(named).not.toContain('id="ssr-profile"');
+  });
+
+  it("serves a stable guest shell with hero, SEO links and accessible placeholder", () => {
+    const html = renderGuestShellHtml({
+      origin: "https://notable.example",
+      view: "list",
+    });
+    expect(html).toContain("Your engineering tools,");
+    expect(html).toContain("Try free");
+    expect(html).toContain("Self hosted");
+    expect(html).toContain('rel="canonical" href="https://notable.example/"');
+    expect(html).toContain('property="og:title"');
+    expect(html).toContain('aria-label="Cloudflare"');
+    expect(html).toContain('role="status"');
+    expect(html).toContain("Loading public files");
+    expect(html).toContain('aria-label="Grid view"');
+    expect(html).toContain("/?view=list");
+    expect(html).not.toContain("This page is unavailable");
   });
 });

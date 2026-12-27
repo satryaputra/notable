@@ -643,6 +643,96 @@ describe("hosted public profile UI", () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/public")).toHaveLength(1);
   });
 
+  it("seeds the guest landing from SSR public data and keeps files on failed refetch", async () => {
+    const ssrLanding = document.createElement("div");
+    ssrLanding.id = "ssr-landing";
+    ssrLanding.textContent = "Your engineering tools, loaded SSR files";
+    document.body.appendChild(ssrLanding);
+    const bootstrap = document.createElement("script");
+    bootstrap.id = "ssr-profile";
+    bootstrap.type = "application/json";
+    bootstrap.textContent = JSON.stringify({
+      ...ownerProfile,
+      items: [
+        {
+          type: "file",
+          name: "SSR receipt",
+          slug: "ssr-receipt",
+          kind: "notes",
+          sizeBytes: 64,
+          itemCount: null,
+          updatedAt: Date.now(),
+          previewUrl: null,
+        },
+      ],
+    });
+    document.body.appendChild(bootstrap);
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "temporary" }, 500);
+    });
+
+    const client = await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("satryaputra's public files");
+    expect(document.getElementById("ssr-landing")).toBeNull();
+    expect(container.textContent).toContain("Your engineering tools,");
+    expect(container.textContent).toContain("SSR receipt");
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/public")).toBe(false);
+
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["public-profile", "owner-home"] });
+    });
+    expect(container.textContent).toContain("SSR receipt");
+    expect(container.textContent).not.toContain("Could not load public files");
+    expect(container.textContent).not.toContain("Loading public files");
+  });
+
+  it("does not restart the boot splash when a failed session probe is refetched", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "unavailable" }, 503);
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(ownerProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    const client = await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Your engineering tools,");
+    expect(container.textContent).not.toContain("Loading Notable");
+
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["me"] });
+    });
+    expect(container.textContent).toContain("Your engineering tools,");
+    expect(container.textContent).not.toContain("Loading Notable");
+  });
+
   it("keeps the unavailable page for a missing named public profile", async () => {
     await render(
       <HostedAuthGate>

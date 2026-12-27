@@ -42,6 +42,51 @@ interface PublicProfilePayload {
   items: PublicProfileItem[];
 }
 
+/** Reads only escaped public fields from the inert SSR bootstrap script. */
+function readSsrProfile(): PublicProfilePayload | undefined {
+  if (typeof document === "undefined") return undefined;
+  const raw = document.getElementById("ssr-profile")?.textContent;
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const value = parsed as Record<string, unknown>;
+    if (typeof value.username !== "string" || !Array.isArray(value.items)) return undefined;
+    const items: PublicProfileItem[] = [];
+    for (const entry of value.items) {
+      if (!entry || typeof entry !== "object") continue;
+      const item = entry as Record<string, unknown>;
+      if (
+        (item.type !== "file" && item.type !== "folder") ||
+        typeof item.name !== "string" ||
+        typeof item.slug !== "string" ||
+        typeof item.kind !== "string" ||
+        typeof item.updatedAt !== "number"
+      ) {
+        continue;
+      }
+      items.push({
+        type: item.type,
+        name: item.name,
+        slug: item.slug,
+        kind: item.kind,
+        sizeBytes: typeof item.sizeBytes === "number" ? item.sizeBytes : null,
+        itemCount: typeof item.itemCount === "number" ? item.itemCount : null,
+        updatedAt: item.updatedAt,
+        previewUrl: typeof item.previewUrl === "string" ? item.previewUrl : null,
+      });
+    }
+    return {
+      username: value.username,
+      avatarUrl: typeof value.avatarUrl === "string" ? value.avatarUrl : "",
+      canonicalPath: typeof value.canonicalPath === "string" ? value.canonicalPath : "/",
+      items,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 type PublicView = "grid" | "list";
 
 async function fetchPublicProfile(username: string | null): Promise<PublicProfilePayload> {
@@ -193,7 +238,7 @@ function ArchitectureDiagram() {
 function HeroPromo({ tryHref }: { tryHref: string | null }) {
   return (
     <section className="overflow-hidden rounded-[14px] border border-border bg-card md:flex md:h-[286px]">
-      <div className="flex flex-1 flex-col justify-center px-6 py-7 md:px-8">
+      <div className="flex flex-1 flex-col justify-center px-6 py-7 md:px-8 md:py-6">
         <h1 className="text-[28px] leading-[34px] font-semibold tracking-[-0.043em] md:text-[34px] md:leading-[39px]">
           Your engineering tools,
           <br />
@@ -583,9 +628,14 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
   const me = useMe();
   const username = ownerHome ? null : (params.username ?? null);
   const view: PublicView = search.get("view") === "list" ? "list" : "grid";
+  const [ssrProfile] = useState(() =>
+    ownerHome && hasSsrLanding() ? readSsrProfile() : undefined,
+  );
   const profile = useQuery({
     queryKey: ["public-profile", username ?? "owner-home"],
     queryFn: () => fetchPublicProfile(username),
+    initialData: ssrProfile,
+    staleTime: ssrProfile ? 60_000 : undefined,
     // Incomplete hosted members are redirected to onboarding once the session
     // resolves; do not fire a public profile request for them on the landing.
     enabled: !ownerHome || !me.isPending,

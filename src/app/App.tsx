@@ -68,7 +68,7 @@ export default function App() {
   // Guest SSR boots keep their server-rendered landing until React has data.
   const ssrBoot = useRef(hasSsrLanding());
   const splash =
-    (hostedRoot && !ssrBoot.current && (!sessionReady || me.isPending)) ||
+    (hostedRoot && !ssrBoot.current && !bootedRef.current) ||
     (!hostedRoot && !visitor && (!sessionReady || (me.isPending && !bootedRef.current)));
 
   useLayoutEffect(() => {
