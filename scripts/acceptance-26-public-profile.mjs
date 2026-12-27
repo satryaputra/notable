@@ -561,6 +561,7 @@ async function measureMobileHeader(page) {
     const edit = [...document.querySelectorAll("main a")].find((link) =>
       link.textContent?.includes("Edit layout"),
     );
+    const pencil = edit?.querySelector("svg");
     return {
       heading: rect(heading),
       suffix: rect(heading?.querySelector("span:last-child")),
@@ -568,8 +569,8 @@ async function measureMobileHeader(page) {
       controls: rect(controls),
       toggle: rect(toggle),
       edit: rect(edit),
-      editPencil: rect(edit?.querySelector("svg")),
-      editIconHidden: edit?.querySelector("svg")?.getAttribute("aria-hidden") ?? null,
+      editPencil: rect(pencil),
+      editIconHidden: pencil?.getAttribute("aria-hidden") ?? null,
       firstItem: rect(controls?.parentElement?.nextElementSibling?.querySelector("a")),
       scrollWidth: document.documentElement.scrollWidth,
       viewportWidth: window.innerWidth,
