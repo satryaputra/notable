@@ -16,6 +16,8 @@ export interface Env extends DeploymentEnv {
   CLERK_JWT_KEY?: string;
   CLERK_ISSUER?: string;
   CLERK_API_URL?: string;
+  /** Trusted 40-hex commit SHA for the non-React Notable fallback badge. */
+  PREVIEW_SHA?: string;
   ASSETS: Fetcher;
   R2: R2Bucket;
   DB: D1Database;

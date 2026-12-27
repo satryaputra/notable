@@ -37,7 +37,7 @@
     "check": "biome check --write .",
     "check:ci": "biome ci .",
     "prepare": "simple-git-hooks",
-    "test": "node --test scripts/lib/harness.timeout.test.mjs && vitest run",
+    "test": "node --test scripts/lib/harness.timeout.test.mjs && node --test scripts/preview/*.test.mjs worker/preview-private.test.mjs && vitest run",
     "smoke": "node scripts/smoke-redesign.mjs"
   },
   "dependencies": {

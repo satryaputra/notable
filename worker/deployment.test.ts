@@ -298,6 +298,145 @@ describe("isOriginAllowed", () => {
   });
 });
 
+describe("preview deployment isolation", () => {
+  const testKeys = {
+    CLERK_PUBLISHABLE_KEY: "pk_test_Y2xlcmsucHJldmlldy5jbGVyay5hY2NvdW50cy5kZXYk",
+    CLERK_SECRET_KEY: "sk_test_dummy",
+    CLERK_ISSUER: "https://preview.clerk.accounts.dev",
+  };
+  const previewDomain = "https://pr-42.notable-preview.satryaputra.com";
+
+  it("resolves an exact versioned preview host with Clerk test keys", () => {
+    const result = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: previewDomain,
+      ...testKeys,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.config.mode).toBe("hosted");
+    expect(result.config.hostedDomain).toBe("pr-42.notable-preview.satryaputra.com");
+    expect(result.config.hostedOrigin).toBe(previewDomain);
+    expect(result.config.preview).toEqual({
+      prNumber: 42,
+      host: "pr-42.notable-preview.satryaputra.com",
+      origin: previewDomain,
+      titlePrefix: "[PR #42] ",
+    });
+    expect(publicDeploymentConfig(result.config)).toEqual({
+      mode: "hosted",
+      hostedDomain: "pr-42.notable-preview.satryaputra.com",
+      registrationEnabled: false,
+    });
+  });
+
+  it.each([
+    ["missing Clerk keys", {}],
+    ["live publishable key", { ...testKeys, CLERK_PUBLISHABLE_KEY: "pk_live_abcdef123456" }],
+    ["live secret key", { ...testKeys, CLERK_SECRET_KEY: "sk_live_abcdef123456" }],
+    ["production issuer", { ...testKeys, CLERK_ISSUER: "https://clerk.notable.satryaputra.com" }],
+  ])("fails closed on preview without Clerk test keys (%s)", (_label, keys) => {
+    const result = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: previewDomain,
+      ...keys,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      mode: "hosted",
+      reason: "preview_requires_test_clerk_keys",
+    });
+  });
+
+  it.each([
+    "https://notable-preview.satryaputra.com",
+    "https://pr-0.notable-preview.satryaputra.com",
+    "https://pr-01.notable-preview.satryaputra.com",
+    "https://evil.pr-42.notable-preview.satryaputra.com",
+    "https://pr-9007199254740992.notable-preview.satryaputra.com",
+    "https://pr-999999999999999999999999999999999999999.notable-preview.satryaputra.com",
+  ])("fails closed on malformed preview host %s", (domain) => {
+    const result = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: domain,
+      ...testKeys,
+    });
+    expect(result).toMatchObject({ ok: false, mode: "hosted", reason: "invalid_preview_host" });
+  });
+
+  it.each([
+    "https://pr-42.notable-preview.satryaputra.com.",
+    "https://pr-42.notable-preview.satryaputra.com:8443",
+  ])("fails closed on trailing-dot alias or non-default preview port %s", (domain) => {
+    const result = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: domain,
+      ...testKeys,
+    });
+    expect(result).toMatchObject({ ok: false, mode: "hosted", reason: "invalid_hosted_domain" });
+  });
+
+  it("rejects preview domain requests when self-hosted mode is misconfigured", () => {
+    const selfHosted = resolveDeploymentConfig({});
+    if (!selfHosted.ok) throw new Error(selfHosted.message);
+    for (const host of [
+      "pr-42.notable-preview.satryaputra.com",
+      "pr-42.notable-preview.satryaputra.com.",
+      "notable-preview.satryaputra.com",
+    ]) {
+      const url = new URL(`https://${host}/`);
+      expect(isHostAllowed(selfHosted.config, url, host), host).toBe(false);
+      expect(isOriginAllowed(selfHosted.config, url.origin), host).toBe(false);
+    }
+
+    const previewConfig = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: previewDomain,
+      ...testKeys,
+    });
+    if (!previewConfig.ok) throw new Error(previewConfig.message);
+    const aliasUrl = new URL("https://pr-42.notable-preview.satryaputra.com./");
+    expect(isHostAllowed(previewConfig.config, aliasUrl, aliasUrl.host)).toBe(false);
+    expect(isHostAllowed(previewConfig.config, new URL(previewDomain), aliasUrl.host)).toBe(false);
+    expect(
+      isHostAllowed(
+        previewConfig.config,
+        new URL("https://pr-42.notable-preview.satryaputra.com:8443/"),
+        "pr-42.notable-preview.satryaputra.com:8443",
+      ),
+    ).toBe(false);
+  });
+
+  it("leaves production hosted mode unaffected and rejects preview hostnames", () => {
+    const result = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: "notable.satryaputra.com",
+      CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsubm90YWJsZS5zYXRyeWFwdXRyYS5jb20k",
+      CLERK_SECRET_KEY: "sk_live_dummy",
+      CLERK_ISSUER: "https://clerk.notable.satryaputra.com",
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.config.preview).toBeNull();
+    const previewUrl = new URL(previewDomain);
+    expect(isHostAllowed(result.config, previewUrl, previewUrl.host)).toBe(false);
+    expect(isOriginAllowed(result.config, previewDomain)).toBe(false);
+
+    const previewConfig = resolveDeploymentConfig({
+      DEPLOYMENT_MODE: "hosted",
+      HOSTED_DOMAIN: previewDomain,
+      ...testKeys,
+    });
+    if (!previewConfig.ok) throw new Error(previewConfig.message);
+    const prodUrl = new URL("https://notable.satryaputra.com/");
+    expect(isHostAllowed(previewConfig.config, prodUrl, prodUrl.host)).toBe(false);
+    expect(isOriginAllowed(previewConfig.config, "https://notable.satryaputra.com")).toBe(false);
+    const otherPrUrl = new URL("https://pr-43.notable-preview.satryaputra.com/");
+    expect(isHostAllowed(previewConfig.config, otherPrUrl, otherPrUrl.host)).toBe(false);
+    expect(isOriginAllowed(previewConfig.config, otherPrUrl.origin)).toBe(false);
+  });
+});
+
 describe("publicDeploymentConfig", () => {
   it("publishes only safe client configuration for self-hosted mode", () => {
     const result = resolveDeploymentConfig({});

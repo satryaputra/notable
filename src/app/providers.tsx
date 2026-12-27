@@ -9,6 +9,7 @@ import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { type ReactNode, useRef, useState } from "react";
 import { BrowserRouter, useLocation } from "react-router-dom";
 import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
+import { PreviewIdentityOverlay } from "@/app/PreviewIdentityOverlay";
 import { NotableSplash } from "@/components/NotableLogo";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -31,6 +32,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
           <NotesPreferencesProvider>
             <TooltipProvider>
               <HostedAuthGate>{children}</HostedAuthGate>
+              <PreviewIdentityOverlay />
               <Toaster position="bottom-right" />
               {import.meta.env.DEV && import.meta.env.VITE_ENABLE_QUERY_DEVTOOLS === "true" && (
                 <ReactQueryDevtools buttonPosition="bottom-left" />

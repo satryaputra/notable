@@ -786,3 +786,68 @@ describe("hosted account deletion recovery window", () => {
     ]);
   });
 });
+
+describe("preview deployment account deletion guards", () => {
+  let clerkDeleteCalls: number;
+
+  beforeEach(() => {
+    clerkDeleteCalls = 0;
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        clerkDeleteCalls += 1;
+        return originalFetch(input, init);
+      },
+    );
+  });
+
+  function asPreview(): Env {
+    return {
+      ...env,
+      HOSTED_DOMAIN: "https://pr-42.notable-preview.satryaputra.com",
+      CLERK_PUBLISHABLE_KEY: "pk_test_Y2xlcmsucHJldmlldy5jbGVyay5hY2NvdW50cy5kZXYk",
+      CLERK_SECRET_KEY: "sk_test_dummy",
+      CLERK_ISSUER: "https://preview.clerk.accounts.dev",
+    };
+  }
+
+  it("refuses to queue an account deletion from a preview", async () => {
+    await expect(requestHostedAccountDeletion(asPreview(), "alice", REQUESTED_AT)).rejects.toThrow(
+      "hosted_mode_required",
+    );
+    expect(rows("SELECT * FROM hosted_account_deletions")).toEqual([]);
+    expect(clerkDeleteCalls).toBe(0);
+  });
+
+  it("refuses to recover a deletion from a preview", async () => {
+    await requestHostedAccountDeletion(env, "alice", REQUESTED_AT);
+    await expect(recoverHostedAccount(asPreview(), "alice", REQUESTED_AT + DAY)).rejects.toThrow(
+      "hosted_mode_required",
+    );
+    expect(rows<{ user_id: string }>("SELECT user_id FROM hosted_account_deletions")).toEqual([
+      { user_id: "alice" },
+    ]);
+    expect(clerkDeleteCalls).toBe(0);
+  });
+
+  it("does not run deletion cleanup or delete shared Clerk users from a preview", async () => {
+    await requestHostedAccountDeletion(env, "alice", REQUESTED_AT);
+    const deadline = REQUESTED_AT + 30 * DAY + 1;
+
+    expect(await runHostedAccountDeletionCleanup(asPreview(), deadline)).toBe(0);
+    expect(rows<{ id: string }>("SELECT id FROM users ORDER BY id")).toEqual([
+      { id: "alice" },
+      { id: "bob" },
+    ]);
+    expect(
+      rows<{ cleanup_started_at: number | null; phase: string }>(
+        "SELECT cleanup_started_at, phase FROM hosted_account_deletions WHERE user_id = 'alice'",
+      ),
+    ).toEqual([{ cleanup_started_at: null, phase: "pending" }]);
+    expect(clerkUsers.has("clerk-alice")).toBe(true);
+    expect(clerkUsers.has("clerk-bob")).toBe(true);
+    expect([...objects.keys()].some((key) => key.includes("file-alice"))).toBe(true);
+    expect(clerkDeleteCalls).toBe(0);
+  });
+});

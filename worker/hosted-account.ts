@@ -63,14 +63,14 @@ export async function hostedAccountDeletion(
 
 function assertHostedMode(env: Env): void {
   const deployment = resolveDeploymentConfig(env);
-  if (!deployment.ok || deployment.config.mode !== "hosted") {
+  if (!deployment.ok || deployment.config.mode !== "hosted" || deployment.config.preview) {
     throw new Error("hosted_mode_required");
   }
 }
 
 async function assertNotOwner(env: Env, userId: string): Promise<void> {
   const deployment = resolveDeploymentConfig(env);
-  if (!deployment.ok || deployment.config.mode !== "hosted")
+  if (!deployment.ok || deployment.config.mode !== "hosted" || deployment.config.preview)
     throw new Error("hosted_mode_required");
   const identity = await identitiesRepo.findByUserId(env, userId);
   if (!identity) throw new Error("user_not_found");
@@ -203,6 +203,13 @@ async function deleteAccountObjectsBatch(
 }
 
 async function deleteClerkIdentity(env: Env, clerkUserId: string): Promise<void> {
+  // Preview deployments have dedicated per-PR D1/R2 bindings but share the
+  // Development Clerk instance. Never issue a Clerk user deletion from a
+  // preview Worker, even if cleanup is reached through a future entry point.
+  const deployment = resolveDeploymentConfig(env);
+  if (!deployment.ok || deployment.config.mode !== "hosted" || deployment.config.preview) {
+    throw new Error("hosted_mode_required");
+  }
   const secret = env.CLERK_SECRET_KEY?.trim();
   if (!secret) throw new Error("Clerk credentials are not configured");
   const base = (env.CLERK_API_URL?.trim() || "https://api.clerk.com").replace(/\/$/, "");
@@ -360,7 +367,7 @@ export async function runHostedAccountDeletionCleanup(
   cleanupAt = now(),
 ): Promise<number> {
   const deployment = resolveDeploymentConfig(env);
-  if (!deployment.ok || deployment.config.mode !== "hosted") return 0;
+  if (!deployment.ok || deployment.config.mode !== "hosted" || deployment.config.preview) return 0;
   // Bounded selection with a fair queue: unclaimed requests go first, then
   // retries rotate by fewest attempts (ORDER BY recovery_deadline, user_id
   // breaks ties) so persistently failing older accounts cannot monopolize

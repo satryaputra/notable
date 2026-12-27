@@ -13,6 +13,18 @@
 // non-canonical value is invalid. Invalid configuration fails closed: an
 // unknown mode or a hosted deployment without a valid HOSTED_DOMAIN never
 // falls back to self-hosted behavior.
+//
+// Exact versioned PR preview hosts get additional isolation requirements:
+// Clerk test keys only, robots exclusion, and no destructive scheduled
+// cleanup. Production and self-hosted modes never enter those guards.
+
+import {
+  isPreviewDomainAliasHostname,
+  isPreviewDomainHostname,
+  type PreviewTarget,
+  previewClerkKeysValid,
+  previewTargetFromHost,
+} from "./preview";
 
 export type DeploymentMode = "self-hosted" | "hosted";
 
@@ -37,6 +49,9 @@ export interface DeploymentEnv {
   HOSTED_DOMAIN?: string;
   REGISTRATION_ENABLED?: string;
   OWNER_GITHUB_ID?: string;
+  CLERK_PUBLISHABLE_KEY?: string;
+  CLERK_SECRET_KEY?: string;
+  CLERK_ISSUER?: string;
   MAX_STORAGE_MB?: string;
   MAX_DOCUMENT_MB?: string;
   MAX_ATTACHMENT_MB?: string;
@@ -52,6 +67,8 @@ export interface DeploymentConfig {
   hostedOrigin: string | null;
   /** Parsed hosted target reused by host/origin checks; `null` in self-hosted mode. */
   hostedTarget: ParsedHostedDomain | null;
+  /** Exact versioned PR preview target; `null` for production and self-hosted. */
+  preview: PreviewTarget | null;
   registrationEnabled: boolean;
   ownerGithubId: string | null;
   limits: DeploymentLimits;
@@ -60,7 +77,9 @@ export interface DeploymentConfig {
 export type DeploymentConfigError =
   | "invalid_mode"
   | "missing_hosted_domain"
-  | "invalid_hosted_domain";
+  | "invalid_hosted_domain"
+  | "invalid_preview_host"
+  | "preview_requires_test_clerk_keys";
 
 export type DeploymentResolution =
   | { ok: true; config: DeploymentConfig }
@@ -133,6 +152,13 @@ export function parseHostedDomain(raw: string | undefined): ParsedHostedDomain |
 
   const hostname = normalizeHostname(url.hostname);
   if (!isValidHostname(hostname)) return null;
+  // Trailing-dot aliases and explicit ports are never valid for preview hosts.
+  if (
+    isPreviewDomainAliasHostname(url.hostname) &&
+    (url.hostname.toLowerCase().endsWith(".") || url.port !== "")
+  ) {
+    return null;
+  }
 
   if (url.protocol === "http:" && !LOOPBACK_HOSTS.has(hostname)) return null;
 
@@ -173,6 +199,7 @@ export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolutio
         hostedDomain: null,
         hostedOrigin: null,
         hostedTarget: null,
+        preview: null,
         registrationEnabled: false,
         ownerGithubId: null,
         limits: { ...DEFAULT_HOSTED_LIMITS },
@@ -210,6 +237,31 @@ export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolutio
     };
   }
 
+  // Any host under the preview domain must be an exact versioned PR host with
+  // dedicated Clerk test keys. Anything else fails closed rather than sharing
+  // production or Development Clerk credentials with a preview deployment.
+  let preview: PreviewTarget | null = null;
+  if (isPreviewDomainHostname(parsedDomain.hostname)) {
+    preview = previewTargetFromHost(parsedDomain.hostname);
+    if (!preview) {
+      return {
+        ok: false,
+        mode: "hosted",
+        reason: "invalid_preview_host",
+        message:
+          "HOSTED_DOMAIN must be an exact https://pr-<positive integer>.notable-preview.satryaputra.com host",
+      };
+    }
+    if (!previewClerkKeysValid(env)) {
+      return {
+        ok: false,
+        mode: "hosted",
+        reason: "preview_requires_test_clerk_keys",
+        message: "Preview deployments require pk_test_, sk_test_ and a non-production Clerk issuer",
+      };
+    }
+  }
+
   const ownerGithubId = env.OWNER_GITHUB_ID?.trim() || null;
 
   return {
@@ -219,6 +271,7 @@ export function resolveDeploymentConfig(env: DeploymentEnv): DeploymentResolutio
       hostedDomain: parsedDomain.canonical,
       hostedOrigin: parsedDomain.origin,
       hostedTarget: parsedDomain,
+      preview,
       registrationEnabled: parseRegistrationEnabled(env.REGISTRATION_ENABLED),
       ownerGithubId,
       limits: {
@@ -251,6 +304,7 @@ function parseHostHeader(raw: string): { hostname: string; port: string | null }
   if (!match) return null;
   const hostname = normalizeHostname(match[1]);
   if (!isValidHostname(hostname)) return null;
+  if (match[1].toLowerCase().endsWith(".") && isPreviewDomainHostname(hostname)) return null;
   const port = match[2] ?? null;
   if (port !== null) {
     const n = Number(port);
@@ -264,6 +318,9 @@ function matchesTarget(
   hostname: string,
   port: string | null,
 ): boolean {
+  if (hostname.toLowerCase().endsWith(".") && isPreviewDomainHostname(hostname.slice(0, -1))) {
+    return false;
+  }
   if (normalizeHostname(hostname) !== expected.hostname) return false;
   return (port ?? defaultPort(expected.protocol)) === expected.effectivePort;
 }
@@ -278,7 +335,14 @@ export function isHostAllowed(
   url: URL,
   hostHeader?: string | null,
 ): boolean {
-  if (config.mode === "self-hosted") return true;
+  if (config.mode === "self-hosted") {
+    // A preview domain request must never fall through to self-hosted password
+    // auth, even when DEPLOYMENT_MODE was omitted or set to "self-hosted".
+    if (isPreviewDomainAliasHostname(url.hostname)) return false;
+    const headerHost = hostHeader?.trim().replace(/:\d+$/, "") ?? "";
+    if (headerHost && isPreviewDomainAliasHostname(headerHost)) return false;
+    return true;
+  }
   const expected = config.hostedTarget;
   if (!expected) return false;
 
@@ -303,7 +367,17 @@ export function isOriginAllowed(
   config: DeploymentConfig,
   originHeader: string | null | undefined,
 ): boolean {
-  if (config.mode === "self-hosted") return true;
+  if (config.mode === "self-hosted") {
+    const value = originHeader?.trim();
+    if (value) {
+      try {
+        if (isPreviewDomainAliasHostname(new URL(value).hostname)) return false;
+      } catch {
+        // A malformed origin is never a preview domain; self-hosted stays open.
+      }
+    }
+    return true;
+  }
   if (originHeader === null || originHeader === undefined || originHeader.trim() === "") {
     return true;
   }

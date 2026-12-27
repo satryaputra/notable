@@ -1,0 +1,37 @@
+# Independent parent Worker configuration for the Phase 1 private preview proof
+# of concept (issue #62). This is NOT the production Notable Worker: it has a
+# separate name, no production bindings, no static assets, no cron triggers and
+# no public application.
+#
+# Cloudflare Worker Previews custom-domain routing:
+# - `enabled = false` + `previews_enabled = true` serves Preview traffic only on
+#   notable-preview.satryaputra.com (never production traffic).
+# - Cloudflare creates the wildcard DNS record and certificate for the preview
+#   custom domain; the stable Preview URL is pr-N.notable-preview.satryaputra.com
+#   and version-specific URLs are <deployment-id>-pr-N.notable-preview.satryaputra.com.
+# - `workers_dev = false` and `preview_urls = false` disable all workers.dev URLs.
+# - Cloudflare Access must protect this Worker (or hostname) and authorize only
+#   approved identities plus the CI service token with a Service Auth policy.
+#   No credentials belong in this file.
+#
+# The minimal Worker serves a single static probe on the one explicitly
+# configured stable host below; everything else is denied and marked noindex.
+# Deploy only after infrastructure approval; automation stays disabled.
+
+name = "notable-preview"
+main = "worker/preview-private.js"
+compatibility_date = "2026-12-27"
+
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "notable-preview.satryaputra.com"
+custom_domain = true
+previews_enabled = true
+enabled = false
+
+[previews.vars]
+# Exact stable host allowed to reach the private probe. Any other host,
+# including version-specific Preview URLs and production, is denied.
+PREVIEW_ALLOWED_HOST = "pr-1.notable-preview.satryaputra.com"

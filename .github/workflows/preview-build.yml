@@ -1,0 +1,154 @@
+name: Preview build (unprivileged)
+
+# Builds an immutable artifact for eligible PRs without any deployment
+# credentials. The trusted deployment workflow (from main) consumes this
+# artifact after validating the manifest and merge SHA.
+#
+# Security boundaries:
+# - Read-only GITHUB_TOKEN permissions; no secrets, no environment, no OIDC,
+#   no persisted checkout credentials.
+# - The gate runs only when vars.PREVIEW_ENABLED == 'true' and checks out the
+#   base SHA, so PR code cannot alter policy.mjs or build-gate.mjs.
+# - PR code only runs in the unprivileged build job on the exact merge SHA.
+# - Both parent SHAs of the GitHub synthetic merge commit are verified.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: preview-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Preview eligibility
+    if: vars.PREVIEW_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      eligible: ${{ steps.gate.outputs.eligible }}
+      reason: ${{ steps.gate.outputs.reason }}
+      pr_number: ${{ steps.gate.outputs.pr_number }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
+      base_sha: ${{ steps.gate.outputs.base_sha }}
+      merge_sha: ${{ steps.gate.outputs.merge_sha }}
+      artifact_name: ${{ steps.gate.outputs.artifact_name }}
+    steps:
+      - name: Check out trusted base commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      # The runner provides GITHUB_OUTPUT and GITHUB_EVENT_PATH to this step;
+      # build-gate.mjs appends sanitized key=value outputs to GITHUB_OUTPUT.
+      # It waits up to 15 minutes for pending CI (bounded 30s intervals) and
+      # fails fast on ineligible PRs or stale PR/base identity.
+      - name: Evaluate preview eligibility
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_ENABLED: ${{ vars.PREVIEW_ENABLED }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/preview/build-gate.mjs
+
+  build:
+    name: Build preview artifact
+    needs: gate
+    if: needs.gate.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the immutable PR merge commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.merge_sha }}
+          persist-credentials: false
+
+      - name: Verify merge commit and both parent SHAs
+        env:
+          EXPECTED_MERGE_SHA: ${{ needs.gate.outputs.merge_sha }}
+          EXPECTED_BASE_SHA: ${{ needs.gate.outputs.base_sha }}
+          EXPECTED_HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_MERGE_SHA" ]]
+          mapfile -t parents < <(git cat-file -p HEAD | awk '/^parent / {print $2}')
+          [[ "${#parents[@]}" -eq 2 ]]
+          [[ "${parents[0]}" == "$EXPECTED_BASE_SHA" ]]
+          [[ "${parents[1]}" == "$EXPECTED_HEAD_SHA" ]]
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.26.0
+          standalone: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch draw.io assets
+        run: pnpm drawio:assets
+
+      # A build-only rerun keeps the gate outputs from the previous attempt
+      # while github.run_attempt advances, so the gate's artifact_name is stale.
+      # Derive the name from the current build's PR, run id and run attempt;
+      # build-artifact.mjs enforces this exact identity on the manifest.
+      - name: Derive current build artifact identity
+        id: build-identity
+        shell: bash
+        env:
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          echo "artifact_name=notable-preview-${PR_NUMBER}-${RUN_ID}-${RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      # The runner provides GITHUB_OUTPUT; build-artifact.mjs appends the
+      # staged artifact_dir and manifest_path for the upload step below.
+      - name: Build hosted preview artifact
+        id: build
+        env:
+          VITE_PREVIEW_SHA: ${{ needs.gate.outputs.merge_sha }}
+          PREVIEW_PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          PREVIEW_HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+          PREVIEW_BASE_SHA: ${{ needs.gate.outputs.base_sha }}
+          PREVIEW_MERGE_SHA: ${{ needs.gate.outputs.merge_sha }}
+          PREVIEW_RUN_ID: ${{ github.run_id }}
+          PREVIEW_RUN_ATTEMPT: ${{ github.run_attempt }}
+          PREVIEW_ARTIFACT_NAME: ${{ steps.build-identity.outputs.artifact_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/preview/build-artifact.mjs
+
+      - name: Upload immutable preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build-identity.outputs.artifact_name }}
+          path: ${{ steps.build.outputs.artifact_dir }}
+          if-no-files-found: error
+          retention-days: 14
