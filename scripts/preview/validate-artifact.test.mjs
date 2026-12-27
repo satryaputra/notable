@@ -117,6 +117,25 @@ function makeFixture(t, overrides = {}) {
   return { base, trustedRoot, artifactDir, stagingDir, dist, ...overrides };
 }
 
+it("stages the repository's complete SQL history including gaps in migration numbers", (t) => {
+  const { trustedRoot, artifactDir, stagingDir } = makeFixture(t);
+  const source = fileURLToPath(new URL("../../drizzle/", import.meta.url));
+  const names = readdirSync(source).filter((name) => name.endsWith(".sql")).sort();
+  for (const name of names) {
+    const sql = readFileSync(path.join(source, name));
+    write(path.join(trustedRoot, "drizzle", name), sql);
+    write(path.join(artifactDir, "migrations", name), sql);
+  }
+  validateArtifact({ artifactDir, trustedRoot, stagingDir, expected: expected() });
+  assert.deepEqual(collectFiles(path.join(stagingDir, "migrations")), names);
+  for (const name of names) {
+    assert.deepEqual(
+      readFileSync(path.join(stagingDir, "migrations", name)),
+      readFileSync(path.join(source, name)),
+    );
+  }
+});
+
 function collectFiles(dir) {
   const files = [];
   function walk(current, prefix = "") {

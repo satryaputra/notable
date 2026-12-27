@@ -412,7 +412,6 @@ function assertMigrations(files, dirs, trustedMigrations) {
   }
 
   const staged = [];
-  const numbers = [];
   for (const file of sqlFiles) {
     const rel = file.rel.slice("migrations/".length);
     if (rel.split("/").length !== 1) {
@@ -421,9 +420,7 @@ function assertMigrations(files, dirs, trustedMigrations) {
       }
       continue;
     }
-    const match = NUMBERED_SQL_RE.exec(rel);
-    if (!match) fail("invalid-migrations", file.rel);
-    numbers.push(Number(match[1]));
+    if (!NUMBERED_SQL_RE.test(rel)) fail("invalid-migrations", file.rel);
     const content = readFileSync(file.full);
     const trusted = trustedMigrations.get(rel);
     if (!trusted || !content.equals(trusted) || content.includes(0)) {
@@ -431,13 +428,9 @@ function assertMigrations(files, dirs, trustedMigrations) {
     }
     staged.push({ rel: file.rel, full: file.full });
   }
-  numbers.sort((a, b) => a - b);
-  if (
-    numbers.length === 0 ||
-    numbers.length !== trustedMigrations.size ||
-    numbers.some((number, index) => number !== index)
-  ) {
-    fail("invalid-migrations", "numbering");
+  // Every filename and byte sequence matched above. Historical IDs have gaps.
+  if (staged.length !== trustedMigrations.size) {
+    fail("invalid-migrations", "incomplete migration set");
   }
   return staged;
 }
