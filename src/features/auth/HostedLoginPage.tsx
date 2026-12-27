@@ -115,7 +115,7 @@ export function HostedLoginPage() {
         const { error } = await coreSignIn.sso({
           strategy: "oauth_github",
           redirectCallbackUrl: `/login/sso-callback?next=${encodeURIComponent(next)}`,
-          redirectUrl: next,
+          redirectUrl: afterSignUp,
         });
         if (error) {
           setErr(errorMessage(error, "could not start GitHub sign-in"));

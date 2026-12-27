@@ -615,36 +615,41 @@ describe("hosted GitHub login UI", () => {
     expect(startSso).not.toHaveBeenCalled();
   });
 
-  it("starts open-registration GitHub sign-in with the supported signIn.sso flow", async () => {
-    fetchMock.mockImplementation(async () =>
-      json({
-        mode: "hosted",
-        hostedDomain: "localhost:5113",
-        registrationEnabled: true,
-        clerkPublishableKey: "pk_test_ui_fixture",
-      }),
-    );
-    await render(
-      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-        </Routes>
-      </ClerkHostedProvider>,
-    );
-    await waitForText("Continue with GitHub");
-    const button = [...container.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Continue with GitHub"),
-    );
-    await act(async () => {
-      button?.click();
-    });
-    expect(startSso).toHaveBeenCalledWith({
-      strategy: "oauth_github",
-      redirectCallbackUrl: "/login/sso-callback?next=%2Fdashboard",
-      redirectUrl: "/dashboard",
-    });
-    expect(authenticateWithRedirect).not.toHaveBeenCalled();
-  });
+  it.each(["/dashboard", "/share/example?view=grid"])(
+    "checks onboarding before %s",
+    async (next) => {
+      const encoded = encodeURIComponent(next);
+      fetchMock.mockImplementation(async () =>
+        json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        }),
+      );
+      await render(
+        <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </ClerkHostedProvider>,
+        `/login?next=${encoded}`,
+      );
+      await waitForText("Continue with GitHub");
+      const button = [...container.querySelectorAll("button")].find((el) =>
+        el.textContent?.includes("Continue with GitHub"),
+      );
+      await act(async () => {
+        button?.click();
+      });
+      expect(startSso).toHaveBeenCalledWith({
+        strategy: "oauth_github",
+        redirectCallbackUrl: `/login/sso-callback?next=${encoded}`,
+        redirectUrl: `/onboarding?next=${encoded}`,
+      });
+      expect(authenticateWithRedirect).not.toHaveBeenCalled();
+    },
+  );
 
   it("shows a signIn.sso error and re-enables the open-registration button", async () => {
     fetchMock.mockImplementation(async () =>
