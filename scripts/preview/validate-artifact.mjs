@@ -502,7 +502,7 @@ function assertStaticAssets(files, dirs, { rules, publicFiles, publicDirs }) {
 
 function isInside(child, parent) {
   const relative = path.relative(path.resolve(parent), path.resolve(child));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 /**
@@ -578,16 +578,12 @@ function stageFiles(target, staged, copy = copyFileSync) {
     for (const dest of createdFiles) {
       try {
         rmSync(dest, { force: true });
-      } catch {
-        continue;
-      }
+      } catch {}
     }
     for (let i = createdDirs.length - 1; i >= 0; i -= 1) {
       try {
         rmdirSync(createdDirs[i]);
-      } catch {
-        continue;
-      }
+      } catch {}
     }
     throw error;
   }
@@ -634,7 +630,7 @@ export function validateArtifact({
   const staged = [worker, ...migrations, ...assets.staged];
   const { target, owned, physicalTarget } = prepareStaging(stagingDir, artifactDir);
   try {
-    stageFiles(target, staged, copyFile);
+    stageFiles(physicalTarget, staged, copyFile);
   } catch (error) {
     // Only a freshly created private staging tree may be removed recursively.
     if (owned) rmSync(physicalTarget, { recursive: true, force: true });

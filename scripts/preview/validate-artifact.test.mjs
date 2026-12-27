@@ -122,7 +122,9 @@ function makeFixture(t, overrides = {}) {
 it("stages the repository's complete SQL history including gaps in migration numbers", (t) => {
   const { trustedRoot, artifactDir, stagingDir } = makeFixture(t);
   const source = fileURLToPath(new URL("../../drizzle/", import.meta.url));
-  const names = readdirSync(source).filter((name) => name.endsWith(".sql")).sort();
+  const names = readdirSync(source)
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
   for (const name of names) {
     const sql = readFileSync(path.join(source, name));
     write(path.join(trustedRoot, "drizzle", name), sql);
@@ -784,6 +786,16 @@ describe("staging tree hygiene", () => {
 });
 
 describe("staging path ownership and physical overlap", () => {
+  it("rejects an output inside the artifact even when its name starts with two dots", (t) => {
+    const { trustedRoot, artifactDir } = makeFixture(t);
+    const stagingDir = path.join(artifactDir, "..stage");
+    expectFailure(
+      () => validateArtifact({ artifactDir, trustedRoot, stagingDir, expected: expected() }),
+      "unsafe-staging-dir",
+    );
+    assert.equal(existsSync(stagingDir), false);
+  });
+
   it("rejects a staging parent junction that resolves inside the artifact", (t) => {
     const { trustedRoot, artifactDir, base } = makeFixture(t);
     const artifactFiles = collectFiles(artifactDir);
@@ -832,9 +844,7 @@ describe("staging path ownership and physical overlap", () => {
 
   it("removes a fresh private staging directory when a copy fails", (t) => {
     const { trustedRoot, artifactDir } = makeFixture(t);
-    const before = new Set(
-      readdirSync(tmpdir()).filter((name) => name.startsWith("notable-preview-staging-")),
-    );
+    let privateDir;
     let copies = 0;
     expectFailure(
       () =>
@@ -844,6 +854,7 @@ describe("staging path ownership and physical overlap", () => {
           expected: expected(),
           copyFile: (src, dest) => {
             copies += 1;
+            if (copies === 1) privateDir = path.dirname(path.dirname(dest));
             if (copies === 3) throw new Error("simulated copy failure");
             copyFileSync(src, dest);
           },
@@ -851,12 +862,8 @@ describe("staging path ownership and physical overlap", () => {
       "staging-failed",
     );
     assert.equal(copies, 3);
-    assert.deepEqual(
-      readdirSync(tmpdir()).filter(
-        (name) => name.startsWith("notable-preview-staging-") && !before.has(name),
-      ),
-      [],
-    );
+    assert.ok(privateDir);
+    assert.equal(existsSync(privateDir), false);
   });
 
   it("never recursively cleans unowned paths or caller files when staging fails", (t) => {
