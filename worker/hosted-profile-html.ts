@@ -59,7 +59,8 @@ function kindLabel(kind: string): string {
 const PAGE_CSS = `
 :root{color-scheme:light dark;--bg:#fff;--fg:#1c1c1c;--muted:#666;--border:#e8e8e8;--card:#fff;--sidebar:#f8f8f8;--paper:var(--sidebar);--accent:#eee;--ring:#9a7cdd;--input:#d9d9d9;--ink-top:#363635;--ink-bottom:#252525;--ink-fg:#fff;--folder:#9979d0;--brand:#c7aff8;--tile-violet-bg:#ede9fe;--tile-violet-fg:#6d28d9;--tile-slate-bg:#f3f3f3;--tile-slate-fg:#57534e}
 @media (prefers-color-scheme:dark){:root{--bg:#171717;--fg:#f2f2f2;--muted:#b0b0b0;--border:#323232;--card:#202020;--sidebar:#111;--paper:var(--fg);--accent:#303030;--ring:#c1a4f8;--input:#484848;--ink-top:#fff;--ink-bottom:#fafafa;--ink-fg:#252525;--tile-violet-bg:#3b2a58;--tile-violet-fg:#c4b5fd;--tile-slate-bg:#292929;--tile-slate-fg:#d6d3d1}}
-.dark{--bg:#171717;--fg:#f2f2f2;--muted:#b0b0b0;--border:#323232;--card:#202020;--sidebar:#111;--paper:var(--fg);--accent:#303030;--ring:#c1a4f8;--input:#484848;--ink-top:#fff;--ink-bottom:#fafafa;--ink-fg:#252525;--tile-violet-bg:#3b2a58;--tile-violet-fg:#c4b5fd;--tile-slate-bg:#292929;--tile-slate-fg:#d6d3d1}
+.dark{color-scheme:dark;--bg:#171717;--fg:#f2f2f2;--muted:#b0b0b0;--border:#323232;--card:#202020;--sidebar:#111;--paper:var(--fg);--accent:#303030;--ring:#c1a4f8;--input:#484848;--ink-top:#fff;--ink-bottom:#fafafa;--ink-fg:#252525;--tile-violet-bg:#3b2a58;--tile-violet-fg:#c4b5fd;--tile-slate-bg:#292929;--tile-slate-fg:#d6d3d1}
+.light{color-scheme:light;--bg:#fff;--fg:#1c1c1c;--muted:#666;--border:#e8e8e8;--card:#fff;--sidebar:#f8f8f8;--paper:var(--sidebar);--accent:#eee;--ring:#9a7cdd;--input:#d9d9d9;--ink-top:#363635;--ink-bottom:#252525;--ink-fg:#fff;--tile-violet-bg:#ede9fe;--tile-violet-fg:#6d28d9;--tile-slate-bg:#f3f3f3;--tile-slate-fg:#57534e}
 *{box-sizing:border-box}html{margin:0;font-size:16px}body{margin:0;background:var(--bg);color:var(--fg);font:400 14px/1.45 "Inter Variable",Inter,system-ui,sans-serif}
 @layer base{a{color:inherit}}img{max-width:100%}
 .wrap{width:min(1056px,calc(100% - 32px));margin:0 auto}
@@ -228,6 +229,20 @@ function documentShell(opts: {
   <meta property="og:image" content="${escapeHtml(ogImage)}"/>
   ${opts.robots ? `<meta name="robots" content="${escapeHtml(opts.robots)}"/>` : ""}
   <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+  <script>
+    (() => {
+      try {
+        const stored = localStorage.getItem("inkwell:theme");
+        const mode = stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
+        const resolved = mode === "system"
+          ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+          : mode;
+        document.documentElement.classList.add(resolved);
+      } catch (_) {
+        /* localStorage unavailable — ThemeProvider will recover. */
+      }
+    })();
+  </script>
   <style>${PAGE_CSS}</style>
 </head>
 <body>
@@ -523,8 +538,11 @@ export function injectSpaBoot(ssrHtml: string, spaHtml: string): string {
   }
   let html = ssrHtml;
   if (headBits.length) html = html.replace("</head>", `${headBits.join("\n  ")}\n</head>`);
-  html = html.replace(/<body([^>]*)>/i, `<body$1><div id="root">`);
-  html = html.replace(/<\/body>/i, `</div>\n${scripts.join("\n")}\n</body>`);
+  // Keep the server-rendered landing outside React's root so module loading
+  // does not wipe it. App removes #ssr-landing in a layout effect on the same
+  // commit that paints the real landing, avoiding splash/blank frames and CLS.
+  html = html.replace(/<body([^>]*)>/i, `<body$1><div id="ssr-landing">`);
+  html = html.replace(/<\/body>/i, `</div>\n<div id="root"></div>\n${scripts.join("\n")}\n</body>`);
   return html;
 }
 

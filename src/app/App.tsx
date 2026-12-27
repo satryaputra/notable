@@ -9,7 +9,7 @@
 //
 // Route definitions and individual pages live in `./routes`.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { NotableSplash } from "@/components/NotableLogo";
@@ -56,16 +56,26 @@ export default function App() {
 
   // First boot only: render the splash while config, hosted Clerk, and the
   // first session probe are in flight. Public visitor routes stay mounted so
-  // share links remain usable even when workspace auth is not ready.
+  // share links and the hosted landing page remain usable even when workspace
+  // auth is not ready.
   const bootedRef = useRef(false);
   if (sessionReady && !me.isPending) bootedRef.current = true;
-  // The hosted root doubles as an OAuth return destination. Do not mount
-  // the public profile for even one frame before resolving the session.
   const hostedRoot = config.data?.mode === "hosted" && location.pathname === "/";
-  if (hostedRoot && (!sessionReady || me.isPending)) return <NotableSplash />;
-  if (!visitor && (!sessionReady || (me.isPending && !bootedRef.current))) {
-    return <NotableSplash />;
-  }
+  const splash = !hostedRoot && !visitor && (!sessionReady || (me.isPending && !bootedRef.current));
+
+  // The Worker can deliver a server-rendered landing page alongside the SPA
+  // boot scripts. Keep it visible until React's own landing is ready to paint,
+  // so config and session waits never show a splash or blank frame.
+  const ssrLandingRef = useRef<HTMLElement | null>(
+    typeof document === "undefined" ? null : document.getElementById("ssr-landing"),
+  );
+  useLayoutEffect(() => {
+    if (!splash && ssrLandingRef.current) {
+      ssrLandingRef.current.remove();
+      ssrLandingRef.current = null;
+    }
+  }, [splash]);
+  if (splash) return ssrLandingRef.current ? null : <NotableSplash />;
 
   if (
     config.data?.mode === "hosted" &&

@@ -81,7 +81,7 @@ function ArchitectureDiagram() {
   return (
     <div
       id="architecture"
-      className="relative flex items-center justify-center border-t border-border bg-sidebar px-4 py-6 md:h-[286px] md:w-[492px] md:border-t-0 md:border-l"
+      className="relative flex items-center justify-center border-t border-border bg-sidebar px-4 py-6 md:h-[286px] md:w-[492px] md:border-t-0 md:border-l md:px-6"
       style={{
         backgroundImage: "radial-gradient(circle, var(--input) 0.9px, transparent 1px)",
         backgroundSize: "14px 14px",
@@ -189,8 +189,7 @@ function ArchitectureDiagram() {
   );
 }
 
-function HeroPromo({ signedIn }: { signedIn: boolean }) {
-  const tryHref = signedIn ? "/dashboard" : "/login";
+function HeroPromo({ tryHref }: { tryHref: string | null }) {
   return (
     <section className="overflow-hidden rounded-[14px] border border-border bg-card md:flex md:h-[286px]">
       <div className="flex flex-1 flex-col justify-center px-6 py-7 md:px-8">
@@ -274,14 +273,24 @@ function HeroPromo({ signedIn }: { signedIn: boolean }) {
           Workers.
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="lg"
-            nativeButton={false}
-            render={<Link to={tryHref} />}
-            className="text-white dark:text-[#252525]"
-          >
-            Try free
-          </Button>
+          {tryHref ? (
+            <Button
+              size="lg"
+              nativeButton={false}
+              render={<Link to={tryHref} />}
+              className="text-white dark:text-[#252525]"
+            >
+              Try free
+            </Button>
+          ) : (
+            <Button
+              size="lg"
+              disabled
+              className="text-white dark:text-[#252525] disabled:opacity-100"
+            >
+              Try free
+            </Button>
+          )}
           <Button
             size="lg"
             variant="outline"
@@ -336,6 +345,93 @@ function LayoutToggle({ view, onView }: { view: PublicView; onView: (view: Publi
         />
       </button>
     </fieldset>
+  );
+}
+
+/** Non-interactive placeholders that match the #59 header and card geometry. */
+function ProfileHeaderPlaceholder({
+  view,
+  onView,
+  reserveEditLink,
+}: {
+  view: PublicView;
+  onView: (view: PublicView) => void;
+  reserveEditLink: boolean;
+}) {
+  return (
+    <div className="mt-9 mb-4 flex flex-col gap-3 sm:mb-[22px] sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex w-full min-w-0 items-center gap-3 sm:flex-1" aria-hidden="true">
+        <span className="size-[34px] shrink-0 rounded-full bg-muted/70" />
+        <span className="h-7 w-[min(260px,calc(100%-46px))] rounded-md bg-muted/70" />
+      </div>
+      <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+        <LayoutToggle view={view} onView={onView} />
+        {reserveEditLink ? (
+          <span
+            aria-hidden="true"
+            className="inline-flex h-[34px] w-[150px] rounded-[10px] border border-border/60 bg-muted/40"
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function CollectionPlaceholder({ view }: { view: PublicView }) {
+  const bar = "bg-muted/60";
+  if (view === "list") {
+    return (
+      <div
+        aria-hidden="true"
+        className="overflow-hidden rounded-[14px] border border-border bg-card"
+      >
+        <table className="w-full text-left text-[13px] table-fixed">
+          <thead>
+            <tr className="h-10 bg-sidebar text-xs text-muted-foreground">
+              <th className="pl-3 font-normal sm:pl-4">Name</th>
+              <th className="w-[116px] font-normal">Modified</th>
+              <th className="hidden w-[92px] font-normal sm:table-cell">Size</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[0, 1, 2, 3].map((index) => (
+              <tr key={index} className="h-12 border-t border-border">
+                <td className="pl-3 sm:pl-4">
+                  <span className={`inline-block h-[19px] w-3/5 rounded ${bar}`} />
+                </td>
+                <td>
+                  <span className={`inline-block h-3 w-12 rounded ${bar}`} />
+                </td>
+                <td className="hidden sm:table-cell">
+                  <span className={`inline-block h-3 w-10 rounded ${bar}`} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-y-6">
+      <div className="grid grid-cols-1 items-start gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((index) => (
+          <div
+            key={index}
+            className="flex flex-col overflow-hidden rounded-[14px] border border-border bg-card"
+          >
+            <div className={`aspect-[16/10] border-b border-border ${bar}`} />
+            <div className="flex items-start gap-2 p-3">
+              <span className={`mt-0.5 size-5 shrink-0 rounded ${bar}`} />
+              <div className="min-w-0 flex-1">
+                <div className={`h-[19px] w-3/4 rounded ${bar}`} />
+                <div className={`mt-1.5 h-3 w-1/2 rounded ${bar}`} />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -497,6 +593,9 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
   const profile = useQuery({
     queryKey: ["public-profile", username ?? "owner-home"],
     queryFn: () => fetchPublicProfile(username),
+    // Incomplete hosted members are redirected to onboarding once the session
+    // resolves; do not fire a public profile request for them on the landing.
+    enabled: !ownerHome || !me.isPending,
     retry: false,
   });
 
@@ -504,31 +603,39 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
     return <PublicPublishedItemPage username={params.username ?? ""} slug={params.slug} />;
   }
 
-  if (profile.isPending) {
-    return (
-      <div className="grid min-h-dvh place-items-center bg-background text-muted-foreground">
-        Loading profile…
-      </div>
-    );
-  }
-  if (profile.isError || !profile.data) {
-    return (
-      <div className="grid min-h-dvh place-items-center bg-background px-6 text-center">
-        <div>
-          <h1 className="text-2xl font-semibold">This page is unavailable</h1>
-          <Link to="/" className="mt-3 inline-block text-sm underline underline-offset-4">
-            Back to Notable
-          </Link>
+  // Only the hosted landing page gets the stable hero + placeholder handoff.
+  // Named public profiles keep their unavailable page when a profile is missing.
+  if (!ownerHome) {
+    if (profile.isPending) {
+      return (
+        <div className="grid min-h-dvh place-items-center bg-background text-muted-foreground">
+          Loading profile…
         </div>
-      </div>
-    );
+      );
+    }
+    if (profile.isError || !profile.data) {
+      return (
+        <div className="grid min-h-dvh place-items-center bg-background px-6 text-center">
+          <div>
+            <h1 className="text-2xl font-semibold">This page is unavailable</h1>
+            <Link to="/" className="mt-3 inline-block text-sm underline underline-offset-4">
+              Back to Notable
+            </Link>
+          </div>
+        </div>
+      );
+    }
   }
 
   const data = profile.data;
   const signedIn = Boolean(me.data);
-  const isCreator = Boolean(me.data && me.data.username === data.username);
+  const sessionPending = me.isPending;
+  const isCreator = Boolean(me.data && data && me.data.username === data.username);
+  const showSkeleton = ownerHome && profile.isPending;
+  const showInlineError = ownerHome && !data && profile.isError;
+  const tryHref = sessionPending ? null : signedIn ? "/dashboard" : "/login";
   const itemHref = (slug: string) =>
-    `/${data.username}/${slug}${view === "list" ? "?view=list" : ""}`;
+    `/${data?.username ?? ""}/${slug}${view === "list" ? "?view=list" : ""}`;
   const setView = (next: PublicView) => {
     const params = new URLSearchParams(search);
     if (next === "list") params.set("view", "list");
@@ -538,43 +645,75 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
 
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
-      <div className="mx-auto flex h-20 w-[min(1056px,calc(100%-32px))] items-center justify-between">
+      <div className="mx-auto flex h-16 w-[min(1056px,calc(100%-32px))] items-center justify-between md:h-20">
         <Link to="/" aria-label="Notable home">
           <NotableLogo />
         </Link>
-        <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
-          {signedIn ? "Dashboard" : "Sign in"}
-        </Link>
+        {sessionPending ? (
+          <span aria-hidden="true" className="inline-block h-5 w-[72px] rounded bg-muted/70" />
+        ) : (
+          <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
+            {signedIn ? "Dashboard" : "Sign in"}
+          </Link>
+        )}
       </div>
-      <main className="mx-auto w-[min(1056px,calc(100%-32px))] flex-1 pt-3.5">
-        <HeroPromo signedIn={signedIn} />
-        <div className="mt-9 mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex w-full min-w-0 items-center gap-3 sm:flex-1">
-            <img
-              src={data.avatarUrl}
-              alt=""
-              className="size-[34px] shrink-0 rounded-full object-cover"
-            />
-            <h2 className="min-w-0 text-xl font-semibold tracking-[-0.024em]">
-              <span className="break-words">{data.username}&apos;s</span>{" "}
-              <span className="whitespace-nowrap">public files</span>
-            </h2>
-          </div>
-          <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
-            <LayoutToggle view={view} onView={setView} />
-            {isCreator ? (
-              <Link
-                to="/files/public"
-                className="inline-flex h-[34px] items-center rounded-[10px] border border-border px-3 text-sm font-medium hover:bg-accent"
-              >
-                Edit profile layout
-              </Link>
-            ) : null}
-          </div>
-        </div>
-        <PublicCollection items={data.items} view={view} itemHref={itemHref} />
+      <main
+        className="mx-auto w-[min(1056px,calc(100%-32px))] flex-1 pt-3.5"
+        aria-busy={showSkeleton || undefined}
+      >
+        <HeroPromo tryHref={tryHref} />
+        {showSkeleton ? (
+          <>
+            <ProfileHeaderPlaceholder view={view} onView={setView} reserveEditLink />
+            <p role="status" aria-live="polite" className="sr-only">
+              Loading public files…
+            </p>
+            <CollectionPlaceholder view={view} />
+          </>
+        ) : showInlineError ? (
+          <>
+            <ProfileHeaderPlaceholder view={view} onView={setView} reserveEditLink />
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-3 rounded-[14px] border border-border bg-card px-4 py-6 text-sm text-muted-foreground"
+            >
+              <span>Could not load public files.</span>
+              <Button variant="outline" size="sm" onClick={() => void profile.refetch()}>
+                Retry
+              </Button>
+            </div>
+          </>
+        ) : data ? (
+          <>
+            <div className="mt-9 mb-4 flex flex-col gap-3 sm:mb-[22px] sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex w-full min-w-0 items-center gap-3 sm:flex-1">
+                <img
+                  src={data.avatarUrl}
+                  alt=""
+                  className="size-[34px] shrink-0 rounded-full object-cover"
+                />
+                <h2 className="min-w-0 text-xl font-semibold tracking-[-0.024em]">
+                  <span className="break-words">{data.username}&apos;s</span>{" "}
+                  <span className="whitespace-nowrap">public files</span>
+                </h2>
+              </div>
+              <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+                <LayoutToggle view={view} onView={setView} />
+                {isCreator ? (
+                  <Link
+                    to="/files/public"
+                    className="inline-flex h-[34px] items-center rounded-[10px] border border-border px-3 text-sm font-medium hover:bg-accent"
+                  >
+                    Edit profile layout
+                  </Link>
+                ) : null}
+              </div>
+            </div>
+            <PublicCollection items={data.items} view={view} itemHref={itemHref} />
+          </>
+        ) : null}
       </main>
-      <footer className="mx-auto flex w-[min(1056px,calc(100%-32px))] items-center justify-between py-6 text-[13px] text-muted-foreground">
+      <footer className="mx-auto flex w-[min(1056px,calc(100%-32px))] items-center justify-between pt-6 pb-8 text-[13px] text-muted-foreground">
         <span>© 2026 Notable</span>
         <span>
           Built by{" "}

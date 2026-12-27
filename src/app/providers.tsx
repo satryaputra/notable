@@ -6,7 +6,7 @@
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { BrowserRouter, useLocation } from "react-router-dom";
 import { ClerkHostedProvider } from "@/app/ClerkHostedProvider";
 import { NotableSplash } from "@/components/NotableLogo";
@@ -47,7 +47,12 @@ export function HostedAuthGate({ children }: { children: ReactNode }) {
   const location = useLocation();
   rememberDeploymentMode(config.data?.mode);
   const visitor = isPublicVisitorPath(location.pathname, config.data?.mode);
-  if (config.isPending && !visitor) return <NotableSplash />;
+  // When the Worker delivered a server-rendered landing page, keep it visible
+  // while config resolves. Otherwise preserve the ordinary boot splash.
+  const hasSsrLanding = useRef(
+    typeof document === "undefined" ? false : Boolean(document.getElementById("ssr-landing")),
+  );
+  if (config.isPending && !visitor) return hasSsrLanding.current ? null : <NotableSplash />;
   if (config.data?.mode === "hosted" && config.data.clerkPublishableKey) {
     return (
       <ClerkHostedProvider publishableKey={config.data.clerkPublishableKey}>

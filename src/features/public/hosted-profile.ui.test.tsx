@@ -246,7 +246,7 @@ describe("hosted public profile UI", () => {
       </HostedAuthGate>,
       "/",
     );
-    await waitForText("satryaputra");
+    await waitForText("satryaputra's public files");
     expect(container.textContent).toContain("No public files yet.");
     expect(container.textContent).toContain("Try free");
     expect(container.textContent).toContain("Self hosted");
@@ -352,6 +352,186 @@ describe("hosted public profile UI", () => {
     expect(preview).not.toBeNull();
     expect(preview?.parentElement?.className).toContain("dark:bg-foreground");
     expect(preview?.className).not.toContain("invert");
+  });
+
+  it("keeps the hosted landing hero and diagram mounted while the profile request is pending", async () => {
+    let resolveProfile: ((value: Response) => void) | undefined;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url === "/api/public" || url.endsWith("/api/public")) {
+        return new Promise<Response>((resolve) => {
+          resolveProfile = resolve;
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Your engineering tools,");
+    expect(container.textContent).toContain("Self hosted");
+    expect(container.textContent).toContain("Try free");
+    expect(
+      container.querySelector('[aria-label^="Notable runs on Cloudflare Workers"]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toContain("Loading profile");
+    expect(container.textContent).not.toContain("Loading Notable");
+    expect(container.textContent).not.toContain("This page is unavailable");
+    expect(container.textContent).toContain("Loading public files");
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+
+    const started = Date.now();
+    while (!resolveProfile && Date.now() - started < 4000) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    }
+    expect(resolveProfile).toBeDefined();
+    await act(async () => {
+      resolveProfile?.(json(ownerProfile));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(container.textContent).toContain("No public files yet.");
+    expect(container.textContent).toContain("Your engineering tools,");
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it("shows an inline error with Retry on a failed landing profile without losing the hero", async () => {
+    let attempts = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      if (url === "/api/public" || url.endsWith("/api/public")) {
+        attempts += 1;
+        return attempts === 1 ? json({ error: "temporary" }, 500) : json(ownerProfile);
+      }
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Retry");
+    expect(container.textContent).toContain("Could not load public files");
+    expect(container.textContent).toContain("Your engineering tools,");
+    expect(
+      container.querySelector('a[href="https://github.com/satryaputra/notable"]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toContain("This page is unavailable");
+
+    const retry = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Retry",
+    );
+    await act(async () => {
+      retry?.click();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(container.textContent).toContain("No public files yet.");
+    expect(container.textContent).toContain("Your engineering tools,");
+    expect(attempts).toBe(2);
+  });
+
+  it("keeps loaded content visible when a background profile refetch fails", async () => {
+    const client = await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("No public files yet.");
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/public")) return json({ error: "temporary" }, 500);
+      return json({ error: "unexpected" }, 500);
+    });
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["public-profile", "owner-home"] });
+    });
+    expect(container.textContent).toContain("No public files yet.");
+    expect(container.textContent).toContain("Your engineering tools,");
+    expect(container.textContent).not.toContain("Could not load public files");
+    expect(container.textContent).not.toContain("This page is unavailable");
+  });
+
+  it("reserves session-dependent landing actions until the session resolves", async () => {
+    let resolveMe: ((value: Response) => void) | undefined;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "notable.example",
+          registrationEnabled: true,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) {
+        return new Promise<Response>((resolve) => {
+          resolveMe = resolve;
+        });
+      }
+      if (url === "/api/public" || url.endsWith("/api/public")) return json(ownerProfile);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("Your engineering tools,");
+    expect(container.textContent).not.toContain("Sign in");
+    expect(container.textContent).not.toContain("Dashboard");
+    expect(container.querySelector("a[href='/dashboard']")).toBeNull();
+    expect(container.querySelector("a[href='/login']")).toBeNull();
+
+    await act(async () => {
+      resolveMe?.(json(memberMe));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(container.textContent).toContain("Dashboard");
+    expect(container.textContent).not.toContain("Sign in");
+    expect(
+      [...container.querySelectorAll('a[href="/dashboard"]')].some((link) =>
+        link.textContent?.includes("Try free"),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps the unavailable page for a missing named public profile", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/missing-user",
+    );
+    await waitForText("This page is unavailable");
+    expect(container.textContent).not.toContain("Your engineering tools,");
   });
 
   it("loads a claimed username home from its own profile address", async () => {
