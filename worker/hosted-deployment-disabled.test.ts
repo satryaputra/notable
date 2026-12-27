@@ -119,7 +119,11 @@ describe("hosted production release is manual, main-only and gated", () => {
     expect(workflow).toContain("--secrets-file");
     expect(workflow).not.toContain("wrangler secret put");
     expect(workflow).toContain("inputs.confirm_backup");
-    expect(workflow).toContain("inputs.confirm_registration_closed");
+    expect(workflow).toContain("inputs.registration");
+    expect(workflow).toContain("default: select");
+    expect(workflow).toContain("open) echo 'REGISTRATION_ENABLED=true'");
+    expect(workflow).toContain("closed) echo 'REGISTRATION_ENABLED=false'");
+    expect(workflow).toContain('--var "REGISTRATION_ENABLED:$REGISTRATION_ENABLED"');
     expect(workflow).toContain("inputs.confirm_migrations_applied");
   });
 
