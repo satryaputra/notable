@@ -386,7 +386,20 @@ const SYNTHETIC_PNG = Buffer.from(
 );
 const ATTACHMENT_ID = "att_diagram";
 const NOTE_ATTACHMENT_KEY = `note-attachments/fil_formatted_note/${ATTACHMENT_ID}`;
-const THUMB_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><text>synthetic-preview</text></svg>';
+const THUMB_SVG = [
+  '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160" role="img" aria-label="Synthetic preview placeholder">',
+  '<rect width="240" height="160" fill="#e2e8f0"/>',
+  '<rect x="14" y="14" width="212" height="132" rx="10" fill="#ffffff" stroke="#334155" stroke-width="2"/>',
+  '<rect x="14" y="14" width="212" height="36" rx="10" fill="#1e293b"/>',
+  '<rect x="14" y="38" width="212" height="12" fill="#1e293b"/>',
+  '<circle cx="34" cy="32" r="6" fill="#fbbf24"/>',
+  '<rect x="50" y="28" width="88" height="8" rx="4" fill="#cbd5e1"/>',
+  '<text x="32" y="82" font-family="sans-serif" font-size="18" font-weight="700" fill="#0f172a">SYNTHETIC</text>',
+  '<text x="32" y="104" font-family="sans-serif" font-size="14" fill="#334155">preview thumbnail</text>',
+  '<rect x="32" y="116" width="88" height="18" rx="9" fill="#c2410c"/>',
+  '<text x="76" y="129" font-family="sans-serif" font-size="11" font-weight="700" fill="#ffffff" text-anchor="middle">SAMPLE</text>',
+  "</svg>",
+].join("");
 
 function bytesOf(value) {
   return Buffer.isBuffer(value) ? value : Buffer.from(String(value), "utf8");

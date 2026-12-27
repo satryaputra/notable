@@ -71,6 +71,34 @@ export function previewClerkKeysValid(env: PreviewClerkEnv): boolean {
   return /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.clerk\.accounts\.dev$/.test(issuer);
 }
 
+const NOTABLE_MANIFEST_PATH = "/manifest.webmanifest";
+
+/**
+ * Preview deployments sit behind Cloudflare Access, so Chrome's manifest fetch
+ * must include credentials or `/manifest.webmanifest` redirects to Access.
+ * Rewrite only the Notable app's own same-origin manifest link; leave external,
+ * user-site and other manifest links untouched.
+ */
+function credentialedNotableManifest(html: string, prNumber: number): string {
+  const allowedHrefs = new Set([
+    NOTABLE_MANIFEST_PATH,
+    `https://pr-${prNumber}.${PREVIEW_DOMAIN}${NOTABLE_MANIFEST_PATH}`,
+  ]);
+  return html.replace(/<link\b[^>]*>/gi, (tag) => {
+    if (!/(?:^|\s)rel\s*=\s*(?:"manifest"|'manifest'|manifest)(?=[\s/>])/i.test(tag)) return tag;
+    const href = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    if (!allowedHrefs.has(href?.[1] ?? href?.[2] ?? href?.[3] ?? "")) return tag;
+    if (/(?:^|\s)crossorigin\s*=\s*["']use-credentials["'](?=[\s/>])/i.test(tag)) return tag;
+    if (/(?:^|\s)crossorigin(?=\s|=|\/|>)/i.test(tag)) {
+      return tag.replace(
+        /((?:^|\s)crossorigin)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+))?/i,
+        '$1="use-credentials"',
+      );
+    }
+    return tag.replace(/(\s*\/?>)$/, ' crossorigin="use-credentials"$1');
+  });
+}
+
 export function previewHtml(html: string, prNumber: number): string {
   const prefix = `[PR #${prNumber}] `;
   let out = html.replace(
@@ -89,7 +117,7 @@ export function previewHtml(html: string, prNumber: number): string {
   } else {
     out = out.replace(/<head([^>]*)>/i, `<head$1>${robotsMeta}`);
   }
-  return out;
+  return credentialedNotableManifest(out, prNumber);
 }
 
 /**
@@ -123,7 +151,8 @@ export interface PreviewResponseOptions {
  * Adds the preview robots header to every response without touching bytes of
  * downloads, API responses, user sites, embedded content, HEAD/partial/null
  * bodies or conditional responses. Only explicitly marked Notable app shell /
- * Notable rendered page HTML is rewritten with the [PR #N] title prefix.
+ * Notable rendered page HTML is rewritten with the [PR #N] title prefix,
+ * noindex robots metadata and a credentialed same-origin Notable manifest link.
  */
 export async function withPreviewResponse(
   response: Response,

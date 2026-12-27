@@ -111,6 +111,55 @@ describe("previewHtml", () => {
     expect(out).toContain('<meta name="robots" content="noindex, nofollow" />');
     expect(out).not.toContain("index, follow");
   });
+
+  it("adds crossorigin=use-credentials only to the same-origin Notable manifest link", () => {
+    const shell = previewHtml(
+      '<html><head><title>Notable</title><link rel="icon" href="/favicon.svg" /><link rel="manifest" href="/manifest.webmanifest" /></head></html>',
+      42,
+    );
+    expect(shell).toContain(
+      '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />',
+    );
+    expect(shell).toContain('<link rel="icon" href="/favicon.svg" />');
+    expect(previewHtml(shell, 42)).toBe(shell);
+
+    const unquoted = previewHtml("<link rel=manifest href=/manifest.webmanifest>", 42);
+    expect(unquoted).toContain('crossorigin="use-credentials"');
+
+    const absolute = previewHtml(
+      '<html><head><title>Notable</title><link href="https://pr-42.notable-preview.satryaputra.com/manifest.webmanifest" rel="manifest"></head></html>',
+      42,
+    );
+    expect(absolute).toContain('crossorigin="use-credentials"');
+  });
+
+  it("upgrades weak crossorigin on the Notable manifest and leaves other manifests alone", () => {
+    const upgraded = previewHtml(
+      `<html><head><title>Notable</title>
+        <link rel="manifest" href="/manifest.webmanifest" crossorigin="anonymous">
+        <link rel="manifest" href="/manifest.webmanifest" data-crossorigin="anonymous">
+      </head></html>`,
+      42,
+    );
+    expect(upgraded).toContain(
+      '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">',
+    );
+    expect(upgraded).toContain('data-crossorigin="anonymous" crossorigin="use-credentials"');
+    expect(previewHtml(upgraded, 42)).toBe(upgraded);
+
+    const untouched = [
+      '<link rel="manifest" href="/user-site/manifest.webmanifest" />',
+      '<link rel="manifest" href="https://example.com/manifest.webmanifest" />',
+      '<link rel="manifest" href="//cdn.example.com/manifest.webmanifest" />',
+      '<link rel="manifest" href="https://notable-preview.satryaputra.com/manifest.webmanifest" />',
+      '<link rel="stylesheet" href="/manifest.webmanifest" />',
+    ].join("");
+    const out = previewHtml(`<html><head><title>Notable</title>${untouched}</head></html>`, 42);
+    for (const tag of untouched.match(/<link\b[^>]*>/g) ?? []) {
+      expect(out).toContain(tag);
+    }
+    expect(out).not.toContain("use-credentials");
+  });
 });
 
 describe("previewBadgeHtml", () => {
@@ -209,6 +258,30 @@ describe("withPreviewResponse", () => {
     expect(result.headers.get("etag")).toBe('"attachment"');
     expect(result.headers.get("content-length")).toBe(String(SHELL.length));
     expect(await result.text()).toBe(SHELL);
+  });
+
+  it("adds the credentialed manifest link only to rewritten marked Notable HTML", async () => {
+    const withManifest = SHELL.replace(
+      '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />',
+      '<link rel="icon" type="image/svg+xml" href="/favicon.svg" /><link rel="manifest" href="/manifest.webmanifest" />',
+    );
+    const rewritten = await withPreviewResponse(marked(withManifest), 42);
+    expect(await rewritten.text()).toContain(
+      '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />',
+    );
+    expect(rewritten.headers.get(NOTABLE_HTML_HEADER)).toBeNull();
+
+    for (const input of [
+      response(withManifest, {
+        "content-disposition": 'attachment; filename="index.html"',
+        "content-length": String(withManifest.length),
+      }),
+      response(withManifest, { "content-length": String(withManifest.length) }),
+    ]) {
+      const result = await withPreviewResponse(input, 42, { sha: SHA });
+      expect(result.headers.get("content-length")).toBe(String(withManifest.length));
+      expect(await result.text()).toBe(withManifest);
+    }
   });
 
   it("never consumes bytes or validators of HEAD, partial, empty or conditional responses", async () => {

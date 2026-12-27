@@ -371,6 +371,41 @@ describe("synthetic preview seeding on real migrations and fake R2", () => {
       db.close();
     }
   });
+
+  it("stores visible self-contained SVG thumbnails with exact byte accounting", async () => {
+    const db = createMigratedDb();
+    const bucket = createFakeBucket();
+    try {
+      const result = await seedPreviewWorkspace({
+        db,
+        bucket,
+        ...validInput(),
+        now: 1_770_000_000_000,
+      });
+      assert.equal(result.seeded, true);
+      const thumbs = [...bucket.objects.keys()].filter((key) => /^thumbs\/[^/]+\.svg$/.test(key));
+      assert.equal(thumbs.length, 5);
+      for (const key of thumbs) {
+        const svg = await bucketText(bucket, key);
+        assert.match(svg, /^<svg\b/);
+        assert.match(svg, /\bviewBox="0 0 \d+ \d+"/);
+        assert.match(svg, /<rect\b[^>]*\bfill="#[0-9a-f]{6}"/i);
+        assert.match(svg, /<text\b[^>]*\bx="-?\d+"[^>]*\by="-?\d+"[^>]*\bfill="#[0-9a-f]{6}"/i);
+        assert.doesNotMatch(svg, /\b(?:href|xlink:href|src)\s*=|url\(|<script|@import/i);
+        assert.equal((await bucket.get(key)).size, Buffer.byteLength(svg, "utf8"));
+      }
+      const storage = rows(db, "SELECT * FROM file_storage_bytes ORDER BY file_id");
+      for (const row of storage.filter((r) => r.thumb_bytes != null)) {
+        assert.ok(row.thumb_bytes > 0);
+        assert.equal(
+          row.thumb_bytes,
+          Buffer.byteLength(await bucketText(bucket, `thumbs/${row.file_id}.svg`), "utf8"),
+        );
+      }
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe("preserve existing data and never re-seed on redeploy", () => {
