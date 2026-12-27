@@ -331,6 +331,18 @@ describe("preview build gate", () => {
     assert.equal(result.reason, "stale-pr");
   });
 
+  it("pins a synchronize build to the runner even when the payload has an older merge", async () => {
+    const event = { action: "synchronize", pull_request: pr({ merge_commit_sha: "b".repeat(40) }) };
+    const current = await decide(decisionOptions({ event, runnerSha: MERGE }));
+    assert.equal(current.eligible, true);
+    assert.equal(current.outputs.merge_sha, MERGE);
+
+    const stale = await decide(
+      decisionOptions({ event: { pull_request: pr() }, runnerSha: "b".repeat(40) }),
+    );
+    assert.equal(stale.reason, "stale-pr");
+  });
+
   it("uses the runner merge SHA for a null event SHA only when the live PR matches", async () => {
     const event = { pull_request: pr({ merge_commit_sha: null }) };
     const valid = await decide(decisionOptions({ event, runnerSha: MERGE }));
