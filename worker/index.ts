@@ -23,6 +23,13 @@ import { publicSites } from "./hosted-public-sites";
 import { errorResponse } from "./lib/responses";
 import { cors } from "./middleware/cors";
 import type { AppEnv } from "./middleware/types";
+import {
+  isPreviewDomainAliasHostname,
+  NOTABLE_FALLBACK_HEADER,
+  NOTABLE_HTML_HEADER,
+  PREVIEW_ROBOTS,
+  withPreviewResponse,
+} from "./preview";
 import adminRoutes from "./routes/admin";
 import authRoutes from "./routes/auth";
 import configRoutes from "./routes/config";
@@ -142,6 +149,35 @@ async function withShareDiscoveryHeaders(asset: Response): Promise<Response> {
   return new Response(html, { status: asset.status, headers });
 }
 
+/** Marks genuine Notable HTML so preview rewriting never touches embedded content. */
+function markNotableHtml(response: Response, fallback = false): Response {
+  const headers = new Headers(response.headers);
+  headers.set(NOTABLE_HTML_HEADER, "1");
+  if (fallback) headers.set(NOTABLE_FALLBACK_HEADER, "1");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function stripNotableMarkers(response: Response): Response {
+  if (
+    !response.headers.has(NOTABLE_HTML_HEADER) &&
+    !response.headers.has(NOTABLE_FALLBACK_HEADER)
+  ) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.delete(NOTABLE_HTML_HEADER);
+  headers.delete(NOTABLE_FALLBACK_HEADER);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function hostedPublicHtml(
   req: Request,
   env: AppEnv["Bindings"],
@@ -153,28 +189,24 @@ async function hostedPublicHtml(
     if (spa.ok) {
       const contentType = spa.headers.get("content-type") ?? "";
       if (contentType.includes("text/html")) {
-        return publicHtmlResponse(injectSpaBoot(html, await spa.text()), status);
+        return markNotableHtml(publicHtmlResponse(injectSpaBoot(html, await spa.text()), status));
       }
     }
   } catch {
     // Keep the server-rendered profile usable when the SPA shell is missing.
   }
-  return publicHtmlResponse(html, status);
+  return markNotableHtml(publicHtmlResponse(html, status), true);
 }
 
 function deploymentFailure(url: URL, status: number, message: string): Response {
-  if (url.pathname.startsWith("/api/")) {
-    const response = errorResponse(status, message);
-    response.headers.set("cache-control", "no-store");
-    return response;
+  const response = url.pathname.startsWith("/api/")
+    ? errorResponse(status, message)
+    : new Response(message, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+  response.headers.set("cache-control", "no-store");
+  if (isPreviewDomainAliasHostname(url.hostname)) {
+    response.headers.set("x-robots-tag", PREVIEW_ROBOTS);
   }
-  return new Response(message, {
-    status,
-    headers: {
-      "cache-control": "no-store",
-      "content-type": "text/plain; charset=utf-8",
-    },
-  });
+  return response;
 }
 
 // ─── Worker entry ────────────────────────────────────────────────────
@@ -199,65 +231,83 @@ export default {
       return deploymentFailure(url, 403, "origin not allowed");
     }
 
-    if (
-      url.pathname.startsWith("/api/") ||
-      url.pathname.startsWith("/sites/") ||
-      url.pathname.startsWith("/shared/") ||
-      url.pathname.startsWith("/public-sites/")
-    ) {
-      return await app.fetch(req, env, ctx);
-    }
-
-    if (deployment.config.mode === "hosted") {
-      // A returning browser can paint the public HTML before React knows that
-      // onboarding is required. Session hints only choose the anonymous SPA
-      // shell here. The API still verifies the session and resolves the member.
+    const response = await (async (): Promise<Response> => {
       if (
-        url.pathname === "/" &&
-        (readClerkSessionToken(req) ||
-          url.searchParams.has("__clerk_handshake") ||
-          /(?:^|;\s*)__client_uat=[1-9]/.test(req.headers.get("cookie") ?? ""))
+        url.pathname.startsWith("/api/") ||
+        url.pathname.startsWith("/sites/") ||
+        url.pathname.startsWith("/shared/") ||
+        url.pathname.startsWith("/public-sites/")
       ) {
-        const shell = await env.ASSETS.fetch(req);
-        const headers = new Headers(shell.headers);
-        headers.set("cache-control", "private, no-store");
-        return new Response(shell.body, { status: shell.status, headers });
+        return await app.fetch(req, env, ctx);
       }
-      const publicPath = hostedPublicPath(url.pathname);
-      if (publicPath) {
-        const origin = deployment.config.hostedOrigin ?? url.origin;
-        if (publicPath.slug) {
-          if (!publicPath.username) {
-            return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+
+      if (deployment.config.mode === "hosted") {
+        // A returning browser can paint the public HTML before React knows that
+        // onboarding is required. Session hints only choose the anonymous SPA
+        // shell here. The API still verifies the session and resolves the member.
+        if (
+          url.pathname === "/" &&
+          (readClerkSessionToken(req) ||
+            url.searchParams.has("__clerk_handshake") ||
+            /(?:^|;\s*)__client_uat=[1-9]/.test(req.headers.get("cookie") ?? ""))
+        ) {
+          const shell = await env.ASSETS.fetch(req);
+          const headers = new Headers(shell.headers);
+          headers.set("cache-control", "private, no-store");
+          return markNotableHtml(new Response(shell.body, { status: shell.status, headers }));
+        }
+        const publicPath = hostedPublicPath(url.pathname);
+        if (publicPath) {
+          const origin = deployment.config.hostedOrigin ?? url.origin;
+          if (publicPath.slug) {
+            if (!publicPath.username) {
+              return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+            }
+            return serveHostedPublicSlug({
+              req,
+              env,
+              username: publicPath.username,
+              slug: publicPath.slug,
+              origin,
+              view: parseProfileView(url.searchParams.get("view")),
+              html: hostedPublicHtml,
+            });
           }
-          return serveHostedPublicSlug({
+          const profile = await loadPublicProfile(env, publicPath.username);
+          if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
+          return hostedPublicHtml(
             req,
             env,
-            username: publicPath.username,
-            slug: publicPath.slug,
-            origin,
-            view: parseProfileView(url.searchParams.get("view")),
-            html: hostedPublicHtml,
-          });
+            renderPublicProfileHtml({
+              profile,
+              origin,
+              view: parseProfileView(url.searchParams.get("view")),
+            }),
+          );
         }
-        const profile = await loadPublicProfile(env, publicPath.username);
-        if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
-        return hostedPublicHtml(
-          req,
-          env,
-          renderPublicProfileHtml({
-            profile,
-            origin,
-            view: parseProfileView(url.searchParams.get("view")),
-          }),
-        );
       }
-    }
 
-    // Everything else — serve the SPA via the ASSETS binding.
-    const asset = await env.ASSETS.fetch(req);
-    if (isShareTokenPage(url.pathname)) return withShareDiscoveryHeaders(asset);
-    return asset;
+      // Everything else — serve the SPA via the ASSETS binding. Only this
+      // Notable app shell is eligible for preview title rewriting.
+      const asset = await env.ASSETS.fetch(req);
+      if (isShareTokenPage(url.pathname)) {
+        return markNotableHtml(await withShareDiscoveryHeaders(asset));
+      }
+      const contentType = (asset.headers.get("content-type") ?? "").toLowerCase();
+      if (asset.body && contentType.includes("text/html")) return markNotableHtml(asset);
+      return asset;
+    })();
+
+    // Every preview response gets the robots header. Only marked Notable HTML
+    // (app shell and server-rendered pages) receives the [PR #N] title prefix;
+    // downloads, API responses and user sites keep their exact bytes.
+    const preview = deployment.config.preview;
+    return preview
+      ? await withPreviewResponse(response, preview.prNumber, {
+          sha: env.PREVIEW_SHA,
+          method: req.method,
+        })
+      : stripNotableMarkers(response);
   },
 
   // Daily cron (`0 4 * * *`): permanently delete Trash entries older than
@@ -269,6 +319,11 @@ export default {
     env: AppEnv["Bindings"],
     ctx: ExecutionContext,
   ): Promise<void> {
+    // Preview deployments have dedicated per-PR D1/R2 bindings but share the
+    // Development Clerk instance. Skip destructive scheduled cleanup so a PR
+    // Worker can never mutate shared Clerk users or disposable preview data.
+    const deployment = resolveDeploymentConfig(env);
+    if (!deployment.ok || deployment.config.preview) return;
     ctx.waitUntil(
       purgeExpired(env, Date.now()).catch((e) => console.error("purgeExpired failed", e)),
     );

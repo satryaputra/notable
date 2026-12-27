@@ -51,7 +51,7 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 export const requireHostedRecoverySession: MiddlewareHandler<AppEnv> = async (c, next) => {
   const deployment = resolveDeploymentConfig(c.env);
-  if (!deployment.ok || deployment.config.mode !== "hosted") {
+  if (!deployment.ok || deployment.config.mode !== "hosted" || deployment.config.preview) {
     return errorResponse(403, "hosted account recovery is unavailable");
   }
   const hosted = await validateHostedSession(c.req.raw, c.env, {

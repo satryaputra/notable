@@ -51,6 +51,9 @@ r.post("/deletion/recover", requireHostedRecoverySession, async (c) => {
     const user = await usersRepo.findById(c.env, session.userId);
     return jsonResponse({ ok: true, suspended: user?.disabled ?? true });
   } catch (error) {
+    if (error instanceof Error && error.message === "hosted_mode_required") {
+      return errorResponse(403, "hosted account recovery is unavailable");
+    }
     if (error instanceof Error && error.message === "deletion_not_pending") {
       return errorResponse(409, "no pending account deletion");
     }

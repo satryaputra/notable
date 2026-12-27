@@ -109,6 +109,9 @@ r.post("/users/:id/deletion", async (c) => {
     const deletion = await requestHostedAccountDeletion(c.env, c.req.param("id"));
     return jsonResponse(deletion, { status: 202 });
   } catch (error) {
+    if (error instanceof Error && error.message === "hosted_mode_required") {
+      return errorResponse(403, "hosted account deletion is unavailable");
+    }
     if (error instanceof Error && error.message === "owner_protected") {
       return errorResponse(400, "the hosted Owner account cannot be deleted");
     }
