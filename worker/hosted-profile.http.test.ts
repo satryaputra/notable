@@ -327,7 +327,7 @@ describe("hosted public profile landing (T13)", () => {
     expect(home.body).toContain("No public files yet.");
     expect(home.body).toContain("Try free");
     expect(home.body).toContain("Self hosted");
-    expect(home.body).toContain("View architecture");
+    expect(home.body).not.toContain("View architecture");
     expect(home.body).toContain("M84 102H144");
     expect(home.body).toContain("Cloudflare");
     expect(home.body).toContain("Sign in");

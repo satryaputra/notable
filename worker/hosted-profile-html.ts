@@ -79,10 +79,11 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .btn-outline{border-color:var(--input);background:var(--card)}
 .btn-ghost{color:var(--fg)}
 .diagram{position:relative;width:492px;flex:none;display:flex;align-items:center;justify-content:center;background-color:var(--sidebar);background-image:radial-gradient(circle,var(--input) .9px,transparent 1px);background-size:14px 14px;background-position:center;border-left:1px solid var(--border);padding:24px}
-.flow{position:relative;width:100%;max-width:468px;aspect-ratio:468/204;container-type:inline-size;font-weight:570;letter-spacing:-.018em}
+.diagram-inner{width:100%;max-width:468px}
+.cf-strip{margin-left:25.2%;width:21.4%;margin-bottom:8px}
+.cf-strip svg{display:block;width:100%;height:auto}
+.flow{position:relative;width:100%;aspect-ratio:468/204;container-type:inline-size;font-weight:570;letter-spacing:-.018em}
 .connections{position:absolute;inset:0;width:100%;height:100%;display:block}
-.cf-label{position:absolute;top:2%;left:25.2%;width:21.4%;background:var(--sidebar);padding:0 1cqw}
-.cf-label svg{display:block;width:100%;height:auto}
 .node{position:absolute;display:flex;align-items:center;justify-content:center;gap:1.7cqw;height:26.5%;border:1px solid var(--border);border-radius:3cqw;background:var(--card);font-size:3cqw;font-weight:570;box-shadow:0 2px 3px rgba(20,20,20,.04),0 5px 12px rgba(20,20,20,.035)}
 .node svg{display:block;flex:none;height:auto}
 .node.app{left:4.7%;top:34.8%;width:13.25%;aspect-ratio:1;padding:2.4cqw}
@@ -93,10 +94,12 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .node.d1{top:11.3%}.node.r2{top:62.3%}
 .node.d1 svg{width:5.8cqw;color:#6546af}
 .node.r2 svg{width:5.4cqw;color:#2176a2}
-.identity{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;margin:36px 0 22px;gap:12px}
-.who{display:flex;min-width:0;flex:1;align-items:center;gap:11px}
+.identity{display:flex;flex-direction:column;align-items:stretch;margin:36px 0 16px;gap:12px}
+.who{display:flex;width:100%;min-width:0;align-items:center;gap:12px}
 .who img{width:34px;height:34px;flex:none;border-radius:999px;object-fit:cover;background:var(--sidebar)}
-.who h2{margin:0;font:570 20px/28px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.024em;overflow-wrap:anywhere}
+.who h2{margin:0;font:570 20px/28px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.024em}
+.who h2 .username{overflow-wrap:break-word}
+.who h2 .suffix{white-space:nowrap}
 .views{display:inline-flex;height:34px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:3px;background:var(--card)}
 .views a{display:grid;place-items:center;width:32px;height:28px;border-radius:8px;text-decoration:none;color:var(--muted)}
 .views a[aria-current=page]{background:var(--muted);color:var(--fg)}
@@ -158,6 +161,9 @@ article code{font-family:ui-monospace,Menlo,monospace;font-size:13px}
   .diagram{width:100%;border-left:0;border-top:1px solid var(--border);padding:24px 16px}
   header.top{height:64px}
   .banner h1{font-size:28px;line-height:34px}
+}
+@media (min-width:640px){
+  .identity{flex-direction:row;align-items:center;justify-content:space-between;margin-bottom:22px}
 }
 @media (min-width:768px){
   .banner p{font-size:16px}
@@ -238,23 +244,24 @@ function banner(): string {
       <div class="ctas">
         <a class="btn btn-ink" href="/login">Try free</a>
         <a class="btn btn-outline" href="https://github.com/satryaputra/notable">Self hosted</a>
-        <a class="btn btn-ghost" href="#architecture">View architecture →</a>
       </div>
     </div>
     <div class="diagram" id="architecture">
-      <div class="flow" role="img" aria-label="Notable runs on Cloudflare Workers. D1 indexes files and R2 stores their contents.">
-        <svg class="connections" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 468 204" fill="none" aria-hidden="true">
-          <rect x="118" y="16" width="344" height="182" rx="20" stroke="color-mix(in srgb,currentColor 30%,transparent)" stroke-width="1.1" stroke-dasharray="5 5"/>
-          <g stroke="var(--folder)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M84 102H144 M138 97L144 102L138 107"/>
-            <path d="M278 102H302 M302 102Q316 102 316 88V64Q316 50 330 50H362 M356 45L362 50L356 55 M302 102Q316 102 316 116V140Q316 154 330 154H362 M356 149L362 154L356 159"/>
-          </g>
-        </svg>
-        <div class="cf-label">${CLOUDFLARE_MARK}</div>
-        <div class="node app">${LOGO}</div>
-        <div class="node workers">${WORKERS_MARK}Workers</div>
-        <div class="node d1">${D1_MARK}D1</div>
-        <div class="node r2">${R2_MARK}R2</div>
+      <div class="diagram-inner">
+        <div class="cf-strip">${CLOUDFLARE_MARK}</div>
+        <div class="flow" role="img" aria-label="Notable runs on Cloudflare Workers. D1 indexes files and R2 stores their contents.">
+          <svg class="connections" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 468 204" fill="none" aria-hidden="true">
+            <rect x="118" y="16" width="344" height="182" rx="20" stroke="color-mix(in srgb,currentColor 30%,transparent)" stroke-width="1.1" stroke-dasharray="5 5"/>
+            <g stroke="var(--folder)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M84 102H144 M138 97L144 102L138 107"/>
+              <path d="M278 102H302 M302 102Q316 102 316 88V64Q316 50 330 50H362 M356 45L362 50L356 55 M302 102Q316 102 316 116V140Q316 154 330 154H362 M356 149L362 154L356 159"/>
+            </g>
+          </svg>
+          <div class="node app">${LOGO}</div>
+          <div class="node workers">${WORKERS_MARK}Workers</div>
+          <div class="node d1">${D1_MARK}D1</div>
+          <div class="node r2">${R2_MARK}R2</div>
+        </div>
       </div>
     </div>
   </section>`;
@@ -382,7 +389,7 @@ export function renderPublicProfileHtml(opts: {
   <div class="identity">
     <div class="who">
       <img src="${escapeHtml(opts.profile.avatarUrl)}" alt=""/>
-      <h2>${escapeHtml(opts.profile.username)}'s public files</h2>
+      <h2><span class="username">${escapeHtml(opts.profile.username)}'s</span> <span class="suffix">public files</span></h2>
     </div>
     ${viewsHtml(viewPath, opts.view)}
   </div>

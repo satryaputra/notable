@@ -109,7 +109,14 @@ async function main() {
       );
     }
 
-    clerkFixture = await startHostedClerkFixture([]);
+    clerkFixture = await startHostedClerkFixture([
+      {
+        clerkUserId: "user_owner_26",
+        githubId: OWNER_GITHUB_ID,
+        githubLogin: "satryaputra",
+        imageUrl: "https://avatars.githubusercontent.test/u/9302",
+      },
+    ]);
     worker = await startLocalWorker({
       config: DEFAULT_CONFIG,
       persistDir,
@@ -161,16 +168,43 @@ async function main() {
     });
     lifecycle.register(() => browser.close().catch(() => undefined));
 
-    async function openProfile(viewport, suffix = "") {
+    async function openProfile(viewport, suffix = "", signedIn = false) {
       const context = await browser.newContext({ viewport });
       lifecycle.register(() => context.close().catch(() => undefined));
       await installHostedClerkRoutes(context, clerkFixture);
+      if (signedIn) {
+        await context.addCookies([
+          {
+            name: "__session",
+            value: clerkFixture.sessionToken("user_owner_26"),
+            url: worker.base,
+          },
+        ]);
+        await context.route(`${clerkFixture.controlUrl}/control/session`, async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            headers: { "access-control-allow-origin": "*" },
+            body: JSON.stringify({
+              signedIn: true,
+              clerkUserId: "user_owner_26",
+              token: clerkFixture.sessionToken("user_owner_26"),
+            }),
+          });
+        });
+      }
       const page = await context.newPage();
       page.setDefaultTimeout(20_000);
       await page.goto(`${worker.base}/${suffix}`);
       await page.getByRole("heading", { name: "satryaputra's public files" }).waitFor();
       await page.locator('button[aria-label="Grid view"]').waitFor();
       return { context, page };
+    }
+
+    async function wordmarkClearance(page) {
+      const mark = await page.locator('svg[aria-label="Cloudflare"]').boundingBox();
+      const dash = await page.locator("#architecture svg rect[stroke-dasharray]").boundingBox();
+      return { mark, dash, gap: mark && dash ? dash.y - (mark.y + mark.height) : null };
     }
 
     // ─── Desktop 1600 × 900 ───────────────────────────────────────────
@@ -195,20 +229,26 @@ async function main() {
     const selfHosted = desktopPage.locator("a[href='https://github.com/satryaputra/notable']");
     const viewArchitecture = desktopPage.locator("a[href='#architecture']");
     check(
-      "all three promotional actions are present",
+      "only Try free and Self hosted remain in the hero actions",
       (await tryFree.count()) === 1 &&
         (await selfHosted.innerText()) === "Self hosted" &&
-        (await viewArchitecture.innerText()).includes("View architecture"),
+        (await viewArchitecture.count()) === 0 &&
+        (await desktopPage.getByText("View architecture").count()) === 0,
     );
     await tryFree.click();
     await desktopPage.waitForURL("**/login");
     check("Try free opens the sign-in flow", desktopPage.url().endsWith("/login"));
     await desktopPage.goBack();
     await desktopPage.getByRole("heading", { name: "satryaputra's public files" }).waitFor();
-    await viewArchitecture.click();
+
+    const desktopWordmark = await wordmarkClearance(desktopPage);
     check(
-      "View architecture targets the Cloudflare diagram",
-      desktopPage.url().endsWith("#architecture"),
+      "desktop Cloudflare wordmark sits above the dashed outline with clearance",
+      Boolean(desktopWordmark.mark) &&
+        Boolean(desktopWordmark.dash) &&
+        Math.abs(desktopWordmark.mark.x - desktopWordmark.dash.x) <= 2 &&
+        (desktopWordmark.gap ?? -1) >= 8,
+      JSON.stringify(desktopWordmark),
     );
 
     const diagram = desktopPage.locator("#architecture svg").first();
@@ -360,12 +400,21 @@ async function main() {
         ),
       JSON.stringify({ mobileHero, mobileArrows }),
     );
+    const mobileWordmark = await wordmarkClearance(mobilePage);
+    check(
+      "mobile Cloudflare wordmark clears the dashed outline",
+      Boolean(mobileWordmark.mark) &&
+        Boolean(mobileWordmark.dash) &&
+        Math.abs(mobileWordmark.mark.x - mobileWordmark.dash.x) <= 2 &&
+        (mobileWordmark.gap ?? -1) >= 8,
+      JSON.stringify(mobileWordmark),
+    );
     check(
       "mobile Grid shows folders and file previews in one column",
       (await mobilePage.getByRole("link", { name: /Checkout service/ }).isVisible()) &&
         (await mobilePage.getByRole("link", { name: /Receipt runbook/ }).isVisible()),
     );
-    await mobilePage.screenshot({ path: `${shotsDir}/mobile-grid.png`, fullPage: true });
+    await mobilePage.screenshot({ path: `${shotsDir}/mobile-visitor-grid.png`, fullPage: true });
 
     await mobilePage.getByRole("button", { name: "List view" }).click();
     await mobilePage.waitForURL("**/?view=list");
@@ -379,8 +428,47 @@ async function main() {
       (await mobilePage.getByRole("button", { name: "List view" }).getAttribute("aria-pressed")) ===
         "true" && (await mobilePage.getByRole("columnheader", { name: "Modified" }).count()) === 1,
     );
-    await mobilePage.screenshot({ path: `${shotsDir}/mobile-list.png`, fullPage: true });
+    await mobilePage.screenshot({ path: `${shotsDir}/mobile-visitor-list.png`, fullPage: true });
     await mobile.context.close();
+
+    // ─── Mobile heading wrapping and owner/visitor controls ─────────────
+    for (const width of [320, 360, 390, 430]) {
+      const sized = await openProfile({ width, height: 844 });
+      const geometry = await measureMobileHeader(sized.page);
+      check(
+        `${width}px heading wraps in at most two lines without clipping`,
+        geometry.heading.height <= 57 &&
+          geometry.suffix.height <= 29 &&
+          geometry.scrollWidth <= geometry.viewportWidth,
+        JSON.stringify(geometry),
+      );
+      check(
+        `${width}px visitor sees just the switch at the left edge`,
+        Math.abs(geometry.toggle.x - geometry.who.x) <= 1 && geometry.edit === null,
+        JSON.stringify(geometry),
+      );
+      if (width === 390)
+        await sized.page.screenshot({ path: `${shotsDir}/mobile-visitor-390.png`, fullPage: true });
+      await sized.context.close();
+    }
+
+    const ownerMobile = await openProfile({ width: 390, height: 844 }, "", true);
+    const ownerGeometry = await measureMobileHeader(ownerMobile.page);
+    check(
+      "mobile owner has a two-row header with matched controls and reserved spacing",
+      Boolean(ownerGeometry.edit) &&
+        Math.abs(ownerGeometry.controls.y - ownerGeometry.who.bottom - 12) <= 2 &&
+        Math.abs(ownerGeometry.firstFile.y - ownerGeometry.controls.bottom - 16) <= 2 &&
+        Math.abs(ownerGeometry.toggle.height - ownerGeometry.edit.height) <= 1 &&
+        Math.abs(ownerGeometry.toggle.x - ownerGeometry.who.x) <= 1 &&
+        Math.abs(ownerGeometry.edit.right - ownerGeometry.who.right) <= 1,
+      JSON.stringify(ownerGeometry),
+    );
+    await ownerMobile.page.screenshot({
+      path: `${shotsDir}/mobile-owner-grid.png`,
+      fullPage: true,
+    });
+    await ownerMobile.context.close();
   } catch (error) {
     check("acceptance-26 script completed without unexpected errors", false, redactor.error(error));
   } finally {
@@ -403,6 +491,42 @@ async function main() {
 async function mobileHeroBox(page) {
   const box = await page.locator("#architecture").boundingBox();
   return box ?? { x: 0, y: 0, width: 0, height: 0 };
+}
+
+async function measureMobileHeader(page) {
+  return page.evaluate(() => {
+    const rect = (element) => {
+      const box = element?.getBoundingClientRect();
+      return box
+        ? {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            bottom: box.bottom,
+            right: box.right,
+          }
+        : null;
+    };
+    const heading = document.querySelector("main h2");
+    const who = heading?.parentElement;
+    const controls = who?.nextElementSibling;
+    const toggle = document.querySelector('button[aria-label="Grid view"]')?.parentElement;
+    const edit = [...document.querySelectorAll("main a")].find((link) =>
+      link.textContent?.includes("Edit profile layout"),
+    );
+    return {
+      heading: rect(heading),
+      suffix: rect(heading?.querySelector("span:last-child")),
+      who: rect(who),
+      controls: rect(controls),
+      toggle: rect(toggle),
+      edit: rect(edit),
+      firstFile: rect(document.querySelector("main a[href*='/receipt-runbook']")),
+      scrollWidth: document.documentElement.scrollWidth,
+      viewportWidth: window.innerWidth,
+    };
+  });
 }
 
 await main();

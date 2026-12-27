@@ -235,10 +235,36 @@ describe("hosted public profile UI", () => {
     expect(container.textContent).toContain("No public files yet.");
     expect(container.textContent).toContain("Try free");
     expect(container.textContent).toContain("Self hosted");
-    expect(container.textContent).toContain("View architecture");
+    expect(container.textContent).not.toContain("View architecture");
+    expect(container.querySelector('a[href="#architecture"]')).toBeNull();
+    expect(
+      container.querySelector('[aria-label^="Notable runs on Cloudflare Workers"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('svg[aria-label="Cloudflare"]')).not.toBeNull();
     expect(container.textContent).toContain("Sign in");
     expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/");
     expect(fetchMock.mock.calls.some((call) => String(call[0]) === "/api/public")).toBe(true);
+  });
+
+  it("keeps the Cloudflare wordmark above the diagram and the layout controls in the collection header", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("satryaputra's public files");
+    const diagram = container.querySelector('[aria-label^="Notable runs on Cloudflare Workers"]');
+    const wordmark = container.querySelector('svg[aria-label="Cloudflare"]');
+    expect(diagram).not.toBeNull();
+    expect(wordmark).not.toBeNull();
+    expect(diagram?.contains(wordmark ?? null)).toBe(false);
+    expect(diagram?.querySelector("rect[stroke-dasharray]")).not.toBeNull();
+    const header = container.querySelector("main h2")?.parentElement?.parentElement;
+    const toggle = header?.querySelector('button[aria-label="Grid view"]');
+    expect(toggle).not.toBeNull();
+    expect(header?.querySelector('button[aria-label="List view"]')).not.toBeNull();
+    expect(header?.querySelector("a[href='/files/public']")).toBeNull();
   });
 
   it("loads a claimed username home from its own profile address", async () => {

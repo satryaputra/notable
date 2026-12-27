@@ -1,4 +1,4 @@
-import { ArrowRight01Icon, Grid2x2Icon, ListViewIcon } from "@hugeicons/core-free-icons";
+import { Grid2x2Icon, ListViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -88,95 +88,97 @@ function ArchitectureDiagram() {
         backgroundPosition: "center",
       }}
     >
-      <div
-        role="img"
-        aria-label="Notable runs on Cloudflare Workers. D1 indexes files and R2 stores their contents."
-        className="@container relative aspect-[468/204] w-full max-w-[468px] font-semibold tracking-[-0.018em] text-foreground"
-      >
-        <svg
-          className="absolute inset-0 size-full"
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 468 204"
-          fill="none"
-          aria-hidden="true"
-        >
-          <rect
-            x="118"
-            y="16"
-            width="344"
-            height="182"
-            rx="20"
-            stroke="color-mix(in srgb, currentColor 30%, transparent)"
-            strokeWidth="1.1"
-            strokeDasharray="5 5"
-          />
-          <g
-            stroke="var(--folder, #9979d0)"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M84 102H144 M138 97L144 102L138 107" />
-            <path d="M278 102H302 M302 102Q316 102 316 88V64Q316 50 330 50H362 M356 45L362 50L356 55 M302 102Q316 102 316 116V140Q316 154 330 154H362 M356 149L362 154L356 159" />
-          </g>
-        </svg>
-        <div className="absolute top-[2%] left-[25.2%] w-[21.4%] bg-sidebar px-[1cqw]">
+      <div className="w-full max-w-[468px]">
+        <div className="mb-2 ml-[25.2%] w-[21.4%]">
           <CloudflareWordmark className="block h-auto w-full" />
         </div>
-        <div className="absolute top-[34.8%] left-[4.7%] grid aspect-square w-[13.25%] place-items-center rounded-[3cqw] border border-border bg-card shadow-sm">
-          <NotableMark className="aspect-square w-[6.8cqw]" />
-        </div>
-        <div className="absolute top-[36.8%] left-[31%] flex h-[26.5%] w-[28.4%] items-center justify-center gap-[1.7cqw] rounded-[3cqw] border border-border bg-card text-[3cqw] shadow-sm">
+        <div
+          role="img"
+          aria-label="Notable runs on Cloudflare Workers. D1 indexes files and R2 stores their contents."
+          className="@container relative aspect-[468/204] w-full font-semibold tracking-[-0.018em] text-foreground"
+        >
           <svg
+            className="absolute inset-0 size-full"
             xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 468 204"
+            fill="none"
             aria-hidden="true"
-            viewBox="0 0 48 49"
-            className="w-[6.2cqw] text-[#df6808]"
           >
-            <path
-              fill="currentColor"
-              d="m18.63 37.418-9.645-12.9 9.592-12.533-1.852-2.527L5.917 23.595l-.015 1.808 10.86 14.542z"
+            <rect
+              x="118"
+              y="16"
+              width="344"
+              height="182"
+              rx="20"
+              stroke="color-mix(in srgb, currentColor 30%, transparent)"
+              strokeWidth="1.1"
+              strokeDasharray="5 5"
             />
-            <path
-              fill="currentColor"
-              d="M21.997 6.503h-3.712l13.387 18.3-13.072 17.7h3.735L35.4 24.81z"
-            />
-            <path
-              fill="currentColor"
-              d="M29.175 6.503h-3.758l13.598 18.082-13.598 17.918h3.765l12.908-17.01v-1.808z"
-            />
+            <g
+              stroke="var(--folder, #9979d0)"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M84 102H144 M138 97L144 102L138 107" />
+              <path d="M278 102H302 M302 102Q316 102 316 88V64Q316 50 330 50H362 M356 45L362 50L356 55 M302 102Q316 102 316 116V140Q316 154 330 154H362 M356 149L362 154L356 159" />
+            </g>
           </svg>
-          Workers
-        </div>
-        <div className="absolute top-[11.3%] left-[77.6%] flex h-[26.5%] w-[17.7%] items-center justify-center gap-[1.7cqw] rounded-[3cqw] border border-border bg-card text-[3cqw] shadow-sm">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            aria-hidden="true"
-            viewBox="0 0 65 64"
-            className="w-[5.8cqw] text-[#6546af]"
-          >
-            <path
-              fill="currentColor"
-              d="m23.6 22.2 3.03 1.75v3.5L23.6 29.2l-3.03-1.75v-3.5zM20.06 49l3.54-3.54L27.14 49l-3.54 3.54zm3.54-14.7c.593 0 1.17.176 1.67.506.493.33.878.798 1.1 1.35a3 3 0 0 1-.65 3.27c-.42.42-.954.705-1.54.821a3 3 0 0 1-1.73-.171 3.04 3.04 0 0 1-1.35-1.1 3 3 0 0 1-.506-1.67c0-.796.316-1.56.879-2.12a3 3 0 0 1 2.12-.879zM10.3 11.2l6.42-4.89 1.21-.37h29l1.19.39 6.61 4.89.82 1.61v38L55 52.21l-4.83 5.11-1.46.63h-31.7l-1.37-.54-5.48-5.11-.64-1.47v-38zm3.21 25.4 4.47 4.94h.056v4h-1.83l-2.7-3v7.39l4.26 4h30l3.7-3.91V42.3l-3.67 3.24h-18.6v-4h17.2l5.19-4.61v-7.44l-3.67 3.25h-18.7v-4h17.2l5.19-4.6v-6.92l-3.67 3.26h-31.6l-2.74-2.8v6.12l4.47 4.94h.056v4h-1.83l-2.7-3zm32.7-26.7h-27.6l-4.07 3.11 3.4 3.48h28.4l4-3.56z"
-            />
-          </svg>
-          D1
-        </div>
-        <div className="absolute top-[62.3%] left-[77.6%] flex h-[26.5%] w-[17.7%] items-center justify-center gap-[1.7cqw] rounded-[3cqw] border border-border bg-card text-[3cqw] shadow-sm">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            aria-hidden="true"
-            viewBox="0 0 40 40"
-            className="w-[5.4cqw] text-[#2176a2]"
-          >
-            <path
-              fill="currentColor"
-              fillRule="evenodd"
-              d="M30.289 6.423c-2.43-.813-5.958-1.362-9.977-1.362-4.018 0-7.545.549-9.976 1.362-1.228.41-2.033.842-2.48 1.195q-.14.111-.204.18c.052.171.196.395.562.67.524.394 1.372.783 2.563 1.119 2.368.666 5.731 1.023 9.536 1.023s7.167-.357 9.535-1.023c1.191-.336 2.04-.725 2.563-1.119.366-.275.51-.499.562-.67a2 2 0 0 0-.204-.18c-.447-.353-1.252-.784-2.48-1.195m-20.24 5.624c-.885-.25-1.71-.552-2.424-.922v4.393c0 .196.097.514.625.941.535.433 1.391.869 2.576 1.252 2.36.764 5.71 1.222 9.486 1.222 3.778 0 7.128-.458 9.487-1.222 1.185-.383 2.041-.82 2.576-1.252.528-.427.625-.745.625-.94v-4.394c-.715.37-1.539.673-2.424.922-2.7.76-6.336 1.124-10.264 1.124s-7.564-.364-10.263-1.124m25.576 3.471V7.622c0-2.829-6.856-5.122-15.313-5.122C11.857 2.5 5 4.793 5 7.622v24.756c0 2.829 6.856 5.122 15.313 5.122 8.456 0 15.312-2.293 15.312-5.122zM33 19.134c-.7.393-1.505.726-2.375 1.008-2.708.877-6.358 1.352-10.313 1.352-3.954 0-7.604-.475-10.312-1.352-.87-.282-1.676-.615-2.375-1.008v4.28c0 .196.097.514.625.942.535.432 1.391.868 2.576 1.252 2.36.763 5.71 1.221 9.486 1.221 3.778 0 7.128-.458 9.487-1.221 1.185-.384 2.041-.82 2.576-1.252.528-.428.625-.746.625-.941v-4.28Zm-23 8.904c-.87-.281-1.676-.615-2.375-1.007v5.143c.044.048.116.117.231.208.447.353 1.252.785 2.48 1.195 2.43.813 5.958 1.362 9.976 1.362s7.546-.549 9.977-1.362c1.228-.41 2.033-.842 2.48-1.195a2 2 0 0 0 .231-.208v-5.143c-.7.392-1.505.726-2.375 1.007-2.708.877-6.358 1.352-10.313 1.352-3.954 0-7.604-.475-10.312-1.352m23.06 4.06-.01.016zm-25.495 0 .01.016zm3.997-15.726c.725 0 1.313-.573 1.313-1.28s-.588-1.281-1.313-1.281c-.724 0-1.312.573-1.312 1.28s.588 1.281 1.313 1.281Zm1.313 6.83c0 .706-.588 1.28-1.313 1.28-.724 0-1.312-.574-1.312-1.28 0-.708.588-1.281 1.313-1.281.724 0 1.312.573 1.312 1.28Zm-1.313 9.176c.725 0 1.313-.573 1.313-1.28s-.588-1.28-1.313-1.28c-.724 0-1.312.572-1.312 1.28 0 .707.588 1.28 1.313 1.28Z"
-              clipRule="evenodd"
-            />
-          </svg>
-          R2
+          <div className="absolute top-[34.8%] left-[4.7%] grid aspect-square w-[13.25%] place-items-center rounded-[3cqw] border border-border bg-card shadow-sm">
+            <NotableMark className="aspect-square w-[6.8cqw]" />
+          </div>
+          <div className="absolute top-[36.8%] left-[31%] flex h-[26.5%] w-[28.4%] items-center justify-center gap-[1.7cqw] rounded-[3cqw] border border-border bg-card text-[3cqw] shadow-sm">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+              viewBox="0 0 48 49"
+              className="w-[6.2cqw] text-[#df6808]"
+            >
+              <path
+                fill="currentColor"
+                d="m18.63 37.418-9.645-12.9 9.592-12.533-1.852-2.527L5.917 23.595l-.015 1.808 10.86 14.542z"
+              />
+              <path
+                fill="currentColor"
+                d="M21.997 6.503h-3.712l13.387 18.3-13.072 17.7h3.735L35.4 24.81z"
+              />
+              <path
+                fill="currentColor"
+                d="M29.175 6.503h-3.758l13.598 18.082-13.598 17.918h3.765l12.908-17.01v-1.808z"
+              />
+            </svg>
+            Workers
+          </div>
+          <div className="absolute top-[11.3%] left-[77.6%] flex h-[26.5%] w-[17.7%] items-center justify-center gap-[1.7cqw] rounded-[3cqw] border border-border bg-card text-[3cqw] shadow-sm">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+              viewBox="0 0 65 64"
+              className="w-[5.8cqw] text-[#6546af]"
+            >
+              <path
+                fill="currentColor"
+                d="m23.6 22.2 3.03 1.75v3.5L23.6 29.2l-3.03-1.75v-3.5zM20.06 49l3.54-3.54L27.14 49l-3.54 3.54zm3.54-14.7c.593 0 1.17.176 1.67.506.493.33.878.798 1.1 1.35a3 3 0 0 1-.65 3.27c-.42.42-.954.705-1.54.821a3 3 0 0 1-1.73-.171 3.04 3.04 0 0 1-1.35-1.1 3 3 0 0 1-.506-1.67c0-.796.316-1.56.879-2.12a3 3 0 0 1 2.12-.879zM10.3 11.2l6.42-4.89 1.21-.37h29l1.19.39 6.61 4.89.82 1.61v38L55 52.21l-4.83 5.11-1.46.63h-31.7l-1.37-.54-5.48-5.11-.64-1.47v-38zm3.21 25.4 4.47 4.94h.056v4h-1.83l-2.7-3v7.39l4.26 4h30l3.7-3.91V42.3l-3.67 3.24h-18.6v-4h17.2l5.19-4.61v-7.44l-3.67 3.25h-18.7v-4h17.2l5.19-4.6v-6.92l-3.67 3.26h-31.6l-2.74-2.8v6.12l4.47 4.94h.056v4h-1.83l-2.7-3zm32.7-26.7h-27.6l-4.07 3.11 3.4 3.48h28.4l4-3.56z"
+              />
+            </svg>
+            D1
+          </div>
+          <div className="absolute top-[62.3%] left-[77.6%] flex h-[26.5%] w-[17.7%] items-center justify-center gap-[1.7cqw] rounded-[3cqw] border border-border bg-card text-[3cqw] shadow-sm">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+              viewBox="0 0 40 40"
+              className="w-[5.4cqw] text-[#2176a2]"
+            >
+              <path
+                fill="currentColor"
+                fillRule="evenodd"
+                d="M30.289 6.423c-2.43-.813-5.958-1.362-9.977-1.362-4.018 0-7.545.549-9.976 1.362-1.228.41-2.033.842-2.48 1.195q-.14.111-.204.18c.052.171.196.395.562.67.524.394 1.372.783 2.563 1.119 2.368.666 5.731 1.023 9.536 1.023s7.167-.357 9.535-1.023c1.191-.336 2.04-.725 2.563-1.119.366-.275.51-.499.562-.67a2 2 0 0 0-.204-.18c-.447-.353-1.252-.784-2.48-1.195m-20.24 5.624c-.885-.25-1.71-.552-2.424-.922v4.393c0 .196.097.514.625.941.535.433 1.391.869 2.576 1.252 2.36.764 5.71 1.222 9.486 1.222 3.778 0 7.128-.458 9.487-1.222 1.185-.383 2.041-.82 2.576-1.252.528-.427.625-.745.625-.94v-4.394c-.715.37-1.539.673-2.424.922-2.7.76-6.336 1.124-10.264 1.124s-7.564-.364-10.263-1.124m25.576 3.471V7.622c0-2.829-6.856-5.122-15.313-5.122C11.857 2.5 5 4.793 5 7.622v24.756c0 2.829 6.856 5.122 15.313 5.122 8.456 0 15.312-2.293 15.312-5.122zM33 19.134c-.7.393-1.505.726-2.375 1.008-2.708.877-6.358 1.352-10.313 1.352-3.954 0-7.604-.475-10.312-1.352-.87-.282-1.676-.615-2.375-1.008v4.28c0 .196.097.514.625.942.535.432 1.391.868 2.576 1.252 2.36.763 5.71 1.221 9.486 1.221 3.778 0 7.128-.458 9.487-1.221 1.185-.384 2.041-.82 2.576-1.252.528-.428.625-.746.625-.941v-4.28Zm-23 8.904c-.87-.281-1.676-.615-2.375-1.007v5.143c.044.048.116.117.231.208.447.353 1.252.785 2.48 1.195 2.43.813 5.958 1.362 9.976 1.362s7.546-.549 9.977-1.362c1.228-.41 2.033-.842 2.48-1.195a2 2 0 0 0 .231-.208v-5.143c-.7.392-1.505.726-2.375 1.007-2.708.877-6.358 1.352-10.313 1.352-3.954 0-7.604-.475-10.312-1.352m23.06 4.06-.01.016zm-25.495 0 .01.016zm3.997-15.726c.725 0 1.313-.573 1.313-1.28s-.588-1.281-1.313-1.281c-.724 0-1.312.573-1.312 1.28s.588 1.281 1.313 1.281Zm1.313 6.83c0 .706-.588 1.28-1.313 1.28-.724 0-1.312-.574-1.312-1.28 0-.708.588-1.281 1.313-1.281.724 0 1.312.573 1.312 1.28Zm-1.313 9.176c.725 0 1.313-.573 1.313-1.28s-.588-1.28-1.313-1.28c-.724 0-1.312.572-1.312 1.28 0 .707.588 1.28 1.313 1.28Z"
+                clipRule="evenodd"
+              />
+            </svg>
+            R2
+          </div>
         </div>
       </div>
     </div>
@@ -285,16 +287,6 @@ function HeroPromo({ signedIn }: { signedIn: boolean }) {
           >
             <GitHubLogo className="absolute left-3 size-4" />
             Self hosted
-          </Button>
-          <Button
-            size="lg"
-            variant="ghost"
-            nativeButton={false}
-            render={<a href="#architecture" />}
-            className="pr-2.5"
-          >
-            View architecture
-            <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={1.9} className="size-4" />
           </Button>
         </div>
       </div>
@@ -550,23 +542,24 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
       </div>
       <main className="mx-auto w-[min(1056px,calc(100%-32px))] flex-1 pt-3.5">
         <HeroPromo signedIn={signedIn} />
-        <div className="mt-9 mb-[22px] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className="mt-9 mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex w-full min-w-0 items-center gap-3 sm:flex-1">
             <img
               src={data.avatarUrl}
               alt=""
               className="size-[34px] shrink-0 rounded-full object-cover"
             />
-            <h2 className="min-w-0 text-xl font-semibold tracking-[-0.024em] break-words">
-              {data.username}&apos;s public files
+            <h2 className="min-w-0 text-xl font-semibold tracking-[-0.024em]">
+              <span className="break-words">{data.username}&apos;s</span>{" "}
+              <span className="whitespace-nowrap">public files</span>
             </h2>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
             <LayoutToggle view={view} onView={setView} />
             {isCreator ? (
               <Link
                 to="/files/public"
-                className="rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-accent"
+                className="inline-flex h-[34px] items-center rounded-[10px] border border-border px-3 text-sm font-medium hover:bg-accent"
               >
                 Edit profile layout
               </Link>
