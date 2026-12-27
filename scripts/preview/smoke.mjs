@@ -155,7 +155,10 @@ export async function runSmoke(options = {}) {
       throw new SmokeError("UNEXPECTED_REDIRECT", "refused to follow an unexpected redirect");
     }
     if (challengeResponse.status === 200) {
-      throw new SmokeError("ACCESS_NOT_ENFORCED", "preview answered 200 without an Access challenge");
+      throw new SmokeError(
+        "ACCESS_NOT_ENFORCED",
+        "preview answered 200 without an Access challenge",
+      );
     }
     throw new SmokeError("UNEXPECTED_ACCESS_STATUS", "unexpected Access status");
   }

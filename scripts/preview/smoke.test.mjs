@@ -13,8 +13,8 @@ import {
   PROBE_BODY,
   PROBE_PATH,
   ROBOTS_TAG,
-  STABLE_HOST_PATTERN,
   runSmoke,
+  STABLE_HOST_PATTERN,
   stableHostFromInput,
 } from "./smoke.mjs";
 

@@ -4,7 +4,12 @@
 // It exposes no application, static assets, bindings, environment values or
 // request headers, and never follows or issues redirects.
 
-import { PROBE_BODY, PROBE_PATH, ROBOTS_TAG, STABLE_HOST_PATTERN } from "./preview-probe-constants.js";
+import {
+  PROBE_BODY,
+  PROBE_PATH,
+  ROBOTS_TAG,
+  STABLE_HOST_PATTERN,
+} from "./preview-probe-constants.js";
 
 export { PROBE_BODY, PROBE_PATH, ROBOTS_TAG, STABLE_HOST_PATTERN };
 
