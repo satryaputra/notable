@@ -216,6 +216,7 @@ describe("hosted username onboarding UI", () => {
     expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
       "/onboarding?next=%2Fdashboard",
     );
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/public"))).toBe(false);
   });
 
   it("opens the dashboard after a successful username claim with a root return URL", async () => {
