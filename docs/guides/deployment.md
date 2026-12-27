@@ -9,17 +9,18 @@ Prerequisites: Node 24 and pnpm 11.26.0 (matching CI), plus a Cloudflare account
 Log in, create your own R2 bucket and D1 database, replace the placeholder `database_id` and resource names in [`wrangler.toml`](../../wrangler.toml), then set secrets, apply **remote migrations before deploying**, and deploy:
 
 ```bash
-wrangler login
-wrangler r2 bucket create notable-self-hosted
-wrangler d1 create notable-self-hosted   # paste the printed database_id into wrangler.toml
+pnpm install
+pnpm exec wrangler login
+pnpm exec wrangler r2 bucket create notable-self-hosted
+pnpm exec wrangler d1 create notable-self-hosted   # paste the printed database_id into wrangler.toml
 
-wrangler secret put SUPER_ADMIN_EMAIL
-wrangler secret put SUPER_ADMIN_PASSWORD
-wrangler secret put SESSION_SECRET   # 32+ random bytes; e.g. `openssl rand -hex 32`
+pnpm exec wrangler secret put SUPER_ADMIN_EMAIL
+pnpm exec wrangler secret put SUPER_ADMIN_PASSWORD
+pnpm exec wrangler secret put SESSION_SECRET   # 32+ random bytes; e.g. `openssl rand -hex 32`
 
 pnpm db:migrate:remote
 pnpm drawio:assets               # ensure ./public/drawio exists before building
-pnpm deploy                      # pnpm build && wrangler deploy
+pnpm deploy                      # pnpm build && pnpm exec wrangler deploy
 ```
 
 Local development uses the self-hosted defaults in `wrangler.toml` and disposable local D1/R2 state; `pnpm dev:worker` runs `pnpm db:migrate:local` automatically, so no separate local migration command is needed on a first run.

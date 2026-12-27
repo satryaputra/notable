@@ -14,10 +14,10 @@ Prerequisites: Node 24 and pnpm 11.26.0 (matching CI). A first local run uses th
 
 2. Copy `.dev.vars.example` to `.dev.vars` and set `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` and `SESSION_SECRET` (32+ random bytes, e.g. `openssl rand -hex 32`).
 
-3. Wrangler's `[assets]` binding needs `./dist` to exist. On a fresh checkout, create a placeholder (only if missing) or run `pnpm build`:
+3. Wrangler's `[assets]` binding needs `./dist` to exist. On a fresh checkout, create it (only if missing) or run `pnpm build`:
 
    ```bash
-   node -e "const fs=require('node:fs');fs.mkdirSync('dist',{recursive:true});if(!fs.existsSync('dist/index.html'))fs.writeFileSync('dist/index.html','<!doctype html><title>Notable dev</title>')"
+   node -e "require('node:fs').mkdirSync('dist',{recursive:true})"
    ```
 
 4. Start the app in two terminals. `pnpm dev:worker` applies local D1 migrations automatically:
