@@ -1,7 +1,7 @@
 // Upload queue: an external store of rows plus a small scheduler.
 //
 // Each `uploadEntries` call is a batch (one toast when it settles). Jobs
-// run with concurrency 3 through queued → creating → writing →
+// share a concurrency budget across batches and progress from queued → creating → writing →
 // thumbnail → done | error | skipped, pausing in `conflict` when the
 // name already exists in the target folder and no default applies.
 //
@@ -22,6 +22,7 @@ import {
 } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
 import { hostedMemberFileRestrictionsActive } from "@/lib/fileCapabilities";
+import { HOSTED_MEMBER_WRITE_LIMIT } from "@/lib/hosted-limits";
 import { createStore } from "@/lib/store";
 import { classifyEntries } from "./classify";
 import { sha256Hex } from "./excalidraw";
@@ -298,7 +299,8 @@ function afterSettle(job: UploadJob | undefined): void {
 // ─── Scheduler ────────────────────────────────────────────────────────
 
 function pump(): void {
-  while (running < CONCURRENCY) {
+  const limit = hostedMemberFileRestrictionsActive() ? HOSTED_MEMBER_WRITE_LIMIT : CONCURRENCY;
+  while (running < limit) {
     const next = uploadStore.get().jobs.find((j) => j.stage === "queued");
     if (!next) return;
     running++;
