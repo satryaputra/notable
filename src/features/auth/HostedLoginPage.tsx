@@ -1,5 +1,5 @@
-import { SignUp, useAuth, useClerk } from "@clerk/react";
-import { useSignIn } from "@clerk/react/legacy";
+import { SignUp, useAuth, useClerk, useSignIn as useCoreSignIn } from "@clerk/react";
+import { useSignIn as useLegacySignIn } from "@clerk/react/legacy";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
@@ -13,14 +13,23 @@ import { ApiError } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
 import { safeInternalPath } from "@/lib/hosted-navigation";
 
-function isProtectCheckHash(hash: string): boolean {
-  const route = hash.replace(/^#/, "").split("?")[0]?.replace(/\/+$/, "");
-  return route === "/protect-check";
+function isSignUpRecoveryHash(hash: string): boolean {
+  const route = hash.replace(/^#/, "").split("?")[0]?.replace(/\/+$/, "") ?? "";
+  if (!route.startsWith("/")) return false;
+  return (
+    route === "/protect-check" ||
+    route === "/continue" ||
+    route.startsWith("/continue/") ||
+    route === "/verify-email-address" ||
+    route === "/verify-phone-number" ||
+    route === "/enterprise-connections"
+  );
 }
 
 export function HostedLoginPage() {
   const { isLoaded, isSignedIn } = useAuth();
-  const { isLoaded: signInLoaded, signIn } = useSignIn();
+  const { isLoaded: legacySignInLoaded, signIn: legacySignIn } = useLegacySignIn();
+  const { signIn: coreSignIn } = useCoreSignIn();
   const clerk = useClerk();
   const me = useMe();
   const config = usePublicConfig();
@@ -41,7 +50,10 @@ export function HostedLoginPage() {
         : null,
   );
   const [busy, setBusy] = useState(false);
-  const protectCheckRoute = isProtectCheckHash(location.hash);
+  const recoveryRoute = isSignUpRecoveryHash(location.hash);
+  const signInReady = allowSignUp
+    ? Boolean(coreSignIn?.sso)
+    : Boolean(legacySignInLoaded && legacySignIn);
   const [recoveringSignUp, setRecoveringSignUp] = useState(false);
 
   useEffect(() => {
@@ -49,12 +61,12 @@ export function HostedLoginPage() {
       setRecoveringSignUp(false);
       return;
     }
-    if (protectCheckRoute) {
+    if (recoveryRoute) {
       setRecoveringSignUp(true);
       return;
     }
     if (!location.hash) setRecoveringSignUp(false);
-  }, [allowSignUp, location.hash, protectCheckRoute]);
+  }, [allowSignUp, location.hash, recoveryRoute]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn || signOutFailed) return;
@@ -94,11 +106,32 @@ export function HostedLoginPage() {
   ]);
 
   async function startGithub() {
-    if (!signInLoaded || !signIn || busy) return;
+    if (busy) return;
+    if (allowSignUp) {
+      if (!coreSignIn?.sso) return;
+      setBusy(true);
+      setErr(null);
+      try {
+        const { error } = await coreSignIn.sso({
+          strategy: "oauth_github",
+          redirectCallbackUrl: `/login/sso-callback?next=${encodeURIComponent(next)}`,
+          redirectUrl: next,
+        });
+        if (error) {
+          setErr(errorMessage(error, "could not start GitHub sign-in"));
+          setBusy(false);
+        }
+      } catch (error) {
+        setErr(errorMessage(error, "could not start GitHub sign-in"));
+        setBusy(false);
+      }
+      return;
+    }
+    if (!legacySignInLoaded || !legacySignIn) return;
     setBusy(true);
     setErr(null);
     try {
-      await signIn.authenticateWithRedirect({
+      await legacySignIn.authenticateWithRedirect({
         strategy: "oauth_github",
         redirectUrl: `/login/sso-callback?next=${encodeURIComponent(next)}`,
         redirectUrlComplete: next,
@@ -122,7 +155,7 @@ export function HostedLoginPage() {
     }
   }
 
-  if (allowSignUp && location.hash && (protectCheckRoute || recoveringSignUp)) {
+  if (allowSignUp && location.hash && (recoveryRoute || recoveringSignUp)) {
     return (
       <AuthShell
         title="Verify your sign-up"
@@ -152,7 +185,7 @@ export function HostedLoginPage() {
           type="button"
           size="lg"
           className="h-11 w-full rounded-lg text-[15px]"
-          disabled={!isLoaded || busy}
+          disabled={!isLoaded || !signInReady || busy}
           onClick={() => void startGithub()}
         >
           {busy ? (

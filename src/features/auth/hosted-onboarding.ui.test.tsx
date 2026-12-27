@@ -24,6 +24,20 @@ vi.mock("@clerk/react", () => ({
   SignUp: () => null,
   useAuth: () => clerkAuth,
   useClerk: () => ({ signOut: vi.fn(async () => undefined) }),
+  useSignIn: () => ({
+    signIn: { sso: vi.fn(async () => ({ error: null })) },
+    errors: { global: null },
+    fetchStatus: "idle",
+  }),
+  useSignUp: () => ({
+    signUp: {
+      status: "missing_requirements",
+      protectCheck: null,
+      verifications: { externalAccount: { status: null, error: null } },
+    },
+    errors: { global: null },
+    fetchStatus: "idle",
+  }),
 }));
 
 vi.mock("@clerk/react/legacy", () => ({
@@ -238,6 +252,77 @@ describe("hosted username onboarding UI", () => {
     await waitForText("Dashboard home");
     expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/dashboard");
   });
+
+  it("keeps a public share return URL through onboarding for a new member", async () => {
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/onboarding" element={<HostedOnboardingPage />} />
+          <Route path="/share/:token" element={<div>Shared note</div>} />
+        </Routes>
+      </ClerkHostedProvider>,
+      "/onboarding?next=%2Fshare%2Fpublic-token",
+    );
+    await waitForText("Choose your username");
+    await waitForText("This username is available.");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    });
+    await waitForText("Shared note");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
+      "/share/public-token",
+    );
+  });
+
+  it.each([
+    ["/share/public-token", "Shared page", "/share/public-token"],
+    ["/f/example?view=list", "Editor page", "/f/example?view=list"],
+  ] as const)(
+    "forwards an existing member from onboarding to %s",
+    async (target, pageText, expectedLocation) => {
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/config")) {
+          return json({
+            mode: "hosted",
+            hostedDomain: "notable.example",
+            registrationEnabled: true,
+            clerkPublishableKey: "pk_test_ui_fixture",
+          });
+        }
+        if (url.includes("/api/me")) {
+          return json({
+            id: "user-existing-hosted",
+            email: "existing@hosted.test",
+            firstName: "Existing",
+            lastName: "Member",
+            isAdmin: false,
+            expiresAt: Date.now() + 60_000,
+            username: "existing-member",
+            onboardingComplete: true,
+            suggestedUsername: "existing-member",
+            githubLogin: "Existing-Member",
+          });
+        }
+        return json({ error: "unexpected" }, 500);
+      });
+      await render(
+        <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+          <Routes>
+            <Route path="/onboarding" element={<HostedOnboardingPage />} />
+            <Route path="/share/:token" element={<div>Shared page</div>} />
+            <Route path="/f/:id" element={<div>Editor page</div>} />
+          </Routes>
+        </ClerkHostedProvider>,
+        `/onboarding?next=${encodeURIComponent(target)}`,
+      );
+      await waitForText(pageText);
+      expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
+        expectedLocation,
+      );
+      expect(container.textContent).not.toContain("Choose your username");
+    },
+  );
 
   it("lets an incomplete member keep browsing a public share page", async () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {

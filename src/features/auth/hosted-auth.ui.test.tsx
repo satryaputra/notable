@@ -24,6 +24,7 @@ const clerkAuth = {
   userId: null as string | null,
 };
 const authenticateWithRedirect = vi.fn(async () => undefined);
+const startSso = vi.fn(async () => ({ error: null as Error | null }));
 const clerkSignOut = vi.fn(async (_options?: { redirectUrl?: string }) => undefined);
 const callbackProps = vi.fn();
 const ssoCallbackProps = vi.fn();
@@ -33,6 +34,16 @@ type HostedSsoCallbacks = {
   navigateToSignIn: () => void;
   navigateToSignUp: () => void;
 };
+type MockClerkSignUp = {
+  id?: string;
+  status?: string;
+  protectCheck?: { status?: string } | null;
+  verifications?: {
+    externalAccount?: { status?: string | null; error?: unknown };
+  };
+};
+const mockSignUp: MockClerkSignUp = {};
+const mockSignUpErrors: { global: unknown[] | null } = { global: null };
 let clerkProviderMounted = false;
 
 vi.mock("@clerk/react", () => ({
@@ -68,6 +79,16 @@ vi.mock("@clerk/react", () => ({
     }
     return { signOut: clerkSignOut };
   },
+  useSignIn: () => ({
+    signIn: { sso: startSso },
+    errors: { global: null },
+    fetchStatus: "idle",
+  }),
+  useSignUp: () => ({
+    signUp: mockSignUp,
+    errors: mockSignUpErrors,
+    fetchStatus: "idle",
+  }),
 }));
 
 vi.mock("@clerk/react/legacy", () => ({
@@ -94,7 +115,9 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
 
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+  return (
+    <div data-testid="location">{`${location.pathname}${location.search}${location.hash}`}</div>
+  );
 }
 
 function PrivateEmailProbe({ seen }: { seen: string[] }) {
@@ -167,9 +190,15 @@ describe("hosted GitHub login UI", () => {
     clerkAuth.userId = null;
     clerkProviderMounted = false;
     authenticateWithRedirect.mockClear();
+    startSso.mockClear();
     callbackProps.mockClear();
     ssoCallbackProps.mockClear();
     signUpProps.mockClear();
+    delete mockSignUp.id;
+    mockSignUp.status = "missing_requirements";
+    mockSignUp.protectCheck = null;
+    mockSignUp.verifications = { externalAccount: { status: null, error: null } };
+    mockSignUpErrors.global = null;
     clerkSignOut.mockReset();
     clerkSignOut.mockImplementation(async () => undefined);
     fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -197,8 +226,9 @@ describe("hosted GitHub login UI", () => {
   it.each([
     ["/f/example?view=list", "/f/example?view=list"],
     ["//outside.example", "/dashboard"],
+    ["/share/public-token", "/share/public-token"],
   ] as const)(
-    "completes an open-registration GitHub callback with next=%s",
+    "completes an open-registration GitHub callback through onboarding with next=%s",
     async (target, next) => {
       fetchMock.mockImplementation(async () =>
         json({
@@ -221,8 +251,11 @@ describe("hosted GitHub login UI", () => {
       await act(async () => {
         callbacks.navigateToApp({ decorateUrl: (url) => url });
       });
-      expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(next);
+      expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
+        `/onboarding?next=${encodeURIComponent(next)}`,
+      );
       expect(authenticateWithRedirect).not.toHaveBeenCalled();
+      expect(startSso).not.toHaveBeenCalled();
     },
   );
 
@@ -253,6 +286,137 @@ describe("hosted GitHub login UI", () => {
         "/login?next=%2Ffiles%2Fstarred",
       );
       expect(authenticateWithRedirect).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "pending Protect challenge",
+      {
+        id: "signup_1",
+        status: "missing_requirements",
+        protectCheck: { status: "pending" },
+      },
+      "#/protect-check",
+    ],
+    [
+      "missing requirements",
+      {
+        id: "signup_1",
+        status: "missing_requirements",
+        protectCheck: null,
+      },
+      "#/continue",
+    ],
+  ] as const)(
+    "routes a sign-up callback with %s into SignUp hash recovery",
+    async (_label, state, hashRoute) => {
+      Object.assign(mockSignUp, state);
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/config")) {
+          return json({
+            mode: "hosted",
+            hostedDomain: "localhost:5113",
+            registrationEnabled: true,
+            clerkPublishableKey: "pk_test_ui_fixture",
+          });
+        }
+        if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+        return json({ error: "unexpected" }, 500);
+      });
+      await render(
+        <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+          <Routes>
+            <Route path="/login/sso-callback" element={<HostedSsoCallbackPage />} />
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </ClerkHostedProvider>,
+        "/login/sso-callback?next=%2Fshare%2Fpublic-token",
+      );
+      await waitForText("Returning from GitHub");
+      const callbacks = ssoCallbackProps.mock.calls.at(-1)?.[0] as HostedSsoCallbacks;
+      await act(async () => {
+        callbacks.navigateToSignUp();
+      });
+      expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
+        `/login?next=%2Fshare%2Fpublic-token${hashRoute}`,
+      );
+      await waitForText("Clerk sign-up");
+      expect(signUpProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          routing: "hash",
+          forceRedirectUrl: "/onboarding?next=%2Fshare%2Fpublic-token",
+          fallbackRedirectUrl: "/onboarding?next=%2Fshare%2Fpublic-token",
+          signInForceRedirectUrl: "/share/public-token",
+          signInFallbackRedirectUrl: "/share/public-token",
+        }),
+      );
+      expect(authenticateWithRedirect).not.toHaveBeenCalled();
+      expect(startSso).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "provider failure",
+      {
+        id: "signup_1",
+        status: "missing_requirements",
+        verifications: {
+          externalAccount: { status: "failed", error: { code: "access_denied" } },
+        },
+      },
+      null,
+    ],
+    [
+      "challenge failure",
+      {
+        id: "signup_1",
+        status: "missing_requirements",
+        protectCheck: { status: "pending" },
+      },
+      [{ code: "action_blocked" }],
+    ],
+  ] as const)(
+    "sends a genuine sign-up %s to plain login without recovery or retry",
+    async (_label, state, globalErrors) => {
+      Object.assign(mockSignUp, state);
+      mockSignUpErrors.global = globalErrors as unknown[] | null;
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/config")) {
+          return json({
+            mode: "hosted",
+            hostedDomain: "localhost:5113",
+            registrationEnabled: true,
+            clerkPublishableKey: "pk_test_ui_fixture",
+          });
+        }
+        if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+        return json({ error: "unexpected" }, 500);
+      });
+      await render(
+        <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+          <Routes>
+            <Route path="/login/sso-callback" element={<HostedSsoCallbackPage />} />
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </ClerkHostedProvider>,
+        "/login/sso-callback?next=%2Fshare%2Fpublic-token",
+      );
+      await waitForText("Returning from GitHub");
+      const callbacks = ssoCallbackProps.mock.calls.at(-1)?.[0] as HostedSsoCallbacks;
+      await act(async () => {
+        callbacks.navigateToSignUp();
+      });
+      expect(container.querySelector('[data-testid="location"]')?.textContent).toBe(
+        "/login?next=%2Fshare%2Fpublic-token",
+      );
+      await waitForText("Continue with GitHub");
+      expect(container.querySelector('[data-testid="clerk-sign-up"]')).toBeNull();
+      expect(authenticateWithRedirect).not.toHaveBeenCalled();
+      expect(startSso).not.toHaveBeenCalled();
     },
   );
 
@@ -447,6 +611,67 @@ describe("hosted GitHub login UI", () => {
     expect(container.textContent).not.toContain("Registration is closed. Connected accounts");
     expect(container.querySelector('a[href="/account-recovery"]')).toBeNull();
     expect(signUpProps).not.toHaveBeenCalled();
+    expect(authenticateWithRedirect).not.toHaveBeenCalled();
+    expect(startSso).not.toHaveBeenCalled();
+  });
+
+  it("starts open-registration GitHub sign-in with the supported signIn.sso flow", async () => {
+    fetchMock.mockImplementation(async () =>
+      json({
+        mode: "hosted",
+        hostedDomain: "localhost:5113",
+        registrationEnabled: true,
+        clerkPublishableKey: "pk_test_ui_fixture",
+      }),
+    );
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+    );
+    await waitForText("Continue with GitHub");
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Continue with GitHub"),
+    );
+    await act(async () => {
+      button?.click();
+    });
+    expect(startSso).toHaveBeenCalledWith({
+      strategy: "oauth_github",
+      redirectCallbackUrl: "/login/sso-callback?next=%2Fdashboard",
+      redirectUrl: "/dashboard",
+    });
+    expect(authenticateWithRedirect).not.toHaveBeenCalled();
+  });
+
+  it("shows a signIn.sso error and re-enables the open-registration button", async () => {
+    fetchMock.mockImplementation(async () =>
+      json({
+        mode: "hosted",
+        hostedDomain: "localhost:5113",
+        registrationEnabled: true,
+        clerkPublishableKey: "pk_test_ui_fixture",
+      }),
+    );
+    startSso.mockResolvedValueOnce({ error: new Error("github unavailable") });
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+    );
+    await waitForText("Continue with GitHub");
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Continue with GitHub"),
+    );
+    await act(async () => {
+      button?.click();
+    });
+    await waitForText("github unavailable");
+    expect(button?.disabled).toBe(false);
     expect(authenticateWithRedirect).not.toHaveBeenCalled();
   });
 
