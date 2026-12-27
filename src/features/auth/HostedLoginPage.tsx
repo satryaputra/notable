@@ -1,25 +1,36 @@
-import { useAuth, useClerk } from "@clerk/react";
+import { SignUp, useAuth, useClerk } from "@clerk/react";
 import { useSignIn } from "@clerk/react/legacy";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { GitHubLogo } from "@/components/icons/GitHubLogo";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
+import { usePublicConfig } from "@/data/config";
 import { AuthShell } from "@/features/auth/AuthShell";
 import { ApiError } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
 import { safeInternalPath } from "@/lib/hosted-navigation";
+
+function isProtectCheckHash(hash: string): boolean {
+  const route = hash.replace(/^#/, "").split("?")[0]?.replace(/\/+$/, "");
+  return route === "/protect-check";
+}
 
 export function HostedLoginPage() {
   const { isLoaded, isSignedIn } = useAuth();
   const { isLoaded: signInLoaded, signIn } = useSignIn();
   const clerk = useClerk();
   const me = useMe();
+  const config = usePublicConfig();
   const navigate = useNavigate();
+  const location = useLocation();
   const [params] = useSearchParams();
   const next = safeInternalPath(params.get("next"), "hosted");
+  const loginWithNext = `/login?next=${encodeURIComponent(next)}`;
+  const allowSignUp = config.data?.registrationEnabled === true;
+  const afterSignUp = `/onboarding?next=${encodeURIComponent(next)}`;
   const signOutFailed = params.get("signOutFailed") === "1";
   const canceled = params.get("canceled") === "1" || params.get("error") === "access_denied";
   const [err, setErr] = useState<string | null>(
@@ -30,6 +41,20 @@ export function HostedLoginPage() {
         : null,
   );
   const [busy, setBusy] = useState(false);
+  const protectCheckRoute = isProtectCheckHash(location.hash);
+  const [recoveringSignUp, setRecoveringSignUp] = useState(false);
+
+  useEffect(() => {
+    if (!allowSignUp) {
+      setRecoveringSignUp(false);
+      return;
+    }
+    if (protectCheckRoute) {
+      setRecoveringSignUp(true);
+      return;
+    }
+    if (!location.hash) setRecoveringSignUp(false);
+  }, [allowSignUp, location.hash, protectCheckRoute]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn || signOutFailed) return;
@@ -88,13 +113,31 @@ export function HostedLoginPage() {
     setBusy(true);
     try {
       await clerk.signOut({
-        redirectUrl: `/login?next=${encodeURIComponent(next)}`,
+        redirectUrl: loginWithNext,
       });
     } catch (error) {
       setErr(errorMessage(error, "could not switch accounts"));
     } finally {
       setBusy(false);
     }
+  }
+
+  if (allowSignUp && location.hash && (protectCheckRoute || recoveringSignUp)) {
+    return (
+      <AuthShell
+        title="Verify your sign-up"
+        description="Complete the security check to finish creating your Notable account."
+      >
+        <SignUp
+          routing="hash"
+          forceRedirectUrl={afterSignUp}
+          fallbackRedirectUrl={afterSignUp}
+          signInForceRedirectUrl={next}
+          signInFallbackRedirectUrl={next}
+          signInUrl={loginWithNext}
+        />
+      </AuthShell>
+    );
   }
 
   return (

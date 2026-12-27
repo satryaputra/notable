@@ -20,6 +20,8 @@ const clerkAuth = {
 vi.mock("@clerk/react", () => ({
   ClerkProvider: ({ children }: { children: ReactNode }) => children,
   AuthenticateWithRedirectCallback: () => null,
+  HandleSSOCallback: () => null,
+  SignUp: () => null,
   useAuth: () => clerkAuth,
   useClerk: () => ({ signOut: vi.fn(async () => undefined) }),
 }));
