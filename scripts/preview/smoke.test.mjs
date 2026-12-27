@@ -291,7 +291,7 @@ describe("runSmoke authenticated probe phase", () => {
     assert.equal(calls.length, 0);
   });
 
-  it("enforces a timeout on both phases without leaking credentials", async () => {
+  it("times out the anonymous challenge without leaking credentials", async () => {
     const calls = [];
     const hangingFetch = (url, init) => {
       calls.push({ url: String(url), init });
