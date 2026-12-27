@@ -81,7 +81,7 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .btn-ghost{color:var(--fg)}
 .diagram{position:relative;width:492px;flex:none;display:flex;align-items:center;justify-content:center;background-color:var(--sidebar);background-image:radial-gradient(circle,var(--input) .9px,transparent 1px);background-size:14px 14px;background-position:center;border-left:1px solid var(--border);padding:24px}
 .diagram-inner{width:100%;max-width:468px}
-.cf-strip{margin-left:25.2%;width:21.4%;margin-bottom:calc(8px - 100% * 16 / 468)}
+.cf-strip{margin-left:25.2%;width:21.4%;margin-bottom:calc(8px - 100% * 15.45 / 468)}
 .cf-strip svg{display:block;width:100%;height:auto}
 .flow{position:relative;width:100%;aspect-ratio:468/204;container-type:inline-size;font-weight:570;letter-spacing:-.018em}
 .connections{position:absolute;inset:0;width:100%;height:100%;display:block}

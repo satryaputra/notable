@@ -459,7 +459,7 @@ async function main() {
       "mobile owner has a two-row header with matched controls and reserved spacing",
       Boolean(ownerGeometry.edit) &&
         Math.abs(ownerGeometry.controls.y - ownerGeometry.who.bottom - 12) <= 2 &&
-        Math.abs(ownerGeometry.firstFile.y - ownerGeometry.controls.bottom - 16) <= 2 &&
+        Math.abs(ownerGeometry.firstItem.y - ownerGeometry.controls.bottom - 16) <= 2 &&
         Math.abs(ownerGeometry.toggle.height - ownerGeometry.edit.height) <= 1 &&
         Math.abs(ownerGeometry.toggle.x - ownerGeometry.who.x) <= 1 &&
         Math.abs(ownerGeometry.edit.right - ownerGeometry.who.right) <= 1,
@@ -523,7 +523,7 @@ async function measureMobileHeader(page) {
       controls: rect(controls),
       toggle: rect(toggle),
       edit: rect(edit),
-      firstFile: rect(document.querySelector("main a[href*='/receipt-runbook']")),
+      firstItem: rect(controls?.parentElement?.nextElementSibling?.querySelector("a")),
       scrollWidth: document.documentElement.scrollWidth,
       viewportWidth: window.innerWidth,
     };
