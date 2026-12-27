@@ -467,7 +467,7 @@ describe("TTL, redeploy and warnings", () => {
     assert.equal(extended.environment.warnedAt, null);
   });
 
-  it("allows extending a paused environment without resuming it, and blocks paused push", () => {
+  it("allows extending a paused environment without resuming it, and blocks paused push and redeploy", () => {
     const state = seeded();
     const paused = setStatus(state, {
       prNumber: 7,
@@ -500,6 +500,17 @@ describe("TTL, redeploy and warnings", () => {
     assert.equal(push.extended, false);
     assert.equal(push.reason, "paused");
     assert.deepEqual(push.environments, paused);
+
+    const manual = redeploy(paused, {
+      prNumber: 7,
+      sha: "s1",
+      revision: REVISION,
+      now: at,
+      trigger: "redeploy",
+    });
+    assert.equal(manual.extended, false);
+    assert.equal(manual.reason, "paused");
+    assert.deepEqual(manual.environments, paused);
   });
 
   it("requires explicit confirmation only for reset and fails closed on stale sha or revision", () => {

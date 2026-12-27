@@ -267,7 +267,8 @@ const LIVE_STATUSES = new Set(["provisioning", "active", "paused"]);
  * Refresh the 14-day TTL on an active push (new SHA) or a manual `redeploy`,
  * `extend`, or `reset`. `extend` is non-destructive: it leaves status and
  * lastRedeployAt untouched, including for a paused environment. Only `reset`
- * requires `confirmed: true`. A push on a paused environment never resumes it.
+ * requires `confirmed: true`. A push or redeploy on a paused environment never
+ * resumes it and is rejected as paused.
  */
 export function redeploy(
   environments = [],
@@ -313,7 +314,7 @@ export function redeploy(
       reason: "invalid-status",
     };
   }
-  if (trigger === "push" && existing.status === "paused") {
+  if ((trigger === "push" || trigger === "redeploy") && existing.status === "paused") {
     return { environments: state, environment: existing, extended: false, reason: "paused" };
   }
   if (trigger === "push" && sha === existing.sha) {

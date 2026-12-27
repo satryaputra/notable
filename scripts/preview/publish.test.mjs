@@ -731,9 +731,13 @@ it("reconciles a zipped merge build through Access, D1, R2 and a single edited P
   const api = makeApi({ bucketName });
   t.after(() => api.close());
   let ledger = [],
-    worker = false;
+    worker = false,
+    dbExists = true,
+    bucketExists = true,
+    zipDownloads = 0;
   const calls = [],
-    comments = [];
+    comments = [],
+    events = [];
   const env = validEnv({
     PREVIEW_ENABLED: "true",
     GITHUB_REF: "refs/heads/main",
@@ -752,6 +756,8 @@ it("reconciles a zipped merge build through Access, D1, R2 and a single edited P
       );
     if (u.hostname === "download.invalid") {
       assert.equal(opts.headers, undefined);
+      zipDownloads++;
+      events.push("download");
       return new Response(readFileSync(zip));
     }
     if (u.hostname === "api.github.com") {
@@ -782,20 +788,46 @@ it("reconciles a zipped merge build through Access, D1, R2 and a single edited P
       return ok({});
     }
     const db = { uuid: DATABASE_ID, name: databaseName };
-    if (route === "/d1/database") return ok([db]);
-    if (route === `/d1/database/${DATABASE_ID}`) return ok(db);
-    if (route === `/r2/buckets/${bucketName}`) return ok({ name: bucketName });
+    if (route === "/d1/database") {
+      if (method === "POST") {
+        dbExists = true;
+        return ok(db);
+      }
+      return ok(dbExists ? [db] : []);
+    }
+    if (route === `/d1/database/${DATABASE_ID}`) {
+      if (method === "DELETE") {
+        dbExists = false;
+        return ok({});
+      }
+      if (!dbExists) return Response.json({ success: false }, { status: 404 });
+      return ok(db);
+    }
+    if (route === `/r2/buckets/${bucketName}`) {
+      if (method === "PUT" || method === "DELETE") {
+        bucketExists = method === "PUT";
+        return ok(method === "PUT" ? { name: bucketName } : {});
+      }
+      if (!bucketExists) return Response.json({ success: false }, { status: 404 });
+      return ok({ name: bucketName });
+    }
+    if (route === `/workers/workers/notable-preview/previews/pr-${PR}`) {
+      if (method === "DELETE") {
+        worker = false;
+        events.push("cleanup");
+        return ok({});
+      }
+      if (!worker) return Response.json({ success: false }, { status: 404 });
+      return ok({ name: `pr-${PR}` });
+    }
     if (route === `/workers/workers/notable-preview/previews/pr-${PR}/deployments/latest` && worker)
       return ok(deployment({ host, bucketName }));
-    if (route === `/workers/workers/notable-preview/previews/pr-${PR}` && worker)
-      return ok({ name: `pr-${PR}` });
-    return ok(
-      await api(
-        method,
-        route + u.search,
-        route.startsWith("/d1/") ? JSON.parse(opts.body) : opts.body,
-      ),
-    );
+    const parsedBody =
+      route.startsWith("/d1/") ||
+      (method === "DELETE" && route === `/r2/buckets/${bucketName}/objects`)
+        ? JSON.parse(opts.body)
+        : opts.body;
+    return ok(await api(method, route + u.search, parsedBody));
   });
   const run = async (_exe, args) => {
     assert.equal(ledger[0].status, "provisioning");
@@ -811,4 +843,86 @@ it("reconciles a zipped merge build through Access, D1, R2 and a single edited P
   await automate({ ...env, PREVIEW_ACTION: "pause", PREVIEW_PR: String(PR) }, run);
   assert.equal(comments.length, 1);
   assert.match(comments[0].body, /paused/);
+  const callsBeforeReset = calls.length;
+  await automate(
+    {
+      ...env,
+      PREVIEW_ACTION: "reset",
+      PREVIEW_PR: String(PR),
+      PREVIEW_CONFIRM: `pr-${PR}`,
+    },
+    run,
+  );
+  assert.equal(ledger[0].status, "active");
+  assert.equal(comments.length, 1);
+  assert.match(comments[0].body, /active/);
+  assert.equal(zipDownloads, 2, "reset reuses the validated replacement artifact");
+  const lastDownload = events.lastIndexOf("download");
+  const cleanupEvent = events.indexOf("cleanup");
+  assert.ok(cleanupEvent > lastDownload, "artifact validation precedes destructive cleanup");
+  assert.deepEqual(calls.slice(callsBeforeReset), ["d1", "preview"]);
+});
+
+it("reset refuses to tear down existing resources when the replacement artifact cannot be staged", async (t) => {
+  const gh = fakeGithub();
+  const active = {
+    prNumber: PR,
+    sha: expectedShape().merge_sha,
+    head: expectedShape().head_sha,
+    revision: "pilot",
+    status: "active",
+    createdAt: 1,
+    lastRedeployAt: 1,
+    expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+    warnedAt: null,
+    comment: "",
+  };
+  let ledger = [active];
+  let ledgerWrites = 0;
+  const cloudCalls = [];
+  const env = validEnv({
+    PREVIEW_ENABLED: "true",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REPOSITORY: REPO,
+    GITHUB_SHA: BASE,
+    GH_TOKEN: "offline",
+  });
+  const ok = (result) => Response.json({ success: true, result });
+  t.mock.method(globalThis, "fetch", async (input, opts) => {
+    const u = new URL(input),
+      method = opts.method ?? "GET";
+    if (u.hostname === "download.invalid") return new Response("not a zip archive");
+    if (u.hostname === "api.github.com") {
+      const route = u.pathname.slice(`/repos/${REPO}`.length);
+      if (route === "/pulls") return Response.json([gh.state.prRecord]);
+      if (route === `/actions/artifacts/${ARTIFACT_ID}/zip`)
+        return Response.redirect("https://download.invalid/archive", 302);
+      return Response.json(await gh.request(route + u.search));
+    }
+    assert.equal(u.hostname, "api.cloudflare.com");
+    const route = u.pathname.split(env.CLOUDFLARE_ACCOUNT_ID)[1];
+    if (route === "/r2/buckets/notable-preview-control/objects/state-v1.json") {
+      if (method === "GET") return Response.json(ledger);
+      ledgerWrites++;
+      ledger = JSON.parse(opts.body);
+      return ok({});
+    }
+    cloudCalls.push(`${method} ${route}`);
+    if (route === "/d1/database") return ok([]);
+    return Response.json({ success: false }, { status: 404 });
+  });
+  await assert.rejects(
+    automate(
+      {
+        ...env,
+        PREVIEW_ACTION: "reset",
+        PREVIEW_PR: String(PR),
+        PREVIEW_CONFIRM: `pr-${PR}`,
+      },
+      async () => {},
+    ),
+  );
+  assert.deepEqual(cloudCalls, []);
+  assert.equal(ledgerWrites, 0);
+  assert.deepEqual(ledger, [active]);
 });
