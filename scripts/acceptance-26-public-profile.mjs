@@ -456,13 +456,18 @@ async function main() {
     const ownerMobile = await openProfile({ width: 390, height: 844 }, "", true);
     const ownerGeometry = await measureMobileHeader(ownerMobile.page);
     check(
-      "mobile owner has a two-row header with matched controls and reserved spacing",
+      "mobile owner has a two-row header with matched 34px controls and a 16px pencil",
       Boolean(ownerGeometry.edit) &&
         Math.abs(ownerGeometry.controls.y - ownerGeometry.who.bottom - 12) <= 2 &&
         Math.abs(ownerGeometry.firstItem.y - ownerGeometry.controls.bottom - 16) <= 2 &&
         Math.abs(ownerGeometry.toggle.height - ownerGeometry.edit.height) <= 1 &&
         Math.abs(ownerGeometry.toggle.x - ownerGeometry.who.x) <= 1 &&
-        Math.abs(ownerGeometry.edit.right - ownerGeometry.who.right) <= 1,
+        Math.abs(ownerGeometry.edit.right - ownerGeometry.who.right) <= 1 &&
+        Math.round(ownerGeometry.edit.height) === 34 &&
+        Boolean(ownerGeometry.editPencil) &&
+        Math.round(ownerGeometry.editPencil.width) === 16 &&
+        Math.round(ownerGeometry.editPencil.height) === 16 &&
+        ownerGeometry.editIconHidden === "true",
       JSON.stringify(ownerGeometry),
     );
     await ownerMobile.page.screenshot({
@@ -554,7 +559,7 @@ async function measureMobileHeader(page) {
     const controls = who?.nextElementSibling;
     const toggle = document.querySelector('button[aria-label="Grid view"]')?.parentElement;
     const edit = [...document.querySelectorAll("main a")].find((link) =>
-      link.textContent?.includes("Edit profile layout"),
+      link.textContent?.includes("Edit layout"),
     );
     return {
       heading: rect(heading),
@@ -563,6 +568,8 @@ async function measureMobileHeader(page) {
       controls: rect(controls),
       toggle: rect(toggle),
       edit: rect(edit),
+      editPencil: rect(edit?.querySelector("svg")),
+      editIconHidden: edit?.querySelector("svg")?.getAttribute("aria-hidden") ?? null,
       firstItem: rect(controls?.parentElement?.nextElementSibling?.querySelector("a")),
       scrollWidth: document.documentElement.scrollWidth,
       viewportWidth: window.innerWidth,

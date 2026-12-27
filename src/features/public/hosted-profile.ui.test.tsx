@@ -1185,12 +1185,10 @@ describe("hosted public profile UI", () => {
       </HostedAuthGate>,
       "/alice-notes",
     );
-    await waitForText("Edit profile layout");
-    expect(
-      [...container.querySelectorAll("a")]
-        .find((link) => link.textContent?.includes("Edit profile layout"))
-        ?.getAttribute("href"),
-    ).toBe("/files/public");
+    await waitForText("Edit layout");
+    const edit = container.querySelector('a[href="/files/public"]');
+    expect(edit?.textContent?.trim()).toBe("Edit layout");
+    expect(edit?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
 
     await render(
       <HostedAuthGate>
@@ -1199,7 +1197,7 @@ describe("hosted public profile UI", () => {
       "/satryaputra",
     );
     await waitForText("satryaputra's public files");
-    expect(container.textContent).not.toContain("Edit profile layout");
+    expect(container.querySelector('a[href="/files/public"]')).toBeNull();
   });
 
   it("adds View public profile and Copy profile link to the hosted member menu", async () => {

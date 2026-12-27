@@ -1,4 +1,4 @@
-import { Grid2x2Icon, ListViewIcon } from "@hugeicons/core-free-icons";
+import { Grid2x2Icon, ListViewIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -760,9 +760,15 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
                 {isCreator ? (
                   <Link
                     to="/files/public"
-                    className="inline-flex h-[34px] items-center rounded-[10px] border border-border px-3 text-sm font-medium hover:bg-accent"
+                    className="inline-flex h-[34px] items-center gap-1.5 rounded-[10px] border border-border bg-card px-3 text-sm font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card"
                   >
-                    Edit profile layout
+                    <HugeiconsIcon
+                      icon={PencilEdit02Icon}
+                      strokeWidth={1.8}
+                      className="size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    Edit layout
                   </Link>
                 ) : null}
               </div>
