@@ -158,6 +158,81 @@ test("manual pause blocks pushes; extend does not deploy; destroy requires exact
   assert.equal(row(1).status, "destroyed");
 });
 
+test("a failed deployment holds an occupied slot, warns operators, and frees FIFO capacity only after verified teardown", async () => {
+  const { io, calls, comments, row } = pilot();
+  io.candidates = [1, 2, 3, 4, 5];
+  const deploy = io.deploy;
+  io.deploy = async (n) => {
+    if (n === 2) throw Error("private failure");
+    await deploy(n);
+  };
+  await assert.rejects(reconcile(io));
+  assert.deepEqual(calls, ["deploy1", "deploy3"]);
+  assert.equal(row(2).status, "failed");
+  assert.equal(row(2).hasResources, true);
+  assert.equal(row(4).status, "queued");
+  assert.equal(row(5).status, "queued");
+  assert.match(comments.get(2), /failed/i);
+  assert.match(comments.get(2), /occupy a slot/i);
+  assert.match(comments.get(2), /Expires/);
+  assert.doesNotMatch(comments.get(2), /private failure/);
+  assert.doesNotMatch(comments.get(2), /Use Extend/);
+
+  // Keep the other two occupied slots alive past the failed record's expiry.
+  for (const n of [1, 3]) row(n).expiresAt += 5 * 24 * 60 * 60 * 1000;
+  io.now = row(2).expiresAt - WARN_MS;
+  await reconcile(io);
+  assert.match(comments.get(2), /48 hours/);
+  assert.match(comments.get(2), /Redeploy|Destroy/);
+  const warned = comments.get(2);
+  await reconcile(io);
+  assert.equal(comments.get(2), warned);
+
+  // Unverified cleanup keeps the slot occupied and both queued PRs waiting.
+  io.now = row(2).expiresAt;
+  const cleanup = io.cleanup;
+  io.cleanup = async () => {
+    throw Error("offline");
+  };
+  await assert.rejects(reconcile(io));
+  assert.equal(row(2).status, "pending-cleanup");
+  assert.equal(row(4).status, "queued");
+  assert.equal(row(5).status, "queued");
+
+  // Verified teardown frees exactly one slot; oldest queued PR advances first.
+  io.cleanup = cleanup;
+  await reconcile(io);
+  assert.equal(row(2).status, "destroyed");
+  assert.equal(row(4).status, "active");
+  assert.equal(row(5).status, "queued");
+  assert.deepEqual(calls.slice(2), ["clean2", "deploy4"]);
+});
+
+test("a resource-free failed record on a closed PR retires without cleanup or consuming capacity", async () => {
+  const { io, calls, closed, row } = pilot();
+  io.candidates = [1, 2, 3];
+  await reconcile(io);
+  assert.deepEqual(calls, ["deploy1", "deploy2", "deploy3"]);
+  io.state.push({
+    prNumber: 4,
+    sha: String(4).padStart(40, "0"),
+    head: "a".repeat(40),
+    revision: "pilot",
+    status: "failed",
+    hasResources: false,
+    createdAt: 1000,
+    lastRedeployAt: 1000,
+    expiresAt: null,
+    warnedAt: null,
+    comment: "",
+  });
+  closed.add(4);
+
+  await reconcile(io);
+  assert.equal(row(4).status, "destroyed");
+  assert.deepEqual(calls, ["deploy1", "deploy2", "deploy3"]);
+});
+
 test("missing or stale source cannot deploy, valid newer build updates in place", async () => {
   const { io, calls, row } = pilot();
   io.candidates = [1];

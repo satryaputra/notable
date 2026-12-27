@@ -25,11 +25,21 @@ function message(row, now) {
   if (status === "paused")
     lines.push("Automatic updates are paused. The last deployment remains accessible.");
   if (status === "queued") lines.push("Waiting for a free slot in FIFO order.");
-  if (status === "failed") lines.push("Check the trusted preview workflow before retrying.");
-  if (occupiesCapacity(row) && status !== "pending-cleanup") {
+  if (status === "failed") {
+    lines.push(
+      occupiesCapacity(row)
+        ? "Deployment failed. Preview resources still occupy a slot. Check the workflow, then use Redeploy to retry or Destroy to clean up."
+        : "Deployment failed. Check the trusted preview workflow before retrying.",
+    );
+  }
+  if (occupiesCapacity(row) && status !== "pending-cleanup" && Number.isSafeInteger(expiresAt)) {
     lines.push(`Expires ${new Date(expiresAt).toISOString()}`);
     if (expiresAt - now <= WARN_MS)
-      lines.push("Expires within 48 hours. Use Extend to keep the preview.");
+      lines.push(
+        status === "failed"
+          ? "Expires within 48 hours. Extend is unavailable after a failed deployment."
+          : "Expires within 48 hours. Use Extend to keep the preview.",
+      );
   }
   return lines.join("\n\n");
 }
@@ -67,7 +77,7 @@ export async function reconcile(io, command = {}) {
   };
   async function destroy(row) {
     const n = row.prNumber;
-    if (row.status !== "queued") {
+    if (occupiesCapacity(row)) {
       if (row.status !== "pending-cleanup") status(row, "pending-cleanup");
       await persist();
       await io.cleanup(n);
@@ -96,7 +106,7 @@ export async function reconcile(io, command = {}) {
       requested ||
       entry.status === "pending-cleanup" ||
       reason === "closed" ||
-      (entry.status !== "queued" && entry.expiresAt <= now)
+      (occupiesCapacity(entry) && Number.isSafeInteger(entry.expiresAt) && entry.expiresAt <= now)
     ) {
       try {
         await destroy(entry);
