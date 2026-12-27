@@ -48,6 +48,22 @@ function fullState(now = NOW) {
   );
 }
 
+function queuedState() {
+  const third = fullState();
+  const fourth = allocate(third, {
+    prNumber: 4,
+    sha: "s4",
+    revision: REVISION,
+    now: NOW + 3000,
+  }).environments;
+  return allocate(fourth, {
+    prNumber: 5,
+    sha: "s5",
+    revision: REVISION,
+    now: NOW + 4000,
+  }).environments;
+}
+
 function pr(overrides = {}) {
   return {
     number: 42,
@@ -171,10 +187,10 @@ describe("eligibility gates", () => {
       eligible: false,
       reason: "closed-pr",
     });
-    assert.deepEqual(
-      eligibility(opts({ pr: pr({ state: "closed", labels: ["skip-preview"] }) })),
-      { eligible: false, reason: "skip-preview" },
-    );
+    assert.deepEqual(eligibility(opts({ pr: pr({ state: "closed", labels: ["skip-preview"] }) })), {
+      eligible: false,
+      reason: "skip-preview",
+    });
   });
 });
 
@@ -317,7 +333,11 @@ describe("FIFO capacity", () => {
       assert.equal(occupiesCapacity(env({ status })), true, status);
     }
     assert.equal(occupiesCapacity(env({ status: "failed", hasResources: true })), true);
-    assert.equal(occupiesCapacity(env({ status: "failed" })), true, "fail closed when resources unknown");
+    assert.equal(
+      occupiesCapacity(env({ status: "failed" })),
+      true,
+      "fail closed when resources unknown",
+    );
     assert.equal(occupiesCapacity(env({ status: "failed", hasResources: false })), false);
     assert.equal(occupiesCapacity(env({ status: "queued" })), false);
     assert.equal(occupiesCapacity(env({ status: "destroyed" })), false);
@@ -389,7 +409,7 @@ describe("TTL, redeploy and warnings", () => {
     assert.equal(result.environment.status, "provisioning");
   });
 
-  it("extends TTL on a manual reset or extend with explicit confirmation", () => {
+  it("extends TTL on a manual reset with confirmation, redeploy, and non-destructive extend", () => {
     const resetAt = NOW + 12 * DAY;
     const state = seeded();
     const reset = redeploy(state, {
@@ -403,40 +423,92 @@ describe("TTL, redeploy and warnings", () => {
     assert.equal(reset.extended, true);
     assert.equal(reset.reason, "reset");
     assert.equal(reset.environment.expiresAt, resetAt + TTL_MS);
+    assert.equal(reset.environment.status, "provisioning");
+
+    const manualRedeploy = redeploy(state, {
+      prNumber: 7,
+      sha: "s1",
+      revision: REVISION,
+      now: resetAt + DAY,
+      trigger: "redeploy",
+    });
+    assert.equal(manualRedeploy.extended, true);
+    assert.equal(manualRedeploy.reason, "redeploy");
+    assert.equal(manualRedeploy.environment.expiresAt, resetAt + DAY + TTL_MS);
+    assert.equal(manualRedeploy.environment.lastRedeployAt, resetAt + DAY);
+    assert.equal(manualRedeploy.environment.status, "provisioning");
 
     const extended = redeploy(state, {
       prNumber: 7,
       sha: "s1",
       revision: REVISION,
-      now: resetAt + DAY,
+      now: resetAt + 2 * DAY,
       trigger: "extend",
-      confirmed: true,
     });
     assert.equal(extended.extended, true);
     assert.equal(extended.reason, "extend");
-    assert.equal(extended.environment.expiresAt, resetAt + DAY + TTL_MS);
+    assert.equal(extended.environment.expiresAt, resetAt + 2 * DAY + TTL_MS);
+    assert.equal(extended.environment.lastRedeployAt, state[0].lastRedeployAt);
+    assert.equal(extended.environment.status, state[0].status);
+    assert.equal(extended.environment.warnedAt, null);
   });
 
-  it("refuses manual reset or extend without explicit confirmation and matching revision", () => {
+  it("allows extending a paused environment without resuming it, and blocks paused push", () => {
+    const state = seeded();
+    const paused = setStatus(state, {
+      prNumber: 7,
+      status: "paused",
+      sha: "s1",
+      revision: REVISION,
+      now: NOW + 2 * DAY,
+    }).environments;
+    const at = NOW + 10 * DAY;
+
+    const extended = redeploy(paused, {
+      prNumber: 7,
+      sha: "s1",
+      revision: REVISION,
+      now: at,
+      trigger: "extend",
+    });
+    assert.equal(extended.extended, true);
+    assert.equal(extended.environment.status, "paused");
+    assert.equal(extended.environment.lastRedeployAt, paused[0].lastRedeployAt);
+    assert.equal(extended.environment.expiresAt, at + TTL_MS);
+
+    const push = redeploy(paused, {
+      prNumber: 7,
+      sha: "s2",
+      revision: REVISION,
+      now: at,
+      trigger: "push",
+    });
+    assert.equal(push.extended, false);
+    assert.equal(push.reason, "paused");
+    assert.deepEqual(push.environments, paused);
+  });
+
+  it("requires explicit confirmation only for reset and fails closed on stale sha or revision", () => {
     const state = seeded();
     const at = NOW + 10 * DAY;
     const base = { prNumber: 7, sha: "s1", revision: REVISION, now: at };
-    for (const trigger of ["reset", "extend"]) {
-      const unconfirmed = redeploy(state, { ...base, trigger });
-      assert.equal(unconfirmed.extended, false);
-      assert.equal(unconfirmed.reason, "confirmation-required");
-      assert.equal(unconfirmed.environment.expiresAt, NOW + TTL_MS);
-    }
-    for (const [overrides, reason] of [
-      [{ confirmed: true, revision: "" }, "missing-revision"],
-      [{ confirmed: true, revision: "0010_newer_schema" }, "stale-revision"],
-      [{ confirmed: true, sha: "" }, "missing-sha"],
-      [{ confirmed: true, sha: "wrong-sha" }, "stale-commit"],
-    ]) {
-      const result = redeploy(state, { ...base, trigger: "reset", ...overrides });
-      assert.equal(result.extended, false, reason);
-      assert.equal(result.reason, reason);
-      assert.equal(result.environment.expiresAt, NOW + TTL_MS);
+    const unconfirmed = redeploy(state, { ...base, trigger: "reset" });
+    assert.equal(unconfirmed.extended, false);
+    assert.equal(unconfirmed.reason, "confirmation-required");
+    assert.equal(unconfirmed.environment.expiresAt, NOW + TTL_MS);
+
+    for (const trigger of ["reset", "redeploy", "extend"]) {
+      for (const [overrides, reason] of [
+        [{ confirmed: true, revision: "" }, "missing-revision"],
+        [{ confirmed: true, revision: "0010_newer_schema" }, "stale-revision"],
+        [{ confirmed: true, sha: "" }, "missing-sha"],
+        [{ confirmed: true, sha: "wrong-sha" }, "stale-commit"],
+      ]) {
+        const result = redeploy(state, { ...base, trigger, ...overrides });
+        assert.equal(result.extended, false, `${trigger} ${reason}`);
+        assert.equal(result.reason, reason);
+        assert.equal(result.environment.expiresAt, NOW + TTL_MS);
+      }
     }
     const pushMissingSha = redeploy(state, {
       prNumber: 7,
@@ -631,23 +703,6 @@ describe("stale revision and migration safety", () => {
 });
 
 describe("verified cleanup and FIFO promotion", () => {
-  function queuedState() {
-    const third = fullState();
-    const fourth = allocate(third, {
-      prNumber: 4,
-      sha: "s4",
-      revision: REVISION,
-      now: NOW + 3000,
-    }).environments;
-    const fifth = allocate(fourth, {
-      prNumber: 5,
-      sha: "s5",
-      revision: REVISION,
-      now: NOW + 4000,
-    }).environments;
-    return fifth;
-  }
-
   it("does not release a slot without verified cleanup", () => {
     const state = queuedState();
     const pending = setStatus(state, {
@@ -727,7 +782,9 @@ describe("verified cleanup and FIFO promotion", () => {
     assert.equal(ineligible.reason, "ineligible");
     assert.equal(ineligible.environment, null);
     assert.deepEqual(
-      ineligible.environments.filter((item) => item.status === "queued").map((item) => item.prNumber),
+      ineligible.environments
+        .filter((item) => item.status === "queued")
+        .map((item) => item.prNumber),
       [4, 5],
     );
 
@@ -773,8 +830,22 @@ describe("verified cleanup and FIFO promotion", () => {
 
     const tied = [
       ...cleaned.filter((item) => item.prNumber !== 4 && item.prNumber !== 5),
-      env({ prNumber: 9, status: "queued", sha: "s9", createdAt: NOW, queuedAt: NOW + 3000, expiresAt: null }),
-      env({ prNumber: 4, status: "queued", sha: "s4", createdAt: NOW, queuedAt: NOW + 3000, expiresAt: null }),
+      env({
+        prNumber: 9,
+        status: "queued",
+        sha: "s9",
+        createdAt: NOW,
+        queuedAt: NOW + 3000,
+        expiresAt: null,
+      }),
+      env({
+        prNumber: 4,
+        status: "queued",
+        sha: "s4",
+        createdAt: NOW,
+        queuedAt: NOW + 3000,
+        expiresAt: null,
+      }),
     ];
     const promoted = promoteQueued(tied, { now: NOW + 10002, revision: REVISION, eligible: true });
     assert.equal(promoted.environment.prNumber, 4);
@@ -782,7 +853,13 @@ describe("verified cleanup and FIFO promotion", () => {
 
   it("fails closed on missing or stale sha and revision when confirming cleanup", () => {
     const state = queuedState();
-    const base = { prNumber: 1, now: NOW + 10000, cleanupVerified: true, revision: REVISION, sha: "s1" };
+    const base = {
+      prNumber: 1,
+      now: NOW + 10000,
+      cleanupVerified: true,
+      revision: REVISION,
+      sha: "s1",
+    };
     for (const [overrides, reason] of [
       [{ cleanupVerified: false }, "cleanup-not-verified"],
       [{ revision: "" }, "missing-revision"],
@@ -843,5 +920,204 @@ describe("verified cleanup and FIFO promotion", () => {
       assert.equal(result.reason, reason);
       assert.deepEqual(result.environments, state);
     }
+  });
+});
+
+describe("queue fairness and status bypass prevention", () => {
+  const OLD_REVISION = "0008_previous_schema";
+
+  function queuedNumbers(state) {
+    return state.filter((item) => item.status === "queued").map((item) => item.prNumber);
+  }
+
+  it("never lets a new allocation or reprovision jump ahead of an existing queue", () => {
+    const state = queuedState();
+    const cleaned = confirmCleanup(state, {
+      prNumber: 1,
+      sha: "s1",
+      revision: REVISION,
+      now: NOW + 5000,
+      cleanupVerified: true,
+    }).environments;
+    assert.equal(occupiesCapacity(cleaned.find((item) => item.prNumber === 1)), false);
+
+    const sixth = allocate(cleaned, {
+      prNumber: 6,
+      sha: "s6",
+      revision: REVISION,
+      now: NOW + 6000,
+    });
+    assert.equal(sixth.action, "queued");
+    assert.equal(sixth.environment.status, "queued");
+    assert.deepEqual(queuedNumbers(sixth.environments), [4, 5, 6]);
+
+    const repro = reprovision(sixth.environments, {
+      prNumber: 7,
+      sha: "s7",
+      revision: REVISION,
+      now: NOW + 7000,
+    });
+    assert.equal(repro.action, "queued");
+    assert.equal(repro.environment.status, "queued");
+    assert.deepEqual(queuedNumbers(repro.environments), [4, 5, 6, 7]);
+  });
+
+  it("blocks setStatus to queued and hasResources:false bypasses for resource owners", () => {
+    const state = fullState();
+    const toQueued = setStatus(state, {
+      prNumber: 1,
+      status: "queued",
+      sha: "s1",
+      revision: REVISION,
+      now: NOW + 1000,
+    });
+    assert.equal(toQueued.reason, "invalid-transition");
+    assert.equal(occupiesCapacity(toQueued.environments[0]), true);
+
+    const bypass = setStatus(state, {
+      prNumber: 1,
+      status: "failed",
+      hasResources: false,
+      sha: "s1",
+      revision: REVISION,
+      now: NOW + 1000,
+    });
+    assert.equal(bypass.reason, "cleanup-not-verified");
+    assert.equal(occupiesCapacity(bypass.environments[0]), true);
+
+    const badVerified = setStatus(state, {
+      prNumber: 1,
+      status: "failed",
+      hasResources: false,
+      cleanupVerified: true,
+      sha: "s1",
+      revision: REVISION,
+      now: NOW + 1000,
+    });
+    assert.equal(badVerified.reason, "invalid-transition");
+    assert.equal(occupiesCapacity(badVerified.environments[0]), true);
+  });
+
+  it("blocks promoting a non-occupying record to an occupying status above capacity or ahead of the queue", () => {
+    const failedResourceFree = env({
+      prNumber: 4,
+      status: "failed",
+      hasResources: false,
+      sha: "s4",
+      createdAt: NOW + 4,
+      expiresAt: null,
+    });
+    const aboveCapacity = setStatus([...fullState(), failedResourceFree], {
+      prNumber: 4,
+      status: "active",
+      sha: "s4",
+      revision: REVISION,
+      now: NOW + 1000,
+    });
+    assert.equal(aboveCapacity.reason, "at-capacity");
+    assert.equal(occupiesCapacity(aboveCapacity.environments[3]), false);
+
+    const freed = confirmCleanup(fullState(), {
+      prNumber: 1,
+      sha: "s1",
+      revision: REVISION,
+      now: NOW + 1000,
+      cleanupVerified: true,
+    }).environments;
+    const aheadOfQueue = [
+      ...freed,
+      failedResourceFree,
+      env({
+        prNumber: 5,
+        status: "queued",
+        sha: "s5",
+        createdAt: NOW + 5,
+        queuedAt: NOW + 5,
+        expiresAt: null,
+      }),
+    ];
+    const jump = setStatus(aheadOfQueue, {
+      prNumber: 4,
+      status: "active",
+      sha: "s4",
+      revision: REVISION,
+      now: NOW + 1001,
+    });
+    assert.equal(jump.reason, "queue-ahead");
+    assert.equal(occupiesCapacity(jump.environments.find((item) => item.prNumber === 4)), false);
+  });
+
+  it("preserves FIFO across verified cleanup, promotion and stale revision refresh", () => {
+    let state = fullState();
+    state = allocate(state, {
+      prNumber: 4,
+      sha: "s4",
+      revision: OLD_REVISION,
+      now: NOW + 3000,
+    }).environments;
+    state = allocate(state, {
+      prNumber: 5,
+      sha: "s5",
+      revision: REVISION,
+      now: NOW + 4000,
+    }).environments;
+    state = confirmCleanup(state, {
+      prNumber: 1,
+      sha: "s1",
+      revision: REVISION,
+      now: NOW + 5000,
+      cleanupVerified: true,
+    }).environments;
+    state = allocate(state, {
+      prNumber: 6,
+      sha: "s6",
+      revision: REVISION,
+      now: NOW + 6000,
+    }).environments;
+    assert.deepEqual(queuedNumbers(state), [4, 5, 6]);
+
+    const stale = promoteQueued(state, { now: NOW + 7000, revision: REVISION, eligible: true });
+    assert.equal(stale.action, "blocked");
+    assert.equal(stale.reason, "stale-revision");
+    assert.equal(stale.environment.prNumber, 4);
+
+    const refreshed = allocate(state, {
+      prNumber: 4,
+      sha: "s4b",
+      revision: REVISION,
+      now: NOW + 8000,
+    });
+    assert.equal(refreshed.action, "queued");
+    assert.equal(refreshed.environment.queuedAt, NOW + 3000);
+    assert.equal(refreshed.environment.revision, REVISION);
+    assert.deepEqual(queuedNumbers(refreshed.environments), [4, 5, 6]);
+
+    const first = promoteQueued(refreshed.environments, {
+      now: NOW + 9000,
+      revision: REVISION,
+      eligible: true,
+    });
+    assert.equal(first.action, "promote");
+    assert.equal(first.environment.prNumber, 4);
+
+    state = confirmCleanup(first.environments, {
+      prNumber: 2,
+      sha: "s2",
+      revision: REVISION,
+      now: NOW + 10000,
+      cleanupVerified: true,
+    }).environments;
+    const second = promoteQueued(state, { now: NOW + 10001, revision: REVISION, eligible: true });
+    assert.equal(second.environment.prNumber, 5);
+
+    state = confirmCleanup(second.environments, {
+      prNumber: 3,
+      sha: "s3",
+      revision: REVISION,
+      now: NOW + 11000,
+      cleanupVerified: true,
+    }).environments;
+    const third = promoteQueued(state, { now: NOW + 11001, revision: REVISION, eligible: true });
+    assert.equal(third.environment.prNumber, 6);
   });
 });

@@ -28,24 +28,32 @@
  *
  * Lifecycle flow (no evictions, ever):
  *   1. `allocate(state, { prNumber, sha, revision, now })` on eligibility.
- *      Creates when below MAX_PREVIEWS; otherwise appends a "queued" record
- *      in FIFO order (repeated requests keep the original `queuedAt`).
+ *      Creates only when below MAX_PREVIEWS and no PR is waiting; otherwise
+ *      appends a "queued" record in FIFO order (repeated requests keep the
+ *      original `queuedAt`, and a queued PR may refresh its sha/revision).
+ *      `reprovision` follows the same queue rule after verified teardown.
  *   2. `warnDue(state, now)` and `expireDue(state, now)` on a scheduled tick.
  *      Warns once 48 hours before expiry; at 14 days flags "pending-cleanup"
  *      and returns `due` for teardown — never auto-destroys or frees a slot.
  *   3. After the caller verifies D1/R2 teardown, `confirmCleanup(state, {
  *      prNumber, sha, revision, now, cleanupVerified: true })` marks the
  *      record "destroyed" and releases the slot. `setStatus` to "destroyed"
- *      also requires `cleanupVerified: true` for resource-owning records.
+ *      also requires `cleanupVerified: true` for resource-owning records;
+ *      `setStatus` cannot queue a live record, clear `hasResources` without
+ *      verified cleanup, or promote a non-occupying record above capacity or
+ *      ahead of waiting PRs.
  *   4. `promoteQueued(state, { now, revision, eligible })` rechecks eligibility
  *      of the oldest queued PR (boolean or predicate; defaults to false) and
  *      promotes only when a slot is free and the revision matches.
  *   5. `setStatus` handles activate/pause/resume/fail; it never extends TTL.
- *      `redeploy` extends the 14-day TTL only on a new-SHA "push" or a manual
- *      "reset"/"extend" with `confirmed: true`. Missing or stale sha/revision
- *      fail closed on all updates. On a migration revision change, tear down
- *      the old environment via `confirmCleanup` and then `reprovision` or
- *      `allocate` at the current revision.
+ *      `redeploy` extends the 14-day TTL on a new-SHA "push" (never on a
+ *      paused environment), a same-SHA manual "redeploy", a non-destructive
+ *      "extend" (leaves status and lastRedeployAt unchanged, works when
+ *      paused), or a destructive "reset" requiring `confirmed: true`.
+ *      Missing or stale sha/revision fail closed on all updates. On a
+ *      migration revision change, tear down the old environment via
+ *      `confirmCleanup` and then `reprovision` or `allocate` at the current
+ *      revision.
  */
 
 export const OWNER_REPO = "satryaputra/notable";
@@ -140,26 +148,33 @@ function atCapacity(environments) {
   return environments.filter(occupiesCapacity).length >= MAX_PREVIEWS;
 }
 
+function hasQueued(environments) {
+  return environments.some((env) => env.status === "queued");
+}
+
 /**
- * Request a slot for a PR. Creates immediately when capacity is available;
- * otherwise joins the FIFO queue without ever evicting another PR. Idempotent
- * for an existing live or queued PR.
+ * Request a slot for a PR. Creates immediately only when capacity is available
+ * and no PR is waiting; otherwise joins the FIFO queue without ever evicting
+ * another PR. Idempotent for an existing live or queued PR; a queued PR may
+ * refresh its sha/revision without losing its queue position.
  */
 export function allocate(environments = [], { prNumber, sha, revision, now } = {}) {
   const state = [...environments];
   if (!hasRevision(revision)) {
-    return { environments: state, environment: null, action: "blocked", reason: "missing-revision" };
+    return {
+      environments: state,
+      environment: null,
+      action: "blocked",
+      reason: "missing-revision",
+    };
   }
   if (!hasSha(sha)) {
     return { environments: state, environment: null, action: "blocked", reason: "missing-sha" };
   }
   const existing = findLive(state, prNumber);
   if (existing) {
-    if (isStaleRevision(existing, revision)) {
-      return { environments: state, environment: existing, action: "blocked", reason: "stale-revision" };
-    }
     if (existing.status === "queued") {
-      const environment = { ...existing, sha };
+      const environment = { ...existing, sha, revision };
       return {
         environments: state.map((env) => (env === existing ? environment : env)),
         environment,
@@ -167,8 +182,21 @@ export function allocate(environments = [], { prNumber, sha, revision, now } = {
         reason: "already-queued",
       };
     }
+    if (isStaleRevision(existing, revision)) {
+      return {
+        environments: state,
+        environment: existing,
+        action: "blocked",
+        reason: "stale-revision",
+      };
+    }
     if (isStaleCommit(existing, sha)) {
-      return { environments: state, environment: existing, action: "blocked", reason: "stale-commit" };
+      return {
+        environments: state,
+        environment: existing,
+        action: "blocked",
+        reason: "stale-commit",
+      };
     }
     return {
       environments: state,
@@ -177,9 +205,10 @@ export function allocate(environments = [], { prNumber, sha, revision, now } = {
       reason: "already-allocated",
     };
   }
-  const environment = atCapacity(state)
-    ? queuedEnvironment({ prNumber, sha, revision, now })
-    : freshEnvironment({ prNumber, sha, revision, now });
+  const environment =
+    atCapacity(state) || hasQueued(state)
+      ? queuedEnvironment({ prNumber, sha, revision, now })
+      : freshEnvironment({ prNumber, sha, revision, now });
   return {
     environments: sorted([...state, environment]),
     environment,
@@ -189,7 +218,8 @@ export function allocate(environments = [], { prNumber, sha, revision, now } = {
 
 /**
  * Replace a stale or failed environment at the current migration revision.
- * Requires verified teardown of the old environment before provisioning.
+ * Requires verified teardown of the old environment first, and never jumps
+ * ahead of an existing FIFO queue.
  */
 export function reprovision(environments = [], { prNumber, sha, revision, now } = {}) {
   const state = [...environments];
@@ -221,27 +251,22 @@ export function reprovision(environments = [], { prNumber, sha, revision, now } 
       reason: "cleanup-required",
     };
   }
-  if (atCapacity(state)) {
-    return {
-      environments: state,
-      environment: null,
-      replaced: null,
-      action: "blocked",
-      reason: "at-capacity",
-    };
-  }
-  const environment = freshEnvironment({ prNumber, sha, revision, now });
+  const allocated = allocate(state, { prNumber, sha, revision, now });
   return {
-    environments: sorted([...state, environment]),
-    environment,
+    ...allocated,
     replaced: null,
-    action: "reprovision",
+    action: allocated.action === "create" ? "reprovision" : allocated.action,
   };
 }
 
+const REDEPLOY_TRIGGERS = new Set(["push", "redeploy", "extend", "reset"]);
+const LIVE_STATUSES = new Set(["provisioning", "active", "paused"]);
+
 /**
- * Redeploy on an active push (new SHA) or manual reset. These are the only
- * events that extend the 14-day TTL; warnings and status changes never do.
+ * Refresh the 14-day TTL on an active push (new SHA) or a manual `redeploy`,
+ * `extend`, or `reset`. `extend` is non-destructive: it leaves status and
+ * lastRedeployAt untouched, including for a paused environment. Only `reset`
+ * requires `confirmed: true`. A push on a paused environment never resumes it.
  */
 export function redeploy(
   environments = [],
@@ -253,15 +278,25 @@ export function redeploy(
     return { environments: state, environment: null, extended: false, reason: "not-found" };
   }
   if (!hasRevision(revision)) {
-    return { environments: state, environment: existing, extended: false, reason: "missing-revision" };
+    return {
+      environments: state,
+      environment: existing,
+      extended: false,
+      reason: "missing-revision",
+    };
   }
   if (isStaleRevision(existing, revision)) {
-    return { environments: state, environment: existing, extended: false, reason: "stale-revision" };
+    return {
+      environments: state,
+      environment: existing,
+      extended: false,
+      reason: "stale-revision",
+    };
   }
   if (!hasSha(sha)) {
     return { environments: state, environment: existing, extended: false, reason: "missing-sha" };
   }
-  if (trigger !== "push" && trigger !== "reset" && trigger !== "extend") {
+  if (!REDEPLOY_TRIGGERS.has(trigger)) {
     return {
       environments: state,
       environment: existing,
@@ -269,8 +304,16 @@ export function redeploy(
       reason: "no-redeploy-trigger",
     };
   }
-  if (!ACTIVE_STATUSES.has(existing.status)) {
-    return { environments: state, environment: existing, extended: false, reason: "invalid-status" };
+  if (!LIVE_STATUSES.has(existing.status)) {
+    return {
+      environments: state,
+      environment: existing,
+      extended: false,
+      reason: "invalid-status",
+    };
+  }
+  if (trigger === "push" && existing.status === "paused") {
+    return { environments: state, environment: existing, extended: false, reason: "paused" };
   }
   if (trigger === "push" && sha === existing.sha) {
     return {
@@ -283,7 +326,7 @@ export function redeploy(
   if (trigger !== "push" && isStaleCommit(existing, sha)) {
     return { environments: state, environment: existing, extended: false, reason: "stale-commit" };
   }
-  if ((trigger === "reset" || trigger === "extend") && confirmed !== true) {
+  if (trigger === "reset" && confirmed !== true) {
     return {
       environments: state,
       environment: existing,
@@ -295,8 +338,11 @@ export function redeploy(
     ...existing,
     sha,
     revision,
-    status: "provisioning",
-    lastRedeployAt: now,
+    status:
+      trigger === "extend" || (existing.status === "paused" && trigger !== "reset")
+        ? existing.status
+        : "provisioning",
+    lastRedeployAt: trigger === "extend" ? existing.lastRedeployAt : now,
     expiresAt: now + TTL_MS,
     warnedAt: null,
   };
@@ -317,12 +363,13 @@ const STATUSES = new Set([
   "pending-cleanup",
   "destroyed",
 ]);
-const ACTIVE_STATUSES = new Set(["provisioning", "active", "paused"]);
 
 /**
  * Transition status without touching the TTL clock. Updates fail closed on a
- * missing or mismatched sha/revision. Destroying a resource-owning environment
- * requires `cleanupVerified: true` so a slot is only released after teardown.
+ * missing or mismatched sha/revision. Queue admission is only via `allocate`;
+ * destroying a resource-owning environment requires `cleanupVerified: true`,
+ * `hasResources: false` cannot bypass that check, and no non-occupying record
+ * can become occupying above capacity or ahead of the queue.
  */
 export function setStatus(
   environments = [],
@@ -348,6 +395,15 @@ export function setStatus(
   if (isStaleCommit(existing, sha)) {
     return { environments: state, environment: existing, reason: "stale-commit" };
   }
+  if (status === "queued") {
+    return { environments: state, environment: existing, reason: "invalid-transition" };
+  }
+  if (hasResources === false && cleanupVerified !== true) {
+    return { environments: state, environment: existing, reason: "cleanup-not-verified" };
+  }
+  if (hasResources === false && status !== "destroyed") {
+    return { environments: state, environment: existing, reason: "invalid-transition" };
+  }
   if (existing.status === "queued" && status !== "destroyed") {
     return { environments: state, environment: existing, reason: "not-admitted" };
   }
@@ -357,15 +413,25 @@ export function setStatus(
   if (status === "destroyed" && existing.status !== "queued" && cleanupVerified !== true) {
     return { environments: state, environment: existing, reason: "cleanup-not-verified" };
   }
+  const nextHasResources =
+    status === "destroyed"
+      ? false
+      : status === "failed"
+        ? hasResources === undefined
+          ? existing.hasResources !== false
+          : hasResources !== false
+        : true;
+  const candidate = { ...existing, status, hasResources: nextHasResources };
+  if (!occupiesCapacity(existing) && occupiesCapacity(candidate)) {
+    if (atCapacity(state)) {
+      return { environments: state, environment: existing, reason: "at-capacity" };
+    }
+    if (hasQueued(state)) {
+      return { environments: state, environment: existing, reason: "queue-ahead" };
+    }
+  }
   const environment = {
-    ...existing,
-    status,
-    hasResources:
-      status === "queued" || status === "destroyed"
-        ? false
-        : status === "failed"
-          ? hasResources !== false
-          : true,
+    ...candidate,
     ...(status === "destroyed" ? { cleanupVerifiedAt: now } : {}),
   };
   return {
@@ -404,7 +470,12 @@ export function confirmCleanup(environments = [], input = {}) {
 export function promoteQueued(environments = [], { now, revision, eligible = false } = {}) {
   const state = [...environments];
   if (!hasRevision(revision)) {
-    return { environments: state, environment: null, action: "blocked", reason: "missing-revision" };
+    return {
+      environments: state,
+      environment: null,
+      action: "blocked",
+      reason: "missing-revision",
+    };
   }
   if (atCapacity(state)) {
     return { environments: state, environment: null, action: "blocked", reason: "at-capacity" };
@@ -418,7 +489,12 @@ export function promoteQueued(environments = [], { now, revision, eligible = fal
     return { environments: state, environment: null, action: "blocked", reason: "ineligible" };
   }
   if (isStaleRevision(oldest, revision)) {
-    return { environments: state, environment: oldest, action: "blocked", reason: "stale-revision" };
+    return {
+      environments: state,
+      environment: oldest,
+      action: "blocked",
+      reason: "stale-revision",
+    };
   }
   const environment = {
     ...oldest,
@@ -445,7 +521,7 @@ export function warnDue(environments = [], now) {
   const due = [];
   const next = environments.map((env) => {
     if (
-      !ACTIVE_STATUSES.has(env.status) ||
+      !LIVE_STATUSES.has(env.status) ||
       env.warnedAt != null ||
       env.expiresAt <= now ||
       env.expiresAt - now > WARN_MS
@@ -467,7 +543,7 @@ export function warnDue(environments = [], now) {
 export function expireDue(environments = [], now) {
   const due = [];
   const next = environments.map((env) => {
-    if (!ACTIVE_STATUSES.has(env.status) || env.expiresAt > now) return env;
+    if (!LIVE_STATUSES.has(env.status) || env.expiresAt > now) return env;
     due.push({ prNumber: env.prNumber, sha: env.sha, expiresAt: env.expiresAt });
     return { ...env, status: "pending-cleanup" };
   });
