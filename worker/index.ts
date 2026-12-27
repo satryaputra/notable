@@ -256,7 +256,11 @@ export default {
           ]);
           if (timer) clearTimeout(timer);
           if (!profile) return hostedPublicHtml(req, env, renderGuestShellHtml({ origin, view }));
-          return hostedPublicHtml(req, env, renderPublicProfileHtml({ profile, origin, view }));
+          return hostedPublicHtml(
+            req,
+            env,
+            renderPublicProfileHtml({ profile, origin, view, isRoot: true }),
+          );
         }
         const profile = await loadPublicProfile(env, publicPath.username);
         if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);

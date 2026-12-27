@@ -352,6 +352,8 @@ describe("hosted public profile landing (T13)", () => {
     const namedCanonical = canonical.exec(named.body)?.[1] ?? canonical.exec(named.body)?.[2];
     expect(homeCanonical).toBe(`${origin}/satryaputra`);
     expect(namedCanonical).toBe(homeCanonical);
+    expect(home.body).toContain('id="ssr-profile"');
+    expect(named.body).not.toContain('id="ssr-profile"');
   });
 
   it("keeps application routes and self-hosted Home outside the public profile", async () => {

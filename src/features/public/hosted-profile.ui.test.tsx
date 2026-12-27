@@ -689,6 +689,7 @@ describe("hosted public profile UI", () => {
     );
     await waitForText("satryaputra's public files");
     expect(document.getElementById("ssr-landing")).toBeNull();
+    expect(document.getElementById("ssr-profile")).toBeNull();
     expect(container.textContent).toContain("Your engineering tools,");
     expect(container.textContent).toContain("SSR receipt");
     expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/public")).toBe(false);

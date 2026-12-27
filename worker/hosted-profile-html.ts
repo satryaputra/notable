@@ -420,6 +420,8 @@ export function renderPublicProfileHtml(opts: {
   origin: string;
   view: PublicProfileView;
   now?: number;
+  /** Only the hosted root seeds React's query cache; named pages stay SSR-only. */
+  isRoot?: boolean;
 }): string {
   const now = opts.now ?? Date.now();
   const title = `${opts.profile.username} · Notable`;
@@ -445,7 +447,7 @@ ${footer()}`;
     canonical,
     origin: opts.origin,
     body,
-    bootstrap: opts.profile.canonicalPath === "/" ? publicProfileBootstrap(opts.profile) : "",
+    bootstrap: opts.isRoot ? publicProfileBootstrap(opts.profile) : "",
   });
 }
 

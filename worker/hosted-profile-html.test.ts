@@ -50,13 +50,13 @@ describe("server-rendered hosted landing handoff", () => {
     expect(boot.indexOf('id="ssr-landing"')).toBeLessThan(boot.indexOf('id="root"'));
   });
 
-  it("boots only escaped public fields for React and aligns the SSR breakpoint", () => {
+  it("boots only escaped public fields for React on the root and aligns the SSR breakpoint", () => {
     const html = renderPublicProfileHtml({
       profile: {
         username: "satryaputra",
         githubId: "9302",
         avatarUrl: "https://avatars.githubusercontent.test/u/9302",
-        canonicalPath: "/",
+        canonicalPath: "/satryaputra",
         items: [
           {
             type: "file",
@@ -74,6 +74,7 @@ describe("server-rendered hosted landing handoff", () => {
       },
       origin: "https://notable.example",
       view: "grid",
+      isRoot: true,
     });
     const match = /<script type="application\/json" id="ssr-profile">([\s\S]*?)<\/script>/.exec(
       html,
@@ -86,17 +87,20 @@ describe("server-rendered hosted landing handoff", () => {
     expect(match?.[1]).not.toContain("thumbUpdatedAt");
     expect(html).toContain("@media (max-width:767px)");
     expect(html).toContain("main.wrap{padding-top:14px}");
+    // Same /username canonicalPath as the root: only the root gets the bootstrap.
     const named = renderPublicProfileHtml({
       profile: {
-        username: "alice-notes",
-        githubId: "2001",
-        avatarUrl: "https://avatars.githubusercontent.test/u/2001",
-        canonicalPath: "/alice-notes",
+        username: "satryaputra",
+        githubId: "9302",
+        avatarUrl: "https://avatars.githubusercontent.test/u/9302",
+        canonicalPath: "/satryaputra",
         items: [],
       },
       origin: "https://notable.example",
       view: "grid",
     });
+    expect(html).toContain('rel="canonical" href="https://notable.example/satryaputra"');
+    expect(named).toContain('rel="canonical" href="https://notable.example/satryaputra"');
     expect(named).not.toContain('id="ssr-profile"');
   });
 

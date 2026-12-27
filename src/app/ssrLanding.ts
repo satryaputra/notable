@@ -10,6 +10,7 @@ export function hasSsrLanding(): boolean {
 export function clearSsrLanding(): void {
   if (typeof document === "undefined") return;
   document.getElementById("ssr-landing")?.remove();
+  document.getElementById("ssr-profile")?.remove();
   // The inline SSR bootstrap sets .light for stored-light preference;
   // ThemeProvider only toggles .dark, so drop .light at handoff.
   document.documentElement.classList.remove("light");
