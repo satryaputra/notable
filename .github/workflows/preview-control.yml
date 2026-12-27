@@ -1,0 +1,71 @@
+name: Manage private previews
+
+on:
+  workflow_run:
+    workflows: ["Preview build (unprivileged)"]
+    types: [completed]
+  pull_request_target:
+    types: [closed, converted_to_draft]
+    branches: [main]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        required: true
+        options: [sync, pause, resume, extend, redeploy, reset, destroy]
+      pr:
+        description: PR number for a management action
+        type: string
+      confirm:
+        description: Enter pr-N for reset or destroy
+        type: string
+
+permissions:
+  actions: read
+  checks: read
+  statuses: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: notable-preview-control
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: github.repository == 'satryaputra/notable' && github.ref == 'refs/heads/main' && vars.PREVIEW_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: preview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.26.0
+          standalone: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Reconcile all preview slots from trusted main
+        run: node scripts/preview/automation.mjs
+        env:
+          PREVIEW_ENABLED: ${{ vars.PREVIEW_ENABLED }}
+          PREVIEW_ACTION: ${{ inputs.action }}
+          PREVIEW_PR: ${{ inputs.pr }}
+          PREVIEW_CONFIRM: ${{ inputs.confirm }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PREVIEW_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
+          CLERK_ISSUER: ${{ secrets.PREVIEW_CLERK_ISSUER }}
+          CLERK_SECRET_KEY: ${{ secrets.PREVIEW_CLERK_SECRET_KEY }}
+          CLERK_PUBLISHABLE_KEY: ${{ secrets.PREVIEW_CLERK_PUBLISHABLE_KEY }}
+          CLERK_JWT_KEY: ${{ secrets.PREVIEW_CLERK_JWT_KEY }}
+          OWNER_GITHUB_ID: ${{ secrets.PREVIEW_OWNER_GITHUB_ID }}
+          CLERK_USER_ID: ${{ secrets.PREVIEW_CLERK_USER_ID }}
+          SESSION_SECRET: ${{ secrets.PREVIEW_SESSION_SECRET }}
