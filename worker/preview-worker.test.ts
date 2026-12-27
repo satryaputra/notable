@@ -184,7 +184,10 @@ describe("preview Worker response isolation", () => {
       ctx,
     );
     const html = await response.text();
-    expect(html).toContain("<title>[PR #42] Unavailable · Notable</title>");
+    expect(response.status).toBe(200);
+    expect(html).toContain(
+      "<title>[PR #42] Notable · Your engineering tools, in one workspace</title>",
+    );
     expect((html.match(/data-preview-badge="true"/g) ?? []).length).toBe(1);
     expect(html).toContain('data-preview-source="worker"');
     expect(html).toContain("Preview · PR #42 · 517d1d6");

@@ -9,7 +9,7 @@
 //
 // Route definitions and individual pages live in `./routes`.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { NotableSplash } from "@/components/NotableLogo";
@@ -21,6 +21,7 @@ import {
   safeInternalPath,
 } from "@/lib/hosted-navigation";
 import { AppRoutes } from "./routes";
+import { clearSsrLanding, hasSsrLanding } from "./ssrLanding";
 
 const PUBLIC_PATHS = ["/login", "/onboarding", "/account-recovery"] as const;
 const PUBLIC_PREFIXES = ["/share/", "/invite/", "/login/"] as const;
@@ -56,16 +57,24 @@ export default function App() {
 
   // First boot only: render the splash while config, hosted Clerk, and the
   // first session probe are in flight. Public visitor routes stay mounted so
-  // share links remain usable even when workspace auth is not ready.
+  // share links and the hosted landing page remain usable even when workspace
+  // auth is not ready.
   const bootedRef = useRef(false);
   if (sessionReady && !me.isPending) bootedRef.current = true;
-  // The hosted root doubles as an OAuth return destination. Do not mount
-  // the public profile for even one frame before resolving the session.
   const hostedRoot = config.data?.mode === "hosted" && location.pathname === "/";
-  if (hostedRoot && (!sessionReady || me.isPending)) return <NotableSplash />;
-  if (!visitor && (!sessionReady || (me.isPending && !bootedRef.current))) {
-    return <NotableSplash />;
-  }
+  // Worker session hints serve the SPA shell (no SSR landing) on OAuth returns.
+  // Those boots keep the original splash until membership resolves, so an
+  // incomplete member never sees a landing or "Try free" before onboarding.
+  // Guest SSR boots keep their server-rendered landing until React has data.
+  const ssrBoot = useRef(hasSsrLanding());
+  const splash =
+    (hostedRoot && !ssrBoot.current && !bootedRef.current) ||
+    (!hostedRoot && !visitor && (!sessionReady || (me.isPending && !bootedRef.current)));
+
+  useLayoutEffect(() => {
+    if (!splash && !hostedRoot) clearSsrLanding();
+  }, [hostedRoot, splash]);
+  if (splash) return ssrBoot.current ? null : <NotableSplash />;
 
   if (
     config.data?.mode === "hosted" &&

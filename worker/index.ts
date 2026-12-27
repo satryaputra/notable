@@ -15,6 +15,7 @@ import { hostedPublicPath, loadPublicProfile, parseProfileView } from "./hosted-
 import {
   injectSpaBoot,
   publicHtmlResponse,
+  renderGuestShellHtml,
   renderPublicProfileHtml,
   renderUnavailableHtml,
 } from "./hosted-profile-html";
@@ -273,17 +274,30 @@ export default {
               html: hostedPublicHtml,
             });
           }
+          const view = parseProfileView(url.searchParams.get("view"));
+          // The hosted root must never block the hero on profile data. Give the
+          // owner lookup a short budget and fall back to the stable guest shell
+          // (hero + SEO links + accessible placeholder) on slow or missing data.
+          if (publicPath.username === null) {
+            const load = loadPublicProfile(env, null).catch(() => null);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const profile = await Promise.race([
+              load,
+              new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), 250);
+              }),
+            ]);
+            if (timer) clearTimeout(timer);
+            if (!profile) return hostedPublicHtml(req, env, renderGuestShellHtml({ origin, view }));
+            return hostedPublicHtml(
+              req,
+              env,
+              renderPublicProfileHtml({ profile, origin, view, isRoot: true }),
+            );
+          }
           const profile = await loadPublicProfile(env, publicPath.username);
           if (!profile) return hostedPublicHtml(req, env, renderUnavailableHtml(origin), 404);
-          return hostedPublicHtml(
-            req,
-            env,
-            renderPublicProfileHtml({
-              profile,
-              origin,
-              view: parseProfileView(url.searchParams.get("view")),
-            }),
-          );
+          return hostedPublicHtml(req, env, renderPublicProfileHtml({ profile, origin, view }));
         }
       }
 

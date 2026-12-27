@@ -234,6 +234,87 @@ describe("hosted GitHub login UI", () => {
     );
   });
 
+  it("shows the GitHub logo in the button and ends at the button when registration is closed", async () => {
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+    );
+    await waitForText("Continue with GitHub");
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Continue with GitHub"),
+    );
+    expect(button?.querySelector('svg[data-testid="github-logo"]')).toBeTruthy();
+    expect(container.querySelectorAll("button")).toHaveLength(1);
+    expect(container.querySelector('a[href="/account-recovery"]')).toBeNull();
+    expect(container.textContent).not.toContain("Recover an account pending deletion");
+    expect(container.textContent).not.toContain("Registration is closed. Connected accounts");
+    expect(container.textContent).not.toContain("New GitHub accounts can join");
+  });
+
+  it("ends at the button with the GitHub logo when registration is open", async () => {
+    fetchMock.mockImplementation(async () =>
+      json({
+        mode: "hosted",
+        hostedDomain: "localhost:5113",
+        registrationEnabled: true,
+        clerkPublishableKey: "pk_test_ui_fixture",
+      }),
+    );
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+    );
+    await waitForText("Continue with GitHub");
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Continue with GitHub"),
+    );
+    expect(button?.querySelector('svg[data-testid="github-logo"]')).toBeTruthy();
+    expect(container.querySelectorAll("button")).toHaveLength(1);
+    expect(container.textContent).not.toContain(
+      "New GitHub accounts can join and choose a username",
+    );
+    expect(container.textContent).not.toContain("Registration is closed. Connected accounts");
+    expect(container.querySelector('a[href="/account-recovery"]')).toBeNull();
+  });
+
+  it("keeps loading feedback and error messages while starting GitHub sign-in", async () => {
+    let rejectSignIn!: (reason: Error) => void;
+    authenticateWithRedirect.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectSignIn = reject;
+        }),
+    );
+    await render(
+      <ClerkHostedProvider publishableKey="pk_test_ui_fixture">
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </ClerkHostedProvider>,
+    );
+    await waitForText("Continue with GitHub");
+    const button = [...container.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Continue with GitHub"),
+    );
+    await act(async () => {
+      button?.click();
+    });
+    await waitForText("Continuing…");
+    expect(button?.disabled).toBe(true);
+    await act(async () => {
+      rejectSignIn(new Error("github unavailable"));
+    });
+    await waitForText("github unavailable");
+    expect(button?.disabled).toBe(false);
+    expect(button?.querySelector('svg[data-testid="github-logo"]')).toBeTruthy();
+  });
+
   it("returns a signed-in linked member to /dashboard or a safe internal destination", async () => {
     clerkAuth.isSignedIn = true;
     clerkAuth.userId = "user_alice";
@@ -679,6 +760,31 @@ describe("hosted auth boot and public routes", () => {
     );
     await waitForText("Welcome back");
     expect(container.textContent).not.toContain("Returning from GitHub");
+  });
+
+  it("keeps the direct /account-recovery route available", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/config")) {
+        return json({
+          mode: "hosted",
+          hostedDomain: "localhost:5113",
+          registrationEnabled: false,
+          clerkPublishableKey: "pk_test_ui_fixture",
+        });
+      }
+      if (url.includes("/api/me")) return json({ error: "not authenticated" }, 401);
+      return json({ error: "unexpected" }, 500);
+    });
+
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/account-recovery",
+    );
+    await waitForText("Recover account");
+    await waitForText("Sign in with GitHub");
   });
 });
 

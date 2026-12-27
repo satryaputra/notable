@@ -135,7 +135,7 @@ export function previewBadgeHtml(prNumber: number, sha: string): string | null {
 
 function isNotableDocumentHtml(html: string): boolean {
   return (
-    /<title[^>]*>[\s\S]*?Notable<\/title>/i.test(html) &&
+    /<title[^>]*>(?:Notable · [^<]+|[^<]*Notable)<\/title>/i.test(html) &&
     /<link[^>]+rel=["']icon["'][^>]*href=["']\/favicon\.svg["']/i.test(html)
   );
 }

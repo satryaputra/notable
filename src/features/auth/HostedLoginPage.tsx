@@ -3,10 +3,10 @@ import { useSignIn } from "@clerk/react/legacy";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { GitHubLogo } from "@/components/icons/GitHubLogo";
 import { Button } from "@/components/ui/button";
 import { useMe } from "@/data/auth";
-import { usePublicConfig } from "@/data/config";
 import { AuthShell } from "@/features/auth/AuthShell";
 import { ApiError } from "@/lib/api/client";
 import { errorMessage } from "@/lib/errors";
@@ -17,7 +17,6 @@ export function HostedLoginPage() {
   const { isLoaded: signInLoaded, signIn } = useSignIn();
   const clerk = useClerk();
   const me = useMe();
-  const config = usePublicConfig();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = safeInternalPath(params.get("next"), "hosted");
@@ -99,17 +98,7 @@ export function HostedLoginPage() {
   }
 
   return (
-    <AuthShell
-      title="Sign in"
-      description="Continue with GitHub to open your Notable workspace."
-      footer={
-        <p>
-          {config.data?.registrationEnabled
-            ? "New GitHub accounts can join and choose a username."
-            : "Registration is closed. Connected accounts can still sign in."}
-        </p>
-      }
-    >
+    <AuthShell title="Sign in" description="Continue with GitHub to open your Notable workspace.">
       <div className="flex flex-col gap-4">
         {err ? (
           <p role="alert" className="text-sm text-destructive">
@@ -126,6 +115,7 @@ export function HostedLoginPage() {
           {busy ? (
             <HugeiconsIcon icon={Loading03Icon} strokeWidth={2} className="animate-spin" />
           ) : null}
+          <GitHubLogo className="size-[18px]" />
           {busy ? "Continuing…" : "Continue with GitHub"}
         </Button>
         {isSignedIn ? (
@@ -138,12 +128,6 @@ export function HostedLoginPage() {
             {signOutFailed ? "Retry sign out" : "Use a different GitHub account"}
           </Button>
         ) : null}
-        <Link
-          to="/account-recovery"
-          className="text-center text-sm text-primary underline underline-offset-4"
-        >
-          Recover an account pending deletion
-        </Link>
       </div>
     </AuthShell>
   );

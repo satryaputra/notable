@@ -14,6 +14,7 @@ import { NotableSplash } from "@/components/NotableLogo";
 import { usePublicConfig } from "@/data/config";
 import { keys } from "@/lib/api/query-keys";
 import { isPublicVisitorPath } from "@/lib/hosted-navigation";
+import { hasSsrLanding } from "./ssrLanding";
 
 const HostedSessionActions = createContext<{ signOut: () => Promise<void> }>({
   signOut: async () => undefined,
@@ -68,6 +69,8 @@ function ClerkAccountBoundary({ children }: { children: ReactNode }) {
   }, [identity, isLoaded, qc]);
 
   if ((!isLoaded && !visitor) || identityChanged) {
+    // Never paint a second splash on top of the server-rendered landing.
+    if (hasSsrLanding()) return null;
     return (
       <HostedClerkReadyContext.Provider value={isLoaded}>
         <HostedSessionActions.Provider value={actions}>

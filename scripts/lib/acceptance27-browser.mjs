@@ -488,7 +488,8 @@ export async function creatorJourney(base, fx, fixture, opts) {
       controlsPage.getByRole("menuitem", { name: "View public profile" }).click(),
     ]);
     await profilePreview.waitForLoadState("domcontentloaded");
-    await profilePreview.getByRole("link", { name: "Edit profile layout" }).waitFor();
+    const editLayout = profilePreview.getByRole("link", { name: "Edit layout" });
+    await editLayout.waitFor();
     check(
       "creator opens the public profile preview in a new tab",
       new URL(profilePreview.url()).pathname === `/${fx.alice.username}`,
@@ -555,18 +556,23 @@ export async function creatorJourney(base, fx, fixture, opts) {
       JSON.stringify({ gridOrder, listOrder }),
     );
     await profilePreview.getByRole("button", { name: "Grid view" }).click();
-    await profilePreview.getByRole("link", { name: "Edit profile layout" }).click();
-    await profilePreview.waitForURL("**/files/public");
+    // A reload can render the public collection before the owner session resolves.
+    await editLayout.waitFor();
+    await profilePreview.getByRole("button", { name: "List view" }).focus();
+    await profilePreview.keyboard.press("Tab");
     check(
-      "Edit profile layout returns to the Public tab",
-      profilePreview.url().endsWith("/files/public"),
+      "Edit layout receives keyboard focus after the view controls",
+      await editLayout.evaluate((link) => link.matches(":focus-visible")),
     );
+    await profilePreview.keyboard.press("Enter");
+    await profilePreview.waitForURL("**/files/public");
+    check("Edit layout returns to the Public tab", profilePreview.url().endsWith("/files/public"));
 
     await guest.goto(`${base}/${fx.alice.username}`);
     await guest.getByRole("heading", { name: `${fx.alice.username}'s public files` }).waitFor();
     check(
       "visitor cannot see creator-only profile layout controls",
-      (await guest.getByRole("link", { name: "Edit profile layout" }).count()) === 0,
+      (await guest.getByRole("link", { name: "Edit layout" }).count()) === 0,
     );
 
     await openShareDialog(creator);
