@@ -85,7 +85,20 @@ describe("server-rendered hosted landing handoff", () => {
     expect(match?.[1]).not.toContain("githubId");
     expect(match?.[1]).not.toContain("hasThumb");
     expect(match?.[1]).not.toContain("thumbUpdatedAt");
-    expect(html).toContain("@media (max-width:767px)");
+    expect(html).toContain("@media (max-width:767px){");
+    expect(html).toContain("header.top{height:64px}");
+    expect(html).toContain("@media (min-width:1024px){");
+    expect(html).toContain(".banner{flex-direction:row;height:286px}");
+    expect(html).toContain(".banner p{font-size:16px;line-height:25px}");
+    expect(html).toContain(
+      ".diagram{width:492px;border-left:1px solid var(--border);border-top:0;padding:24px}",
+    );
+    expect(html).toContain(".banner p br{display:none}");
+    expect(html).toContain("@media (min-width:640px){");
+    expect(html).toContain(".btn{height:36px}");
+    expect(html).toContain(".banner p br{display:inline}");
+    expect(html).toContain("together.<br/> Use Notable");
+    expect(html).toMatch(/\.btn\{[^}]*height:40px/);
     expect(html).toContain("main.wrap{padding-top:14px}");
     // Same /username canonicalPath as the root: only the root gets the bootstrap.
     const named = renderPublicProfileHtml({

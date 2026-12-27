@@ -127,7 +127,7 @@ function ArchitectureDiagram() {
   return (
     <div
       id="architecture"
-      className="relative flex items-center justify-center border-t border-border bg-sidebar px-4 py-6 md:h-[286px] md:w-[492px] md:border-t-0 md:border-l md:px-6"
+      className="relative flex items-center justify-center border-t border-border bg-sidebar px-4 py-6 lg:h-[286px] lg:w-[492px] lg:border-t-0 lg:border-l lg:px-6"
       style={{
         backgroundImage: "radial-gradient(circle, var(--input) 0.9px, transparent 1px)",
         backgroundSize: "14px 14px",
@@ -237,14 +237,14 @@ function ArchitectureDiagram() {
 
 function HeroPromo({ tryHref }: { tryHref: string | null }) {
   return (
-    <section className="overflow-hidden rounded-[14px] border border-border bg-card md:flex md:h-[286px]">
-      <div className="flex flex-1 flex-col justify-center px-6 py-7 md:px-8 md:py-6">
-        <h1 className="text-[28px] leading-[34px] font-semibold tracking-[-0.043em] md:text-[34px] md:leading-[39px]">
+    <section className="overflow-hidden rounded-[14px] border border-border bg-card lg:flex lg:h-[286px]">
+      <div className="flex flex-1 flex-col justify-center px-6 py-7 lg:px-8 lg:py-6">
+        <h1 className="text-[28px] leading-[34px] font-semibold tracking-[-0.043em] lg:text-[34px] lg:leading-[39px]">
           Your engineering tools,
           <br />
           in one workspace.
         </h1>
-        <p className="mt-3.5 mb-6 text-[15px] leading-[25px] tracking-[-0.012em] text-muted-foreground md:text-base">
+        <p className="mt-3.5 mb-6 text-[15px] leading-[25px] tracking-[-0.012em] text-muted-foreground lg:text-[16px] lg:leading-[25px]">
           Bring{" "}
           <span className="font-medium whitespace-nowrap text-foreground">
             <svg

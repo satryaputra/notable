@@ -745,6 +745,32 @@ describe("hosted public profile UI", () => {
     expect(container.textContent).not.toContain("Your engineering tools,");
   });
 
+  it("stacks the hero below lg while switching the top nav at md", async () => {
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/",
+    );
+    await waitForText("satryaputra's public files");
+    const hero = container.querySelector("main section");
+    const diagram = container.querySelector("#architecture");
+    const header = container.querySelector("main")?.previousElementSibling;
+    expect(hero?.className).toContain("lg:flex");
+    expect(hero?.className).not.toContain("md:flex");
+    expect(diagram?.className).toContain("lg:w-[492px]");
+    expect(diagram?.className).not.toContain("md:w-[492px]");
+    expect(header?.className).toContain("h-16");
+    expect(header?.className).toContain("md:h-20");
+    expect(hero?.querySelector("p")?.className).toContain("lg:leading-[25px]");
+    expect(hero?.querySelector("p br")?.className).toContain("hidden sm:block");
+    const tryFree = [...(hero?.querySelectorAll("a") ?? [])].find(
+      (link) => link.textContent === "Try free",
+    );
+    expect(tryFree?.className).toContain("h-10");
+    expect(tryFree?.className).toContain("sm:h-9");
+  });
+
   it("loads a claimed username home from its own profile address", async () => {
     await render(
       <HostedAuthGate>

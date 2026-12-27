@@ -74,18 +74,19 @@ header.top{height:80px;display:flex;align-items:center;justify-content:space-bet
 .logo svg{width:28px;height:28px}
 .signin{color:var(--fg);font-weight:520;text-decoration:none}
 .signin:hover,.foot a:hover{text-decoration:underline;text-underline-offset:4px}
-.banner{display:flex;align-items:stretch;height:286px;border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--card)}
-.banner-copy{flex:1;display:flex;flex-direction:column;justify-content:center;padding:24px 32px}
-.banner h1{margin:0;font:600 34px/39px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.043em}
+.banner{display:flex;flex-direction:column;align-items:stretch;border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--card)}
+.banner-copy{flex:1;display:flex;flex-direction:column;justify-content:center;padding:28px 24px}
+.banner h1{margin:0;font:600 28px/34px "Inter Variable",Inter,system-ui,sans-serif;letter-spacing:-.043em}
 .banner p{margin:14px 0 24px;font-size:15px;line-height:25px;letter-spacing:-.012em;color:var(--muted)}
+.banner p br{display:none}
 .banner p strong{color:var(--fg);font-weight:520;white-space:nowrap}
 .banner p svg{display:inline-block;vertical-align:middle;position:relative;top:-1px;margin-right:5px}
 .ctas{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 14px;border-radius:8px;border:1px solid transparent;text-decoration:none;font-weight:520}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 14px;border-radius:8px;border:1px solid transparent;text-decoration:none;font-weight:520}
 .btn-ink{background:linear-gradient(var(--ink-top),var(--ink-bottom));color:var(--ink-fg)}
 .btn-outline{border-color:var(--input);background:var(--card)}
 .btn-ghost{color:var(--fg)}
-.diagram{position:relative;width:492px;flex:none;display:flex;align-items:center;justify-content:center;background-color:var(--sidebar);background-image:radial-gradient(circle,var(--input) .9px,transparent 1px);background-size:14px 14px;background-position:center;border-left:1px solid var(--border);padding:24px}
+.diagram{position:relative;width:100%;flex:none;display:flex;align-items:center;justify-content:center;background-color:var(--sidebar);background-image:radial-gradient(circle,var(--input) .9px,transparent 1px);background-size:14px 14px;background-position:center;border-top:1px solid var(--border);padding:24px 16px}
 .diagram-inner{width:100%;max-width:468px}
 .cf-strip{margin-left:25.2%;width:21.4%;margin-bottom:calc(8px - 100% * 15.45 / 468)}
 .cf-strip svg{display:block;width:100%;height:auto}
@@ -166,17 +167,19 @@ article code{font-family:ui-monospace,Menlo,monospace;font-size:13px}
   .collection{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:767px){
-  .banner{flex-direction:column;height:auto}
-  .banner-copy{padding:28px 24px}
-  .diagram{width:100%;border-left:0;border-top:1px solid var(--border);padding:24px 16px}
   header.top{height:64px}
-  .banner h1{font-size:28px;line-height:34px}
 }
 @media (min-width:640px){
+  .btn{height:36px}
+  .banner p br{display:inline}
   .identity{flex-direction:row;align-items:center;justify-content:space-between;margin-bottom:22px}
 }
-@media (min-width:768px){
-  .banner p{font-size:16px}
+@media (min-width:1024px){
+  .banner{flex-direction:row;height:286px}
+  .banner-copy{padding:24px 32px}
+  .banner h1{font-size:34px;line-height:39px}
+  .banner p{font-size:16px;line-height:25px}
+  .diagram{width:492px;border-left:1px solid var(--border);border-top:0;padding:24px}
 }
 @media (max-width:639px){
   .collection{grid-template-columns:minmax(0,1fr)}
@@ -283,7 +286,7 @@ function banner(): string {
   return `<section class="banner" aria-label="Try Notable">
     <div class="banner-copy">
       <h1>Your engineering tools,<br/>in one workspace.</h1>
-      <p>Bring <strong>${MARKDOWN_MARK}Markdown</strong>, <strong>${EXCALIDRAW_MARK}Excalidraw</strong>, and <strong>${DRAWIO_MARK}draw.io</strong> together.<br/>Use Notable for free or self-host on Cloudflare Workers.</p>
+      <p>Bring <strong>${MARKDOWN_MARK}Markdown</strong>, <strong>${EXCALIDRAW_MARK}Excalidraw</strong>, and <strong>${DRAWIO_MARK}draw.io</strong> together.<br/> Use Notable for free or self-host on Cloudflare Workers.</p>
       <div class="ctas">
         <a class="btn btn-ink" href="/login">Try free</a>
         <a class="btn btn-outline" href="https://github.com/satryaputra/notable">Self hosted</a>

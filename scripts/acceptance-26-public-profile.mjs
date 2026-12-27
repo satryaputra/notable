@@ -470,6 +470,46 @@ async function main() {
       fullPage: true,
     });
     await ownerMobile.context.close();
+
+    // Hero stacks below lg; only the top nav height switches at md (768px).
+    for (const width of [768, 820, 900]) {
+      const tablet = await openProfile({ width, height: 900 });
+      const geometry = await tablet.page.evaluate(() => {
+        const rect = (element) => {
+          const box = element?.getBoundingClientRect();
+          return box
+            ? {
+                x: box.x,
+                y: box.y,
+                width: box.width,
+                height: box.height,
+                bottom: box.bottom,
+              }
+            : null;
+        };
+        return {
+          hero: rect(document.querySelector("main section")),
+          copy: rect(document.querySelector("main section > div")),
+          diagram: rect(document.querySelector("#architecture")),
+          navHeight: document.querySelector("main")?.previousElementSibling?.getBoundingClientRect()
+            .height,
+          scrollWidth: document.documentElement.scrollWidth,
+          viewportWidth: window.innerWidth,
+        };
+      });
+      check(
+        `${width}px hero stacks below the copy with no clipping`,
+        Boolean(geometry.hero) &&
+          Boolean(geometry.copy) &&
+          Boolean(geometry.diagram) &&
+          geometry.copy.bottom <= geometry.diagram.y + 1 &&
+          geometry.diagram.width <= geometry.hero.width + 1 &&
+          geometry.scrollWidth <= geometry.viewportWidth &&
+          geometry.navHeight === 80,
+        JSON.stringify(geometry),
+      );
+      await tablet.context.close();
+    }
   } catch (error) {
     check("acceptance-26 script completed without unexpected errors", false, redactor.error(error));
   } finally {
