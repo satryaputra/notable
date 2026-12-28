@@ -1291,6 +1291,7 @@ describe("hosted public profile UI", () => {
     );
     expect(toggle).not.toBeNull();
     expect(signIn?.parentElement).toBe(toggle?.parentElement);
+    expect(toggle?.nextElementSibling).toBe(signIn);
     expect(document.documentElement.classList.contains("dark")).toBe(false);
 
     await act(async () => {
@@ -1335,6 +1336,7 @@ describe("hosted public profile UI", () => {
     );
     expect(toggle).not.toBeNull();
     expect(signIn?.parentElement).toBe(toggle?.parentElement);
+    expect(toggle?.nextElementSibling).toBe(signIn);
 
     await act(async () => {
       toggle?.click();

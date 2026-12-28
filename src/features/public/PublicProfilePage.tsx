@@ -727,10 +727,10 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
           <span aria-hidden="true" className="inline-block h-5 w-[72px] rounded bg-muted/70" />
         ) : (
           <div className="flex items-center gap-2">
+            <ThemeToggleButton />
             <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
               {signedIn ? "Dashboard" : "Sign in"}
             </Link>
-            <ThemeToggleButton />
           </div>
         )}
       </div>
@@ -1103,10 +1103,10 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
             </Button>
           ) : null}
           <div className="flex items-center gap-2">
+            <ThemeToggleButton />
             <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
               {signedIn ? "Dashboard" : "Sign in"}
             </Link>
-            <ThemeToggleButton />
           </div>
         </div>
       </div>
