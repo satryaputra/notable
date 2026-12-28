@@ -2,6 +2,21 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+## Issue status lifecycle
+
+Swap the issue's active label immediately on every phase transition — without waiting to be asked:
+
+| Phase transition | Label update (`gh issue edit <n> ...`) |
+| --- | --- |
+| Created / queued for an agent | Add `ready-for-agent` |
+| Implementation starts (self or delegated) | Remove `ready-for-agent`, add `status:implementing` |
+| Implementation finishes, verification starts | Remove `status:implementing`, add `status:verifying` |
+| Handed off for review / visual review | Swap active `status:*` → `status:in-review`, `status:awaiting-review`, or `status:visual-review` |
+| Review requests changes | Swap active `status:*` → `status:changes-requested` |
+| Done and closing | Remove active `ready-for-agent`, `ready-for-human`, and `status:*` labels, then complete the Close sequence below |
+
+Keep a single active readiness or `status:*` label per issue so the board reflects its live phase.
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
@@ -12,7 +27,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` (open blockers only; 0 means startable). `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: complete the issue before closing it, in order: check off every verified acceptance criterion (`- [x]`) in the issue body (`gh issue edit <number> --body "..."`); remove readiness labels (`ready-for-agent`, `ready-for-human`) with `gh issue edit <number> --remove-label ...`; post the completion explanation referencing the PR/commit with `gh issue comment <number> --body "..."`; then run `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
+- **Close**: complete the issue before closing it, in order: check off every verified acceptance criterion (`- [x]`) in the issue body (`gh issue edit <number> --body "..."`); remove readiness and active status labels (`ready-for-agent`, `ready-for-human`, `status:*`) with `gh issue edit <number> --remove-label ...`; post the completion explanation referencing the PR/commit with `gh issue comment <number> --body "..."`; then run `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 

@@ -1262,4 +1262,85 @@ describe("hosted public profile UI", () => {
     });
     expect(writeText).toHaveBeenCalledWith("http://localhost:3000/alice-notes");
   });
+
+  it("toggles the theme beside Sign in on the public profile page", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, String(value)),
+      removeItem: (key: string) => store.delete(key),
+      clear: () => store.clear(),
+      key: () => store.keys().next().value ?? null,
+      get length() {
+        return store.size;
+      },
+    });
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes",
+    );
+    await waitForText("Receipt runbook");
+    const signIn = [...container.querySelectorAll("a")].find(
+      (link) => link.textContent === "Sign in",
+    );
+    expect(signIn).toBeDefined();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Switch to dark theme"]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(signIn?.parentElement).toBe(toggle?.parentElement);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+    await act(async () => {
+      toggle?.click();
+    });
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(store.get("inkwell:theme")).toBe("dark");
+    expect(container.querySelector('[aria-label="Switch to light theme"]')).not.toBeNull();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Switch to light theme"]')?.click();
+    });
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(store.get("inkwell:theme")).toBe("light");
+  });
+
+  it("toggles the theme beside Sign in on a public published item page", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, String(value)),
+      removeItem: (key: string) => store.delete(key),
+      clear: () => store.clear(),
+      key: () => store.keys().next().value ?? null,
+      get length() {
+        return store.size;
+      },
+    });
+    await render(
+      <HostedAuthGate>
+        <App />
+      </HostedAuthGate>,
+      "/alice-notes/receipt-runbook",
+    );
+    await waitForText("Hello public readers.");
+    const signIn = [...container.querySelectorAll("a")].find(
+      (link) => link.textContent === "Sign in",
+    );
+    expect(signIn).toBeDefined();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Switch to dark theme"]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(signIn?.parentElement).toBe(toggle?.parentElement);
+
+    await act(async () => {
+      toggle?.click();
+    });
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(store.get("inkwell:theme")).toBe("dark");
+    expect(container.querySelector('[aria-label="Switch to light theme"]')).not.toBeNull();
+  });
 });
