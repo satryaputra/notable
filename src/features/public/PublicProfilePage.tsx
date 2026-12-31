@@ -1,4 +1,10 @@
-import { Grid2x2Icon, ListViewIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import {
+  Grid2x2Icon,
+  ListViewIcon,
+  Moon02Icon,
+  PencilEdit02Icon,
+  Sun03Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -351,6 +357,27 @@ function HeroPromo({ tryHref }: { tryHref: string | null }) {
       </div>
       <ArchitectureDiagram />
     </section>
+  );
+}
+
+function ThemeToggleButton() {
+  const { resolved, toggle } = useTheme();
+  const label = resolved === "dark" ? "Switch to light theme" : "Switch to dark theme";
+  return (
+    <Button variant="ghost" size="icon-sm" aria-label={label} title={label} onClick={toggle}>
+      <HugeiconsIcon icon={resolved === "dark" ? Sun03Icon : Moon02Icon} strokeWidth={1.9} />
+    </Button>
+  );
+}
+
+function PublicHeaderActions({ signedIn }: { signedIn: boolean }) {
+  return (
+    <div className="flex items-center gap-2">
+      <ThemeToggleButton />
+      <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
+        {signedIn ? "Dashboard" : "Sign in"}
+      </Link>
+    </div>
   );
 }
 
@@ -710,9 +737,7 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
         {sessionPending ? (
           <span aria-hidden="true" className="inline-block h-5 w-[72px] rounded bg-muted/70" />
         ) : (
-          <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
-            {signedIn ? "Dashboard" : "Sign in"}
-          </Link>
+          <PublicHeaderActions signedIn={signedIn} />
         )}
       </div>
       <main
@@ -1083,9 +1108,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
               {duplicating ? "Duplicating…" : "Duplicate to my workspace"}
             </Button>
           ) : null}
-          <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
-            {signedIn ? "Dashboard" : "Sign in"}
-          </Link>
+          <PublicHeaderActions signedIn={signedIn} />
         </div>
       </div>
       <main
