@@ -370,6 +370,17 @@ function ThemeToggleButton() {
   );
 }
 
+function PublicHeaderActions({ signedIn }: { signedIn: boolean }) {
+  return (
+    <div className="flex items-center gap-2">
+      <ThemeToggleButton />
+      <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
+        {signedIn ? "Dashboard" : "Sign in"}
+      </Link>
+    </div>
+  );
+}
+
 function LayoutToggle({ view, onView }: { view: PublicView; onView: (view: PublicView) => void }) {
   const buttonClass =
     "grid h-7 w-8 place-items-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card";
@@ -726,12 +737,7 @@ export function PublicProfilePage({ ownerHome = false }: { ownerHome?: boolean }
         {sessionPending ? (
           <span aria-hidden="true" className="inline-block h-5 w-[72px] rounded bg-muted/70" />
         ) : (
-          <div className="flex items-center gap-2">
-            <ThemeToggleButton />
-            <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
-              {signedIn ? "Dashboard" : "Sign in"}
-            </Link>
-          </div>
+          <PublicHeaderActions signedIn={signedIn} />
         )}
       </div>
       <main
@@ -1102,12 +1108,7 @@ function PublicPublishedItemPage({ username, slug }: { username: string; slug: s
               {duplicating ? "Duplicating…" : "Duplicate to my workspace"}
             </Button>
           ) : null}
-          <div className="flex items-center gap-2">
-            <ThemeToggleButton />
-            <Link to={signedIn ? "/dashboard" : "/login"} className="text-sm font-medium">
-              {signedIn ? "Dashboard" : "Sign in"}
-            </Link>
-          </div>
+          <PublicHeaderActions signedIn={signedIn} />
         </div>
       </div>
       <main
