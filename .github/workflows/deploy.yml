@@ -45,7 +45,7 @@ jobs:
         inputs.confirm_backup && inputs.confirm_migrations_applied))
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: true
       matrix:
