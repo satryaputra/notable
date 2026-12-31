@@ -88,7 +88,7 @@ describe("package scripts cannot deploy hosted or touch remote hosted resources"
   });
 });
 
-describe("hosted production release is manual, main-only and gated", () => {
+describe("hosted production release is main-only and gated", () => {
   const hostedProd = withoutComments(read("wrangler.hosted.production.toml"));
   const workflow = withoutComments(read(".github/workflows/deploy.yml"));
 
@@ -109,9 +109,18 @@ describe("hosted production release is manual, main-only and gated", () => {
     expect(hostedProd).not.toMatch(/CLERK_|OWNER_GITHUB_ID\s*=/);
   });
 
-  it("deploys manually from main only, gated on exact SHA and confirmations", () => {
+  it("checks main pushes and requires confirmations for manual releases", () => {
     expect(workflow).toContain("workflow_dispatch:");
-    expect(workflow).not.toMatch(/^\s*push:/m);
+    expect(workflow).toMatch(/push:\s+branches: \[main\]/);
+    expect(workflow).toContain("github.event_name == 'push'");
+    expect(workflow).toContain("github.event_name == 'workflow_dispatch' && inputs.ref");
+    expect(workflow).toContain("needs: checks");
+    expect(workflow).toContain("pnpm typecheck");
+    expect(workflow).toContain("status=success&per_page=1");
+    expect(workflow).toContain(
+      'git diff --quiet "$previous" "$GITHUB_SHA" -- drizzle/ wrangler.hosted.production.toml',
+    );
+    expect(workflow).toContain('.registrationEnabled | select(type == "boolean")');
     expect(workflow).toContain("name: production");
     expect(workflow).toContain("github.ref == 'refs/heads/main'");
     expect(workflow).toContain("inputs.ref == github.sha");
